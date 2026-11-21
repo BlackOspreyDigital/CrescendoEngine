@@ -16,6 +16,8 @@ Voxels are currently in another test build that is not public. Those features wi
 
 The RTS controller is still under active development and is not fully implemented. It uses the same paid production and construction rules for both teams; economy income advances once per simulated second, and factories and engineers complete work over time instead of creating AI assets immediately.
 
+RTS model meshes inherit their glTF base-color texture from the loaded mesh, while faction color remains an entity tint. Export embedded or VFS-relative base-color images in the GLB; geometry-only facility assets intentionally render with faction color alone. Enemy structures outside current line of sight remain as minimap intel instead of translucent world geometry.
+
 Crescendo is currently in active development, with a focus on **architecture stabilization, runtime efficiency and developer accessibility**.
 
 ## From modding to engine development

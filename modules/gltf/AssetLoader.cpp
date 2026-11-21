@@ -471,6 +471,7 @@ namespace Crescendo {
                 auto* backend = static_cast<RenderingServer*>(renderer);
                 if (backend->meshMap.find(meshKey) != backend->meshMap.end()) {
                     targetEnt->modelIndex = backend->meshMap[meshKey];
+                    backend->meshes[targetEnt->modelIndex].textureID = static_cast<uint32_t>(targetEnt->textureID);
                     hasMeshReady = true;
                 }
 #else

@@ -44,6 +44,32 @@ namespace Crescendo {
                 type == UnitType::ShieldGen || type == UnitType::MassStorage || type == UnitType::EnergyStorage || type == UnitType::NukeSilo);
     }
 
+    static void ResetUnitVisualState(CBaseEntity& entity) {
+        entity.visible = true;
+        entity.textureID = 0;
+        entity.normalTextureID = 0;
+        entity.ormTextureID = 0;
+        entity.albedoColor = glm::vec3(1.0f);
+        entity.roughness = 1.0f;
+        entity.metallic = 0.0f;
+        entity.emission = 0.0f;
+        entity.normalStrength = 0.0f;
+        entity.alpha = 1.0f;
+        entity.transmission = 0.0f;
+        entity.thickness = 0.0f;
+        entity.attenuationDistance = 1.0f;
+        entity.ior = 1.5f;
+        entity.attenuationColor = glm::vec3(1.0f);
+        entity.clearcoat = 0.0f;
+        entity.clearcoatRoughness = 0.03f;
+        entity.sheen = 0.0f;
+        entity.specularWeight = 0.5f;
+        entity.subsurface = 0.0f;
+        entity.specular = 0.0f;
+        entity.specularTint = 0.0f;
+        entity.anisotropic = 0.0f;
+    }
+
     FactionId RTSController::GetTeamFaction(Team team) const {
         return (team == Team::Player) ? m_skirmishSettings.playerFaction : m_skirmishSettings.enemyFaction;
     }
@@ -2072,13 +2098,13 @@ namespace Crescendo {
         } else {
             ent = scene->CreateEntity("prop_dynamic");
         }
+        ResetUnitVisualState(*ent);
         float groundZ = GetTerrainHeight(pos.x, pos.y);
         pos.z = (type == UnitType::Plane) ? (groundZ + 14.0f) : (groundZ + pos.z);
         ent->origin = glm::dvec3(pos.x, pos.y, pos.z);
         ent->angles = glm::vec3(0.0f);
         ent->modelIndex = (type == UnitType::Plane) ? m_sphereMeshIndex : ((type == UnitType::EnergyGen) ? m_cylinderMeshIndex : ((type == UnitType::CommandMech && m_acuMeshIndex >= 0) ? m_acuMeshIndex : m_cubeMeshIndex));
         ent->roughness = 1.0f;
-        ent->emission = 0.0f;
 
         FactionId facId = GetTeamFaction(team);
         const auto& fac = GetFactionDef(facId);
@@ -2595,6 +2621,8 @@ namespace Crescendo {
                     u.scoutedByPlayer = true;
                     u.entity->origin = glm::dvec3(u.position.x, u.position.y, u.position.z);
                     u.entity->scale = u.baseScale;
+                    u.entity->alpha = 1.0f;
+                    if (u.doorEntity) u.doorEntity->alpha = 1.0f;
                 }
             }
         } else {
@@ -2648,23 +2676,12 @@ namespace Crescendo {
                             u.entity->scale = u.baseScale;
                             u.entity->emission = 0.0f;
                         } else {
-                            // Fully dissolved and outside line-of-sight
-                            if (!IsStaticBuilding(u.type)) {
-                                u.entity->scale = glm::vec3(0.0f);
-                                u.entity->emission = 0.0f;
-                                u.selected = false;
-                            } else {
-                                if (!u.scoutedByPlayer) {
-                                    u.entity->scale = glm::vec3(0.0f);
-                                    u.entity->emission = 0.0f;
-                                    u.selected = false;
-                                } else {
-                                    // Scouted building: visible as a ghost intel marker
-                                    u.entity->scale = u.baseScale;
-                                    u.entity->emission = 0.0f;
-                                    u.entity->alpha = 0.65f;
-                                }
-                            }
+                            // Keep stale contacts on the minimap, but remove the 3D model.
+                            // A translucent world-space building bypasses opaque depth writes
+                            // and makes the far side look like inverted or missing faces.
+                            u.entity->scale = glm::vec3(0.0f);
+                            u.entity->emission = 0.0f;
+                            u.selected = false;
                         }
                     }
                 }
