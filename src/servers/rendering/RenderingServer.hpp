@@ -90,6 +90,12 @@ namespace Crescendo {
         VkDescriptorSet imguiDescriptorSet = VK_NULL_HANDLE;
     };
 
+    struct ViewFrameResources {
+        std::vector<VulkanBuffer> globalUniformBuffers;
+        std::vector<void*> globalUniformBuffersMapped;
+        std::vector<VkDescriptorSet> sceneDescriptorSets;
+    };
+
     struct QueueFamilyIndices {
         std::optional<uint32_t> graphicsFamily;
         std::optional<uint32_t> presentFamily;
@@ -345,9 +351,6 @@ namespace Crescendo {
         std::vector<FoliageGPUInstance> m_foliageScratchLOD0;
         std::vector<FoliageGPUInstance> m_foliageScratchLOD1;
 
-        std::vector<VulkanBuffer> globalUniformBuffers; 
-        std::vector<void*> globalUniformBuffersMapped;
-        void createGlobalUniformBuffer();
 
         // Helpers returning RAII objects
         VulkanBuffer createVertexBuffer(const std::vector<Vertex>& vertices);
@@ -373,7 +376,6 @@ namespace Crescendo {
         static constexpr int MAX_TEXTURES = 100;
         VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
         VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
-        std::vector<VkDescriptorSet> descriptorSets; 
 
         // Pipelines
         VkRenderPass renderPass = VK_NULL_HANDLE;
@@ -428,6 +430,7 @@ namespace Crescendo {
         bool createSkyPipeline();
 
         ViewRenderTargets mainViewTargets;
+        ViewFrameResources mainViewFrameResources;
 
         // --- LIGHTMAP BAKING RESOURCES ---
         const uint32_t LIGHTMAP_SIZE = 2048; 
@@ -497,7 +500,11 @@ namespace Crescendo {
         bool createSyncObjects();
         bool createDescriptorSetLayout();
         bool createDescriptorPool();
-        bool createDescriptorSets();
+        bool createViewFrameResources(
+            ViewFrameResources& frameResources,
+            const ViewRenderTargets& targets);
+        void destroyViewFrameResources(ViewFrameResources& frameResources);
+        bool createAuxiliaryDescriptorSets(ViewRenderTargets& targets);
         bool createGraphicsPipeline();
         bool createPostProcessRenderPasses();
         void destroyPostProcessRenderPasses();
@@ -550,7 +557,6 @@ namespace Crescendo {
         // Frustum helper (Declaration only)
         std::vector<glm::vec4> getFrustumCornersWorldSpace(const glm::mat4& proj, const glm::mat4& view);
         
-        void updateUniformBuffer(uint32_t currentImage, Scene* scene);
 
         // Shadow Resources
         VulkanImage shadowImage; 

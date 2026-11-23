@@ -139,7 +139,6 @@ namespace Crescendo {
         if (!createDescriptorPool()) return false;
         createStorageBuffers(); 
         createFoliageStorageBuffers();
-        createGlobalUniformBuffer();
         if (!createShadowResources()) return false; 
         if (!createTextureImage()) return false; 
         createTextureImage("assets/textures/speakersymbol.png", speakerTexture);
@@ -168,7 +167,8 @@ namespace Crescendo {
 
         mainViewTargets.extent = swapChainExtent;
         if (!createViewportResources(mainViewTargets)) return false;
-        if (!createDescriptorSets()) return false; 
+        if (!createViewFrameResources(mainViewFrameResources, mainViewTargets)) return false;
+        if (!createAuxiliaryDescriptorSets(mainViewTargets)) return false;
         
         // --- UI & Viewport ---
         QueueFamilyIndices indices = findQueueFamilies(physicalDevice);
@@ -838,14 +838,14 @@ namespace Crescendo {
             skyImage = std::move(newSky.image);
 
            
-            for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+            for (size_t i = 0; i < mainViewFrameResources.sceneDescriptorSets.size(); ++i) {
                 VkDescriptorImageInfo skyInfo{};
                 skyInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 skyInfo.imageView = skyImage.view;
                 skyInfo.sampler = skySampler;
 
                 VkWriteDescriptorSet skyWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                skyWrite.dstSet = descriptorSets[i]; // 'i' is now safely declared!
+                skyWrite.dstSet = mainViewFrameResources.sceneDescriptorSets[i];
                 skyWrite.dstBinding = 1;
                 skyWrite.dstArrayElement = 0;
                 skyWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1147,7 +1147,26 @@ namespace Crescendo {
        return true;
     }
 
-    bool RenderingServer::createDescriptorSets() {
+    bool RenderingServer::createViewFrameResources(
+        ViewFrameResources& frameResources,
+        const ViewRenderTargets& targets) {
+        const VkDeviceSize globalBufferSize = sizeof(GlobalUniforms);
+        frameResources.globalUniformBuffers.resize(MAX_FRAMES_IN_FLIGHT);
+        frameResources.globalUniformBuffersMapped.resize(MAX_FRAMES_IN_FLIGHT);
+        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+            frameResources.globalUniformBuffers[i] = VulkanBuffer(
+                allocator,
+                globalBufferSize,
+                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+            if (vmaMapMemory(
+                    allocator,
+                    frameResources.globalUniformBuffers[i].allocation,
+                    &frameResources.globalUniformBuffersMapped[i]) != VK_SUCCESS) {
+                destroyViewFrameResources(frameResources);
+                return false;
+            }
+        }
         // 1. Allocate Main Scene Sets (One per frame in flight)
         std::vector<VkDescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptorSetLayout);
         VkDescriptorSetAllocateInfo allocInfo{};
@@ -1156,8 +1175,15 @@ namespace Crescendo {
         allocInfo.descriptorSetCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT);
         allocInfo.pSetLayouts = layouts.data();
 
-        descriptorSets.resize(MAX_FRAMES_IN_FLIGHT);
-        if (vkAllocateDescriptorSets(device, &allocInfo, descriptorSets.data()) != VK_SUCCESS) return false;
+        frameResources.sceneDescriptorSets.resize(MAX_FRAMES_IN_FLIGHT);
+        if (vkAllocateDescriptorSets(
+                device,
+                &allocInfo,
+                frameResources.sceneDescriptorSets.data()) != VK_SUCCESS) {
+            frameResources.sceneDescriptorSets.clear();
+            destroyViewFrameResources(frameResources);
+            return false;
+        }
 
         // -----------------------------------------------------------
         // PREPARE DESCRIPTOR WRITES FOR EVERY FRAME
@@ -1175,7 +1201,7 @@ namespace Crescendo {
             }
 
             VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            descriptorWrite.dstSet = descriptorSets[i];
+            descriptorWrite.dstSet = frameResources.sceneDescriptorSets[i];
             descriptorWrite.dstBinding = 0;
             descriptorWrite.dstArrayElement = 0;
             descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1188,7 +1214,7 @@ namespace Crescendo {
             skyImageInfo.sampler = skySampler;
 
             VkWriteDescriptorSet skyWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            skyWrite.dstSet = descriptorSets[i];
+            skyWrite.dstSet = frameResources.sceneDescriptorSets[i];
             skyWrite.dstBinding = 1;
             skyWrite.dstArrayElement = 0;
             skyWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1202,7 +1228,7 @@ namespace Crescendo {
             ssboInfo.range = sizeof(EntityData) * MAX_ENTITIES;
 
             VkWriteDescriptorSet ssboWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            ssboWrite.dstSet = descriptorSets[i];
+            ssboWrite.dstSet = frameResources.sceneDescriptorSets[i];
             ssboWrite.dstBinding = 2;
             ssboWrite.dstArrayElement = 0;
             ssboWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1211,12 +1237,12 @@ namespace Crescendo {
 
             // [CRITICAL] Bind this frame's specific UBO!
             VkDescriptorBufferInfo globalInfo{};
-            globalInfo.buffer = globalUniformBuffers[i].handle;
+            globalInfo.buffer = frameResources.globalUniformBuffers[i].handle;
             globalInfo.offset = 0;
             globalInfo.range = sizeof(GlobalUniforms);
 
             VkWriteDescriptorSet globalWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            globalWrite.dstSet = descriptorSets[i];
+            globalWrite.dstSet = frameResources.sceneDescriptorSets[i];
             globalWrite.dstBinding = 3;
             globalWrite.dstArrayElement = 0;
             globalWrite.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
@@ -1229,7 +1255,7 @@ namespace Crescendo {
             shadowInfo.sampler = shadowSampler;
 
             VkWriteDescriptorSet shadowWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            shadowWrite.dstSet = descriptorSets[i];
+            shadowWrite.dstSet = frameResources.sceneDescriptorSets[i];
             shadowWrite.dstBinding = 4;
             shadowWrite.dstArrayElement = 0;
             shadowWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1238,11 +1264,11 @@ namespace Crescendo {
 
             VkDescriptorImageInfo refInfo{};
             refInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            refInfo.imageView = mainViewTargets.refractionView;
-            refInfo.sampler = mainViewTargets.refractionSampler;
+            refInfo.imageView = targets.refractionView;
+            refInfo.sampler = targets.refractionSampler;
 
             VkWriteDescriptorSet refWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            refWrite.dstSet = descriptorSets[i];
+            refWrite.dstSet = frameResources.sceneDescriptorSets[i];
             refWrite.dstBinding = 5;
             refWrite.dstArrayElement = 0;
             refWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1251,7 +1277,7 @@ namespace Crescendo {
 
             // STUB 6 & 7
             VkWriteDescriptorSet irradianceWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            irradianceWrite.dstSet = descriptorSets[i];
+            irradianceWrite.dstSet = frameResources.sceneDescriptorSets[i];
             irradianceWrite.dstBinding = 6;
             irradianceWrite.dstArrayElement = 0;
             irradianceWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1259,7 +1285,7 @@ namespace Crescendo {
             irradianceWrite.pImageInfo = &skyImageInfo; // placeholder
 
             VkWriteDescriptorSet prefilterWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            prefilterWrite.dstSet = descriptorSets[i];
+            prefilterWrite.dstSet = frameResources.sceneDescriptorSets[i];
             prefilterWrite.dstBinding = 7;
             prefilterWrite.dstArrayElement = 0;
             prefilterWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1273,7 +1299,7 @@ namespace Crescendo {
             brdfInfo.sampler = textureSampler;
 
             VkWriteDescriptorSet brdfWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            brdfWrite.dstSet = descriptorSets[i];
+            brdfWrite.dstSet = frameResources.sceneDescriptorSets[i];
             brdfWrite.dstBinding = 8;
             brdfWrite.dstArrayElement = 0;
             brdfWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1283,11 +1309,11 @@ namespace Crescendo {
             // 9 Depth map
             VkDescriptorImageInfo depthInfo{};
             depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            depthInfo.imageView = mainViewTargets.sceneDepth.view;
-            depthInfo.sampler = mainViewTargets.sampler;
+            depthInfo.imageView = targets.sceneDepth.view;
+            depthInfo.sampler = targets.sampler;
 
             VkWriteDescriptorSet depthWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            depthWrite.dstSet = descriptorSets[i];
+            depthWrite.dstSet = frameResources.sceneDescriptorSets[i];
             depthWrite.dstBinding = 9;
             depthWrite.dstArrayElement = 0;
             depthWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1300,7 +1326,7 @@ namespace Crescendo {
             foliageInfo.range = sizeof(FoliageGPUInstance) * MAX_FOLIAGE_INSTANCES;
 
             VkWriteDescriptorSet foliageWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            foliageWrite.dstSet = descriptorSets[i];
+            foliageWrite.dstSet = frameResources.sceneDescriptorSets[i];
             foliageWrite.dstBinding = 10;
             foliageWrite.dstArrayElement = 0;
             foliageWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1314,6 +1340,10 @@ namespace Crescendo {
             };
             vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
         } // End of the frames-in-flight loop
+        return true;
+    }
+
+    bool RenderingServer::createAuxiliaryDescriptorSets(ViewRenderTargets& targets) {
 
         // -----------------------------------------------------------
         // UPDATE SET 1 (Post Process)
@@ -1324,7 +1354,7 @@ namespace Crescendo {
         postAlloc.descriptorSetCount = 1;
         postAlloc.pSetLayouts = &postProcessLayout;
 
-        if (vkAllocateDescriptorSets(device, &postAlloc, &mainViewTargets.compositeDescriptorSet) != VK_SUCCESS) return false;
+        if (vkAllocateDescriptorSets(device, &postAlloc, &targets.compositeDescriptorSet) != VK_SUCCESS) return false;
 
         // -----------------------------------------------------------
         // SSR ALLOCATE (Set 2) --- MOVED HERE!
@@ -1335,7 +1365,7 @@ namespace Crescendo {
         ssrAlloc.descriptorSetCount = 1;
         ssrAlloc.pSetLayouts = &ssrDescriptorLayout;
 
-        if (vkAllocateDescriptorSets(device, &ssrAlloc, &mainViewTargets.ssrDescriptorSet) != VK_SUCCESS) return false;
+        if (vkAllocateDescriptorSets(device, &ssrAlloc, &targets.ssrDescriptorSet) != VK_SUCCESS) return false;
 
         // --- SYMBOL DESCRIPTOR SET ---
         VkDescriptorSetAllocateInfo symbolAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -1428,15 +1458,15 @@ namespace Crescendo {
         textureMap[path] = newID;
 
         // Immediate Descriptor Update
-        if (!descriptorSets.empty()) {
-            for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
+        if (!mainViewFrameResources.sceneDescriptorSets.empty()) {
+            for (size_t i = 0; i < mainViewFrameResources.sceneDescriptorSets.size(); ++i) {
                 VkDescriptorImageInfo imageInfo{};
                 imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 imageInfo.imageView = textureBank[newID].image.view;
                 imageInfo.sampler = textureSampler;
 
                 VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                descriptorWrite.dstSet = descriptorSets[i]; 
+                descriptorWrite.dstSet = mainViewFrameResources.sceneDescriptorSets[i];
                 descriptorWrite.dstBinding = 0;
                 descriptorWrite.dstArrayElement = newID;
                 descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -3067,20 +3097,29 @@ namespace Crescendo {
         return buffer;
     }
 
-    void RenderingServer::updateUniformBuffer(uint32_t currentImage, Scene* scene) {
-    }
+    void RenderingServer::destroyViewFrameResources(ViewFrameResources& frameResources) {
+        if (descriptorPool != VK_NULL_HANDLE && !frameResources.sceneDescriptorSets.empty()) {
+            vkFreeDescriptorSets(
+                device,
+                descriptorPool,
+                static_cast<uint32_t>(frameResources.sceneDescriptorSets.size()),
+                frameResources.sceneDescriptorSets.data());
+        }
+        frameResources.sceneDescriptorSets.clear();
 
-    void RenderingServer::createGlobalUniformBuffer() {
-        VkDeviceSize bufferSize = sizeof(GlobalUniforms);
-        globalUniformBuffers.resize(MAX_FRAMES_IN_FLIGHT);
-        globalUniformBuffersMapped.resize(MAX_FRAMES_IN_FLIGHT);
-
-        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-            globalUniformBuffers[i] = VulkanBuffer(allocator, bufferSize, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-            if (vmaMapMemory(allocator, globalUniformBuffers[i].allocation, &globalUniformBuffersMapped[i]) != VK_SUCCESS) {
-                throw std::runtime_error("Failed to map Global Uniform Buffer memory!");
+        for (size_t i = 0; i < frameResources.globalUniformBuffersMapped.size(); ++i) {
+            if (frameResources.globalUniformBuffersMapped[i] != nullptr &&
+                i < frameResources.globalUniformBuffers.size() &&
+                frameResources.globalUniformBuffers[i].allocation != VK_NULL_HANDLE) {
+                vmaUnmapMemory(allocator, frameResources.globalUniformBuffers[i].allocation);
             }
         }
+        frameResources.globalUniformBuffersMapped.clear();
+
+        for (auto& buffer : frameResources.globalUniformBuffers) {
+            buffer.destroy();
+        }
+        frameResources.globalUniformBuffers.clear();
     }
 
     void RenderingServer::createStorageBuffers() {
@@ -3431,6 +3470,8 @@ namespace Crescendo {
     void RenderingServer::render(Scene* scene, SceneManager* sceneManager, EngineState& engineState) {
         if (!scene) return;
         ViewRenderTargets& targets = mainViewTargets;
+        ViewFrameResources& frameResources = mainViewFrameResources;
+        VkDescriptorSet sceneDescriptorSet = frameResources.sceneDescriptorSets[currentFrame];
 
 
         // --- SAFELY REBUILD PIPELINES BEFORE THE FRAME STARTS ---
@@ -3589,7 +3630,7 @@ namespace Crescendo {
         }
 
         calculateCascades(scene, mainCamera, aspectRatio, globalData);
-        memcpy(globalUniformBuffersMapped[currentFrame], &globalData, sizeof(GlobalUniforms));
+        memcpy(frameResources.globalUniformBuffersMapped[currentFrame], &globalData, sizeof(GlobalUniforms));
 
 
         // Extract normalized Gribb-Hartmann frustum planes from camera-relative vp (Vulkan reversed-Z [0,1])
@@ -3726,7 +3767,7 @@ namespace Crescendo {
         // PASS 0: CASCADED SHADOW MAPS (Depth Only)
         // =========================================================
         vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
-        vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+        vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
         for (uint32_t i = 0; i < SHADOW_CASCADES; i++) {
             VkRenderPassBeginInfo shadowPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -3767,7 +3808,7 @@ namespace Crescendo {
             // 2. Draw instanced foliage into this shadow cascade (with wind + alpha cutout)
             if (!foliageDrawPlans.empty() && foliageShadowPipeline != VK_NULL_HANDLE) {
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, foliageShadowPipeline);
-                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, foliageShadowPipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, foliageShadowPipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
                 for (const auto& plan : foliageDrawPlans) {
                     if (plan.shadowCount == 0) continue;
                     const auto& batch = scene->foliageBatches[plan.batchIdx];
@@ -3797,7 +3838,7 @@ namespace Crescendo {
                 // Restore standard shadow pipeline for next cascade iteration
                 if (i + 1 < SHADOW_CASCADES) {
                     vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
-                    vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+                    vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
                 }
             }
 
@@ -3822,7 +3863,7 @@ namespace Crescendo {
             // DRAW SKYBOX [WORLD SPACE]
             // -----------------------------------------------------------------
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline);
-            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
             {
                 struct SkyboxPush {
                     glm::mat4 invViewProj;  
@@ -3862,7 +3903,7 @@ namespace Crescendo {
             // 1. DRAW OPAQUE & VOXEL TERRAIN
             // -----------------------------------------------------------------
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, opaquePipeline);
-            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
             DrawList(opaqueList);
 
@@ -3877,7 +3918,7 @@ namespace Crescendo {
 
                     VkPipeline targetPipe = (part.doubleSided || foliageCulledPipeline == VK_NULL_HANDLE) ? foliagePipeline : foliageCulledPipeline;
                     vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, targetPipe);
-                    vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+                    vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
                     VkBuffer vBuffers[] = { mesh.vertexBuffer.handle };
                     VkDeviceSize offsets[] = { 0 };
@@ -4019,7 +4060,7 @@ namespace Crescendo {
                         VK_ATTACHMENT_LOAD_OP_LOAD,
                         false);
                     vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, transparentPipeline);
-                    vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+                    vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
                     std::vector<CBaseEntity*> singleList = { transEnt };
                     DrawList(singleList);
@@ -4037,7 +4078,7 @@ namespace Crescendo {
                     VK_ATTACHMENT_LOAD_OP_LOAD,
                     false);
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, transparentPipeline);
-                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
                 DrawList(pureAlphaList);
 
@@ -4062,7 +4103,7 @@ namespace Crescendo {
                     VK_ATTACHMENT_LOAD_OP_LOAD,
                     false);
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, waterPipeline);
-                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
                 DrawList(waterList);
                 endViewportRendering(commandBuffers[currentFrame], targets, false);
@@ -4082,7 +4123,7 @@ namespace Crescendo {
         int selectedIndex = editorUI.GetSelectedObjectIndex();
         if (editorUI.GetShowSelectionOutline() && selectedIndex >= 0 && selectedIndex < scene->entities.size() && scene->entities[selectedIndex] != nullptr) {
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, outlinePipeline);
-            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
+            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
             auto drawOutline = [&](auto& self, CBaseEntity* ent) -> void {
                 if (!ent) return; 
@@ -4107,7 +4148,7 @@ namespace Crescendo {
             drawOutline(drawOutline, scene->entities[selectedIndex]);
         }
 
-        symbolServer.DrawSymbols(commandBuffers[currentFrame], mainCamera.Right, mainCamera.Up, descriptorSets[currentFrame], symbolTextureSet);
+        symbolServer.DrawSymbols(commandBuffers[currentFrame], mainCamera.Right, mainCamera.Up, sceneDescriptorSet, symbolTextureSet);
         endViewportRendering(commandBuffers[currentFrame], targets, false);
 
         // =========================================================
@@ -5251,14 +5292,14 @@ namespace Crescendo {
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
 
-        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+        for (size_t i = 0; i < mainViewFrameResources.sceneDescriptorSets.size(); ++i) {
             VkDescriptorImageInfo refractionInfo{};
             refractionInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             refractionInfo.imageView = mainViewTargets.refractionView;
             refractionInfo.sampler = mainViewTargets.refractionSampler;
 
             VkWriteDescriptorSet refractionWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            refractionWrite.dstSet = descriptorSets[i];
+            refractionWrite.dstSet = mainViewFrameResources.sceneDescriptorSets[i];
             refractionWrite.dstBinding = 5;
             refractionWrite.dstArrayElement = 0;
             refractionWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -5271,7 +5312,7 @@ namespace Crescendo {
             depthInfo.sampler = mainViewTargets.sampler;
 
             VkWriteDescriptorSet depthWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            depthWrite.dstSet = descriptorSets[i];
+            depthWrite.dstSet = mainViewFrameResources.sceneDescriptorSets[i];
             depthWrite.dstBinding = 9;
             depthWrite.dstArrayElement = 0;
             depthWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -5363,6 +5404,7 @@ namespace Crescendo {
             // 1. DESTROY TOP LEVEL
             symbolServer.Cleanup(device);
             editorUI.Shutdown(device);
+            destroyViewFrameResources(mainViewFrameResources);
                     
             // 2. DESTROY PIPELINES (With Null Checks!)
             if (skyPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, skyPipeline, nullptr);
@@ -5444,8 +5486,6 @@ namespace Crescendo {
             for (auto& buf : foliageStorageBuffers) buf.destroy();
             foliageStorageBuffers.clear();
 
-            for (auto& buf : globalUniformBuffers) buf.destroy();
-            globalUniformBuffers.clear();
         
             cleanupSwapChain();
             destroyPostProcessRenderPasses();
