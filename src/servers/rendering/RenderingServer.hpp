@@ -60,6 +60,36 @@ namespace Crescendo {
         std::unordered_map<std::string, int32_t> meshes;
     };
 
+    struct ViewRenderTargets {
+        VkExtent2D extent{};
+
+        VulkanImage sceneColor;
+        VulkanImage sceneNormal;
+        VulkanImage sceneDepth;
+        VulkanImage sceneColorMSAA;
+        VulkanImage sceneNormalMSAA;
+        VulkanImage sceneDepthMSAA;
+
+        VulkanImage refraction;
+        VkImageView refractionView = VK_NULL_HANDLE;
+        VkSampler refractionSampler = VK_NULL_HANDLE;
+        uint32_t refractionMipLevels = 1;
+
+        VulkanImage ssr;
+        VkFramebuffer ssrFramebuffer = VK_NULL_HANDLE;
+        VkDescriptorSet ssrDescriptorSet = VK_NULL_HANDLE;
+
+        VulkanImage bloom;
+        VkFramebuffer bloomFramebuffer = VK_NULL_HANDLE;
+
+        VulkanImage finalColor;
+        VkFramebuffer finalFramebuffer = VK_NULL_HANDLE;
+        VkDescriptorSet compositeDescriptorSet = VK_NULL_HANDLE;
+
+        VkSampler sampler = VK_NULL_HANDLE;
+        VkDescriptorSet imguiDescriptorSet = VK_NULL_HANDLE;
+    };
+
     struct QueueFamilyIndices {
         std::optional<uint32_t> graphicsFamily;
         std::optional<uint32_t> presentFamily;
@@ -267,9 +297,6 @@ namespace Crescendo {
 
         VkSampleCountFlagBits msaaSamples = VK_SAMPLE_COUNT_4_BIT;
 
-        VulkanImage colorImageMSAA;
-        VulkanImage normalImageMSAA;
-        VulkanImage depthImageMSAA;
 
         RenderSettings renderSettings;
         EngineConfig config;
@@ -288,8 +315,6 @@ namespace Crescendo {
         // Inside RenderingServer class in RenderingServer.hpp
 
 
-        // EMULATION / FULSCREEN HELPERS
-        void renderFullscreenQuad(VkCommandBuffer cmdBuffer, VkImageView imageView);
 
         // 2D Canvas Renderer
         std::unique_ptr<CanvasRenderer> canvasRenderer;
@@ -371,31 +396,21 @@ namespace Crescendo {
         VkPipeline compositePipeline = VK_NULL_HANDLE;
         VkRenderPass bloomRenderPass = VK_NULL_HANDLE;
         VkRenderPass compositeRenderPass = VK_NULL_HANDLE;
-        VkFramebuffer bloomFramebuffer = VK_NULL_HANDLE;
-        VkFramebuffer finalFramebuffer = VK_NULL_HANDLE;
         VkDescriptorSetLayout postProcessLayout = VK_NULL_HANDLE;
         VkPipelineLayout compositePipelineLayout = VK_NULL_HANDLE;
-        VkDescriptorSet compositeDescriptorSet = VK_NULL_HANDLE;
 
         // SSR Pipeline & Resources
         VkPipeline ssrPipeline = VK_NULL_HANDLE;
         VkPipelineLayout ssrPipelineLayout = VK_NULL_HANDLE;
         VkRenderPass ssrRenderPass = VK_NULL_HANDLE;
-        VkFramebuffer ssrFramebuffer = VK_NULL_HANDLE;
-        VulkanImage ssrImage;
 
         VkDescriptorSetLayout ssrDescriptorLayout = VK_NULL_HANDLE;
-        VkDescriptorSet ssrDescriptorSet = VK_NULL_HANDLE;
 
         // --- IMAGES / TEXTURES (RAII) ---
         // Note: Default views are accessed via .image.view (e.g. depthImage.view)
         
         VulkanImage depthImage; 
 
-        VulkanImage refractionImage;
-        VkImageView refractionImageView = VK_NULL_HANDLE; // Keep (Custom view)
-        VkSampler refractionSampler = VK_NULL_HANDLE;
-        uint32_t refractionMipLevels = 1;
                 
         VulkanImage skyImage;
         VkSampler skySampler = VK_NULL_HANDLE;
@@ -412,17 +427,7 @@ namespace Crescendo {
         bool createBakePipeline();
         bool createSkyPipeline();
 
-        // Viewport (HDR)
-        VulkanImage viewportImage;
-        VulkanImage viewportNormalImage; // G-Buffer for Normal (RGB) & Roughness (A)
-        VkSampler viewportSampler = VK_NULL_HANDLE;
-        VkDescriptorSet viewportDescriptorSet = VK_NULL_HANDLE;
-        
-        // Viewport Depth
-        VulkanImage viewportDepthImage;
-        
-        // Bloom
-        VulkanImage bloomBrightImage;
+        ViewRenderTargets mainViewTargets;
 
         // --- LIGHTMAP BAKING RESOURCES ---
         const uint32_t LIGHTMAP_SIZE = 2048; 
@@ -437,8 +442,6 @@ namespace Crescendo {
         bool createBakeRenderPass();
         bool createBakeFramebuffer();
         
-        // Final Composite (LDR)
-        VulkanImage finalImage;
 
         DisplayServer* display_ref;
         SDL_Window* window = nullptr;
@@ -496,9 +499,9 @@ namespace Crescendo {
         bool createDescriptorPool();
         bool createDescriptorSets();
         bool createGraphicsPipeline();
-        bool createSSRResources();
+        bool createSSRResources(ViewRenderTargets& targets);
         bool createSSRPipeline();
-        void updateSSRDescriptors();
+        void updateSSRDescriptors(ViewRenderTargets& targets);
         bool createTransparentPipeline();
         bool createOpaquePipeline();
         bool createFoliagePipelines();
@@ -507,10 +510,18 @@ namespace Crescendo {
         bool createTextureImage();        
         bool createTextureImage(const std::string& path, VulkanImage& outImage);
         bool createTextureSampler();          
-        bool createViewportResources();
-        bool createBloomResources();
-        void beginViewportRendering(VkCommandBuffer commandBuffer, VkAttachmentLoadOp loadOp, bool resolveDepth);
-        void endViewportRendering(VkCommandBuffer commandBuffer, bool resolvedDepth);
+        bool createViewportResources(ViewRenderTargets& targets);
+        bool createBloomResources(ViewRenderTargets& targets);
+        void destroyViewRenderTargets(ViewRenderTargets& targets);
+        void beginViewportRendering(
+            VkCommandBuffer commandBuffer,
+            ViewRenderTargets& targets,
+            VkAttachmentLoadOp loadOp,
+            bool resolveDepth);
+        void endViewportRendering(
+            VkCommandBuffer commandBuffer,
+            ViewRenderTargets& targets,
+            bool resolvedDepth);
         void transitionSceneImage(
             VkCommandBuffer commandBuffer,
             VkImage image,
@@ -526,7 +537,7 @@ namespace Crescendo {
         bool createOutlinePipeline();
         bool createBillboardPipeline();
         bool createHDRImage(const std::string& path, VulkanImage& outImage);
-        void updateCompositeDescriptors();
+        void updateCompositeDescriptors(ViewRenderTargets& targets);
         void recreateSwapChain(SDL_Window* window);
         void cleanupSwapChain();
         void copyBuffer(VkBuffer srcBuffer, VkBuffer dstBuffer, VkDeviceSize size);

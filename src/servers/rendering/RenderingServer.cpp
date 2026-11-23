@@ -165,16 +165,20 @@ namespace Crescendo {
              return false;
         }
 
-        if (!createViewportResources()) return false;
+        mainViewTargets.extent = swapChainExtent;
+        if (!createViewportResources(mainViewTargets)) return false;
         if (!createDescriptorSets()) return false; 
         
         // --- UI & Viewport ---
         QueueFamilyIndices indices = findQueueFamilies(physicalDevice);
         editorUI.Initialize(this, this->window, instance, physicalDevice, device, graphicsQueue, indices.graphicsFamily.value(), renderPass, static_cast<uint32_t>(swapChainImages.size()));
 
-        if (!createBloomResources()) return false;
-        if (!createSSRResources()) return false;
-        viewportDescriptorSet = ImGui_ImplVulkan_AddTexture(viewportSampler, finalImage.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (!createBloomResources(mainViewTargets)) return false;
+        if (!createSSRResources(mainViewTargets)) return false;
+        mainViewTargets.imguiDescriptorSet = ImGui_ImplVulkan_AddTexture(
+            mainViewTargets.sampler,
+            mainViewTargets.finalColor.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
         // --- Graphics Pipelines ---
         if (!symbolServer.Initialize(
@@ -217,8 +221,8 @@ namespace Crescendo {
         if (!createSyncObjects()) return false;
         if (!createCommandBuffers()) return false;
 
-        updateCompositeDescriptors();
-        updateSSRDescriptors();
+        updateCompositeDescriptors(mainViewTargets);
+        updateSSRDescriptors(mainViewTargets);
 
         mainCamera.SetPosition(glm::vec3(0.0f, -10.0f, 5.0f)); 
         mainCamera.SetRotation(glm::vec3(25.0f, 0.0f, 0.0f)); 
@@ -337,15 +341,15 @@ namespace Crescendo {
         return true;
     }
 
-    bool RenderingServer::createSSRResources() {
-        uint32_t width = swapChainExtent.width;
-        uint32_t height = swapChainExtent.height;
+    bool RenderingServer::createSSRResources(ViewRenderTargets& targets) {
+        const uint32_t width = targets.extent.width;
+        const uint32_t height = targets.extent.height;
 
         // 1. SSR Target Image
-        ssrImage = VulkanImage(allocator, device, width, height, VK_FORMAT_R16G16B16A16_SFLOAT,
-            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 
+        targets.ssr = VulkanImage(allocator, device, width, height, VK_FORMAT_R16G16B16A16_SFLOAT,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT);
-        transitionImageLayout(ssrImage.handle, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transitionImageLayout(targets.ssr.handle, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
         // 2. Render Pass
         VkAttachmentDescription colorAttachment{};
@@ -376,12 +380,12 @@ namespace Crescendo {
         VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fbInfo.renderPass = ssrRenderPass;
         fbInfo.attachmentCount = 1;
-        fbInfo.pAttachments = &ssrImage.view;
+        fbInfo.pAttachments = &targets.ssr.view;
         fbInfo.width = width;
         fbInfo.height = height;
         fbInfo.layers = 1;
 
-        return vkCreateFramebuffer(device, &fbInfo, nullptr, &ssrFramebuffer) == VK_SUCCESS;
+        return vkCreateFramebuffer(device, &fbInfo, nullptr, &targets.ssrFramebuffer) == VK_SUCCESS;
     }
 
     void RenderingServer::cmdTransitionImageLayout(VkCommandBuffer cmdbuffer, VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout) {
@@ -1189,8 +1193,8 @@ namespace Crescendo {
 
             VkDescriptorImageInfo refInfo{};
             refInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            refInfo.imageView = refractionImageView;
-            refInfo.sampler = refractionSampler;
+            refInfo.imageView = mainViewTargets.refractionView;
+            refInfo.sampler = mainViewTargets.refractionSampler;
 
             VkWriteDescriptorSet refWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             refWrite.dstSet = descriptorSets[i];
@@ -1234,8 +1238,8 @@ namespace Crescendo {
             // 9 Depth map
             VkDescriptorImageInfo depthInfo{};
             depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            depthInfo.imageView = viewportDepthImage.view; 
-            depthInfo.sampler = viewportSampler;
+            depthInfo.imageView = mainViewTargets.sceneDepth.view;
+            depthInfo.sampler = mainViewTargets.sampler;
 
             VkWriteDescriptorSet depthWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             depthWrite.dstSet = descriptorSets[i];
@@ -1275,7 +1279,7 @@ namespace Crescendo {
         postAlloc.descriptorSetCount = 1;
         postAlloc.pSetLayouts = &postProcessLayout;
 
-        if (vkAllocateDescriptorSets(device, &postAlloc, &compositeDescriptorSet) != VK_SUCCESS) return false;
+        if (vkAllocateDescriptorSets(device, &postAlloc, &mainViewTargets.compositeDescriptorSet) != VK_SUCCESS) return false;
 
         // -----------------------------------------------------------
         // SSR ALLOCATE (Set 2) --- MOVED HERE!
@@ -1286,7 +1290,7 @@ namespace Crescendo {
         ssrAlloc.descriptorSetCount = 1;
         ssrAlloc.pSetLayouts = &ssrDescriptorLayout;
 
-        if (vkAllocateDescriptorSets(device, &ssrAlloc, &ssrDescriptorSet) != VK_SUCCESS) return false;
+        if (vkAllocateDescriptorSets(device, &ssrAlloc, &mainViewTargets.ssrDescriptorSet) != VK_SUCCESS) return false;
 
         // --- SYMBOL DESCRIPTOR SET ---
         VkDescriptorSetAllocateInfo symbolAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -3216,32 +3220,6 @@ namespace Crescendo {
         vkDestroyCommandPool(device, pool, nullptr);
     }
 
-    void RenderingServer::renderFullscreenQuad(VkCommandBuffer cmd, VkImageView imageView) {
-        if (imageView == VK_NULL_HANDLE || compositePipeline == VK_NULL_HANDLE) return;
-
-        // 1. Point your composite descriptor at the live emulated TV framebuffer view
-        VkDescriptorImageInfo imageInfo{};
-        imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        imageInfo.imageView = imageView;
-        imageInfo.sampler = textureSampler; // Uses your default linear/nearest sampler
-
-        VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        descriptorWrite.dstSet = compositeDescriptorSet;
-        descriptorWrite.dstBinding = 0;
-        descriptorWrite.dstArrayElement = 0;
-        descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        descriptorWrite.descriptorCount = 1;
-        descriptorWrite.pImageInfo = &imageInfo;
-
-        vkUpdateDescriptorSets(device, 1, &descriptorWrite, 0, nullptr);
-
-        // 2. Bind your fullscreen composite pipeline
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipelineLayout, 0, 1, &compositeDescriptorSet, 0, nullptr);
-
-        // 3. Fire the 3-vertex fullscreen triangle draw call (zero vertex buffer overhead!)
-        vkCmdDraw(cmd, 3, 1, 0, 0);
-    }
 
     void RenderingServer::transitionSceneImage(
         VkCommandBuffer commandBuffer,
@@ -3273,6 +3251,7 @@ namespace Crescendo {
 
     void RenderingServer::beginViewportRendering(
         VkCommandBuffer commandBuffer,
+        ViewRenderTargets& targets,
         VkAttachmentLoadOp loadOp,
         bool resolveDepth) {
         const bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
@@ -3280,24 +3259,24 @@ namespace Crescendo {
             | (loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT : 0);
 
         transitionSceneImage(
-            commandBuffer, viewportImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            commandBuffer, targets.sceneColor.handle, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
         transitionSceneImage(
-            commandBuffer, viewportNormalImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            commandBuffer, targets.sceneNormal.handle, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
 
         if (useMSAA) {
             transitionSceneImage(
-                commandBuffer, colorImageMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                commandBuffer, targets.sceneColorMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, colorAccess);
             transitionSceneImage(
-                commandBuffer, normalImageMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                commandBuffer, targets.sceneNormalMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, colorAccess);
@@ -3305,7 +3284,7 @@ namespace Crescendo {
 
         if (resolveDepth) {
             transitionSceneImage(
-                commandBuffer, viewportDepthImage.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+                commandBuffer, targets.sceneDepth.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
                     | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
@@ -3320,7 +3299,7 @@ namespace Crescendo {
                 ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
                 : VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
             transitionSceneImage(
-                commandBuffer, depthImageMSAA.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+                commandBuffer, targets.sceneDepthMSAA.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
@@ -3330,22 +3309,22 @@ namespace Crescendo {
 
         std::array<VkRenderingAttachmentInfo, 2> colorAttachments{};
         colorAttachments[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        colorAttachments[0].imageView = useMSAA ? colorImageMSAA.view : viewportImage.view;
+        colorAttachments[0].imageView = useMSAA ? targets.sceneColorMSAA.view : targets.sceneColor.view;
         colorAttachments[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colorAttachments[0].resolveMode = useMSAA ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE;
-        colorAttachments[0].resolveImageView = useMSAA ? viewportImage.view : VK_NULL_HANDLE;
+        colorAttachments[0].resolveImageView = useMSAA ? targets.sceneColor.view : VK_NULL_HANDLE;
         colorAttachments[0].resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         colorAttachments[0].loadOp = loadOp;
         colorAttachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         colorAttachments[0].clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
 
         colorAttachments[1] = colorAttachments[0];
-        colorAttachments[1].imageView = useMSAA ? normalImageMSAA.view : viewportNormalImage.view;
-        colorAttachments[1].resolveImageView = useMSAA ? viewportNormalImage.view : VK_NULL_HANDLE;
+        colorAttachments[1].imageView = useMSAA ? targets.sceneNormalMSAA.view : targets.sceneNormal.view;
+        colorAttachments[1].resolveImageView = useMSAA ? targets.sceneNormal.view : VK_NULL_HANDLE;
         colorAttachments[1].clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
 
         VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-        depthAttachment.imageView = useMSAA ? depthImageMSAA.view : viewportDepthImage.view;
+        depthAttachment.imageView = useMSAA ? targets.sceneDepthMSAA.view : targets.sceneDepth.view;
         depthAttachment.imageLayout = (resolveDepth || useMSAA)
             ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
             : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
@@ -3353,7 +3332,7 @@ namespace Crescendo {
             ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT
             : VK_RESOLVE_MODE_NONE;
         depthAttachment.resolveImageView = useMSAA && resolveDepth
-            ? viewportDepthImage.view
+            ? targets.sceneDepth.view
             : VK_NULL_HANDLE;
         depthAttachment.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         depthAttachment.loadOp = loadOp;
@@ -3361,7 +3340,7 @@ namespace Crescendo {
         depthAttachment.clearValue.depthStencil = {0.0f, 0};
 
         VkRenderingInfo renderingInfo{VK_STRUCTURE_TYPE_RENDERING_INFO};
-        renderingInfo.renderArea = {{0, 0}, swapChainExtent};
+        renderingInfo.renderArea = {{0, 0}, targets.extent};
         renderingInfo.layerCount = 1;
         renderingInfo.colorAttachmentCount = static_cast<uint32_t>(colorAttachments.size());
         renderingInfo.pColorAttachments = colorAttachments.data();
@@ -3369,23 +3348,26 @@ namespace Crescendo {
         vkCmdBeginRendering(commandBuffer, &renderingInfo);
     }
 
-    void RenderingServer::endViewportRendering(VkCommandBuffer commandBuffer, bool resolvedDepth) {
+    void RenderingServer::endViewportRendering(
+        VkCommandBuffer commandBuffer,
+        ViewRenderTargets& targets,
+        bool resolvedDepth) {
         vkCmdEndRendering(commandBuffer);
 
         transitionSceneImage(
-            commandBuffer, viewportImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            commandBuffer, targets.sceneColor.handle, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         transitionSceneImage(
-            commandBuffer, viewportNormalImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            commandBuffer, targets.sceneNormal.handle, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
         if (resolvedDepth) {
             transitionSceneImage(
-                commandBuffer, viewportDepthImage.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+                commandBuffer, targets.sceneDepth.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
                 VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
                 VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
@@ -3403,6 +3385,7 @@ namespace Crescendo {
 
     void RenderingServer::render(Scene* scene, SceneManager* sceneManager, EngineState& engineState) {
         if (!scene) return;
+        ViewRenderTargets& targets = mainViewTargets;
 
 
         // --- SAFELY REBUILD PIPELINES BEFORE THE FRAME STARTS ---
@@ -3417,7 +3400,7 @@ namespace Crescendo {
         VkResult result = vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphores[currentFrame], VK_NULL_HANDLE, &imageIndex);
 
         if (result == VK_ERROR_OUT_OF_DATE_KHR) { recreateSwapChain(window); return; }
-        editorUI.Prepare(scene, sceneManager, mainCamera, viewportDescriptorSet, engineState);
+        editorUI.Prepare(scene, sceneManager, mainCamera, mainViewTargets.imguiDescriptorSet, engineState);
 
         vkResetFences(device, 1, &inFlightFences[currentFrame]);
         vkResetCommandBuffer(commandBuffers[currentFrame], 0);
@@ -3529,8 +3512,8 @@ namespace Crescendo {
         globalData.params = glm::vec4(
             scene->environment.ambientIntensity,
             static_cast<float>(scene->environment.skyType), 
-            static_cast<float>(swapChainExtent.width), 
-            static_cast<float>(swapChainExtent.height)
+            static_cast<float>(targets.extent.width),
+            static_cast<float>(targets.extent.height)
         );
 
         globalData.fogColor = scene->environment.fogColor;
@@ -3781,12 +3764,13 @@ namespace Crescendo {
         // =========================================================
         beginViewportRendering(
             commandBuffers[currentFrame],
+            targets,
             VK_ATTACHMENT_LOAD_OP_CLEAR,
             true);
 
-            VkViewport viewport{0.0f, 0.0f, (float)swapChainExtent.width, (float)swapChainExtent.height, 0.0f, 1.0f};
+            VkViewport viewport{0.0f, 0.0f, (float)targets.extent.width, (float)targets.extent.height, 0.0f, 1.0f};
             vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &viewport);
-            VkRect2D scissor{{0, 0}, swapChainExtent};
+            VkRect2D scissor{{0, 0}, targets.extent};
             vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &scissor);
 
             // -----------------------------------------------------------------
@@ -3880,7 +3864,7 @@ namespace Crescendo {
                 }
             }
 
-            endViewportRendering(commandBuffers[currentFrame], true);
+            endViewportRendering(commandBuffers[currentFrame], targets, true);
 
             // -----------------------------------------------------------------
             // 2. --- MODULAR ATMOSPHERE HOOK: Draw Atmosphere (Transparent Pass) ---
@@ -3892,7 +3876,7 @@ namespace Crescendo {
                 mainCamera, 
                 proj, 
                 view, 
-                swapChainExtent
+                targets.extent
             );
 
             // -----------------------------------------------------------------
@@ -3903,7 +3887,7 @@ namespace Crescendo {
                 barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                 barriers[0].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                barriers[0].image = viewportImage.handle;
+                barriers[0].image = targets.sceneColor.handle;
                 barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barriers[0].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
@@ -3913,22 +3897,22 @@ namespace Crescendo {
                 barriers[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                 barriers[1].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 barriers[1].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                barriers[1].image = refractionImage.handle;
+                barriers[1].image = targets.refraction.handle;
                 barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                barriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, refractionMipLevels, 0, 1};
+                barriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, targets.refractionMipLevels, 0, 1};
                 barriers[1].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
                 barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 
                 vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
 
                 VkImageBlit blit{};
-                blit.srcOffsets[1] = {(int32_t)swapChainExtent.width, (int32_t)swapChainExtent.height, 1};
+                blit.srcOffsets[1] = {(int32_t)targets.extent.width, (int32_t)targets.extent.height, 1};
                 blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                blit.dstOffsets[1] = {(int32_t)swapChainExtent.width, (int32_t)swapChainExtent.height, 1};
+                blit.dstOffsets[1] = {(int32_t)targets.extent.width, (int32_t)targets.extent.height, 1};
                 blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
 
-                vkCmdBlitImage(commandBuffers[currentFrame], viewportImage.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, refractionImage.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+                vkCmdBlitImage(commandBuffers[currentFrame], targets.sceneColor.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, targets.refraction.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
 
                 barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
                 barriers[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -3936,17 +3920,17 @@ namespace Crescendo {
                 barriers[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
                 vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &barriers[0]);
 
-                int32_t mipWidth = swapChainExtent.width;
-                int32_t mipHeight = swapChainExtent.height;
+                int32_t mipWidth = targets.extent.width;
+                int32_t mipHeight = targets.extent.height;
                 VkImageMemoryBarrier mipBarrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
-                mipBarrier.image = refractionImage.handle;
+                mipBarrier.image = targets.refraction.handle;
                 mipBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 mipBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 mipBarrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
                 mipBarrier.subresourceRange.layerCount = 1;
                 mipBarrier.subresourceRange.levelCount = 1;
 
-                for (uint32_t i = 1; i < refractionMipLevels; i++) {
+                for (uint32_t i = 1; i < targets.refractionMipLevels; i++) {
                     mipBarrier.subresourceRange.baseMipLevel = i - 1;
                     mipBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
                     mipBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -3959,7 +3943,7 @@ namespace Crescendo {
                     mipBlit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i - 1, 0, 1};
                     mipBlit.dstOffsets[1] = { mipWidth > 1 ? mipWidth / 2 : 1, mipHeight > 1 ? mipHeight / 2 : 1, 1 };
                     mipBlit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
-                    vkCmdBlitImage(commandBuffers[currentFrame], refractionImage.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, refractionImage.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mipBlit, VK_FILTER_LINEAR);
+                    vkCmdBlitImage(commandBuffers[currentFrame], targets.refraction.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, targets.refraction.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mipBlit, VK_FILTER_LINEAR);
 
                     mipBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
                     mipBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -3971,7 +3955,7 @@ namespace Crescendo {
                     if (mipHeight > 1) mipHeight /= 2;
                 }
 
-                mipBarrier.subresourceRange.baseMipLevel = refractionMipLevels - 1;
+                mipBarrier.subresourceRange.baseMipLevel = targets.refractionMipLevels - 1;
                 mipBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
                 mipBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 mipBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -3986,16 +3970,16 @@ namespace Crescendo {
 
                     beginViewportRendering(
                         commandBuffers[currentFrame],
+                        targets,
                         VK_ATTACHMENT_LOAD_OP_LOAD,
                         false);
-
                     vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, transparentPipeline);
                     vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
 
                     std::vector<CBaseEntity*> singleList = { transEnt };
                     DrawList(singleList);
 
-                    endViewportRendering(commandBuffers[currentFrame], false);
+                    endViewportRendering(commandBuffers[currentFrame], targets, false);
                 } else {
                     pureAlphaList.push_back(transEnt);
                 }
@@ -4004,15 +3988,15 @@ namespace Crescendo {
             if (!pureAlphaList.empty()) {
                 beginViewportRendering(
                     commandBuffers[currentFrame],
+                    targets,
                     VK_ATTACHMENT_LOAD_OP_LOAD,
                     false);
-
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, transparentPipeline);
                 vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
 
                 DrawList(pureAlphaList);
 
-                endViewportRendering(commandBuffers[currentFrame], false);
+                endViewportRendering(commandBuffers[currentFrame], targets, false);
             }
             // 4. WATER OBJECTS
             bool hasWater = false;
@@ -4029,25 +4013,25 @@ namespace Crescendo {
 
                 beginViewportRendering(
                     commandBuffers[currentFrame],
+                    targets,
                     VK_ATTACHMENT_LOAD_OP_LOAD,
                     false);
-
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, waterPipeline);
                 vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
 
                 DrawList(waterList);
-                endViewportRendering(commandBuffers[currentFrame], false);
+                endViewportRendering(commandBuffers[currentFrame], targets, false);
             }
 
         // 5. EDITOR SYMBOLS & OUTLINES
         beginViewportRendering(
             commandBuffers[currentFrame],
+            targets,
             VK_ATTACHMENT_LOAD_OP_LOAD,
             false);
-        
-        VkViewport symbolViewport{0.0f, 0.0f, (float)swapChainExtent.width, (float)swapChainExtent.height, 0.0f, 1.0f};
+        VkViewport symbolViewport{0.0f, 0.0f, (float)targets.extent.width, (float)targets.extent.height, 0.0f, 1.0f};
         vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &symbolViewport);
-        VkRect2D symbolScissor{{0, 0}, swapChainExtent};
+        VkRect2D symbolScissor{{0, 0}, targets.extent};
         vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &symbolScissor);
 
         int selectedIndex = editorUI.GetSelectedObjectIndex();
@@ -4079,7 +4063,7 @@ namespace Crescendo {
         }
 
         symbolServer.DrawSymbols(commandBuffers[currentFrame], mainCamera.Right, mainCamera.Up, descriptorSets[currentFrame], symbolTextureSet);
-        endViewportRendering(commandBuffers[currentFrame], false);
+        endViewportRendering(commandBuffers[currentFrame], targets, false);
 
         // =========================================================
         // PASS 2: SCREEN SPACE REFLECTIONS (SSR)
@@ -4087,8 +4071,8 @@ namespace Crescendo {
         {
             VkRenderPassBeginInfo ssrPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             ssrPassInfo.renderPass = ssrRenderPass;
-            ssrPassInfo.framebuffer = ssrFramebuffer;
-            ssrPassInfo.renderArea.extent = swapChainExtent;
+            ssrPassInfo.framebuffer = targets.ssrFramebuffer;
+            ssrPassInfo.renderArea.extent = targets.extent;
 
             VkClearValue ssrClear = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
             ssrPassInfo.clearValueCount = 1;
@@ -4098,8 +4082,8 @@ namespace Crescendo {
 
             if (renderSettings.enableSSR) {
                 float scale = renderSettings.halfResSSR ? 0.5f : 1.0f;
-                uint32_t currentWidth = static_cast<uint32_t>(swapChainExtent.width * scale);
-                uint32_t currentHeight = static_cast<uint32_t>(swapChainExtent.height * scale);
+                uint32_t currentWidth = static_cast<uint32_t>(targets.extent.width * scale);
+                uint32_t currentHeight = static_cast<uint32_t>(targets.extent.height * scale);
 
                 VkViewport ssrViewport{0.0f, 0.0f, (float)currentWidth, (float)currentHeight, 0.0f, 1.0f};
                 vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &ssrViewport);
@@ -4107,7 +4091,7 @@ namespace Crescendo {
                 vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &ssrScissor);
 
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, ssrPipeline);
-                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, ssrPipelineLayout, 0, 1, &ssrDescriptorSet, 0, nullptr);
+                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, ssrPipelineLayout, 0, 1, &targets.ssrDescriptorSet, 0, nullptr);
 
                 SSRPushConstants ssrPush{ proj, view, glm::inverse(proj), glm::inverse(view) };
                 vkCmdPushConstants(commandBuffers[currentFrame], ssrPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SSRPushConstants), &ssrPush);
@@ -4122,20 +4106,20 @@ namespace Crescendo {
         {
             VkRenderPassBeginInfo bloomPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             bloomPassInfo.renderPass = bloomRenderPass;
-            bloomPassInfo.framebuffer = bloomFramebuffer;
-            bloomPassInfo.renderArea.extent.width = swapChainExtent.width / 4;
-            bloomPassInfo.renderArea.extent.height = swapChainExtent.height / 4;
+            bloomPassInfo.framebuffer = targets.bloomFramebuffer;
+            bloomPassInfo.renderArea.extent.width = targets.extent.width / 4;
+            bloomPassInfo.renderArea.extent.height = targets.extent.height / 4;
             VkClearValue bloomClear = {{{0.0f, 0.0f, 0.0f, 1.0f}}};
             bloomPassInfo.clearValueCount = 1;
             bloomPassInfo.pClearValues = &bloomClear;
 
             vkCmdBeginRenderPass(commandBuffers[currentFrame], &bloomPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-            VkViewport bloomViewport{0.0f, 0.0f, (float)swapChainExtent.width / 4.0f, (float)swapChainExtent.height / 4.0f, 0.0f, 1.0f};
+            VkViewport bloomViewport{0.0f, 0.0f, (float)targets.extent.width / 4.0f, (float)targets.extent.height / 4.0f, 0.0f, 1.0f};
             vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &bloomViewport);
-            VkRect2D bloomScissor{{0, 0}, {swapChainExtent.width / 4, swapChainExtent.height / 4}};
+            VkRect2D bloomScissor{{0, 0}, {targets.extent.width / 4, targets.extent.height / 4}};
             vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &bloomScissor);
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, bloomPipeline);
-            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipelineLayout, 0, 1, &compositeDescriptorSet, 0, nullptr);
+            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipelineLayout, 0, 1, &targets.compositeDescriptorSet, 0, nullptr);
             vkCmdDraw(commandBuffers[currentFrame], 3, 1, 0, 0);
             vkCmdEndRenderPass(commandBuffers[currentFrame]);
         }
@@ -4145,19 +4129,19 @@ namespace Crescendo {
         // ---------------------------------------------------------
         VkRenderPassBeginInfo compositePassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
         compositePassInfo.renderPass = compositeRenderPass;  
-        compositePassInfo.framebuffer = finalFramebuffer;    
-        compositePassInfo.renderArea.extent = swapChainExtent;
+        compositePassInfo.framebuffer = targets.finalFramebuffer;
+        compositePassInfo.renderArea.extent = targets.extent;
         VkClearValue compositeClear{};
         compositeClear.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
         compositePassInfo.clearValueCount = 1;
         compositePassInfo.pClearValues = &compositeClear;
 
         vkCmdBeginRenderPass(commandBuffers[currentFrame], &compositePassInfo, VK_SUBPASS_CONTENTS_INLINE);
-            VkViewport compositeViewport{0.0f, 0.0f, (float)swapChainExtent.width, (float)swapChainExtent.height, 0.0f, 1.0f};
+            VkViewport compositeViewport{0.0f, 0.0f, (float)targets.extent.width, (float)targets.extent.height, 0.0f, 1.0f};
             vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &compositeViewport);
             vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &scissor);
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline);
-            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipelineLayout, 0, 1, &compositeDescriptorSet, 0, nullptr);
+            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipelineLayout, 0, 1, &targets.compositeDescriptorSet, 0, nullptr);
 
             postProcessSettings.ssaoUVScale = renderSettings.halfResSSAO ? 0.5f : 1.0f;
             postProcessSettings.ssrUVScale = renderSettings.halfResSSR ? 0.5f : 1.0f;
@@ -4842,10 +4826,10 @@ namespace Crescendo {
         return shaderModule;
     }
 
-    bool RenderingServer::createViewportResources() {
-        uint32_t width = swapChainExtent.width;
-        uint32_t height = swapChainExtent.height;
-        refractionMipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1;
+    bool RenderingServer::createViewportResources(ViewRenderTargets& targets) {
+        const uint32_t width = targets.extent.width;
+        const uint32_t height = targets.extent.height;
+        targets.refractionMipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1;
 
         if (compositeRenderPass != VK_NULL_HANDLE) {
             vkDestroyRenderPass(device, compositeRenderPass, nullptr);
@@ -4901,56 +4885,93 @@ namespace Crescendo {
 
         if (vkCreateRenderPass(device, &compositeRpInfo, nullptr, &compositeRenderPass) != VK_SUCCESS) return false;
 
-        // --- 4. Allocate Images ---
         if (useMSAA) {
-            colorImageMSAA = VulkanImage(allocator, device, width, height, SCENE_COLOR_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, msaaSamples);
-            normalImageMSAA = VulkanImage(allocator, device, width, height, SCENE_NORMAL_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, msaaSamples);
-            depthImageMSAA = VulkanImage(allocator, device, width, height, SCENE_DEPTH_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, msaaSamples);
+            targets.sceneColorMSAA = VulkanImage(
+                allocator, device, width, height, SCENE_COLOR_FORMAT,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, msaaSamples);
+            targets.sceneNormalMSAA = VulkanImage(
+                allocator, device, width, height, SCENE_NORMAL_FORMAT,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, msaaSamples);
+            targets.sceneDepthMSAA = VulkanImage(
+                allocator, device, width, height, SCENE_DEPTH_FORMAT,
+                VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, msaaSamples);
         }
 
-        // Scene Images (HDR 1x)
-        viewportImage = VulkanImage(allocator, device, width, height, SCENE_COLOR_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-        viewportNormalImage = VulkanImage(allocator, device, width, height, SCENE_NORMAL_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+        targets.sceneColor = VulkanImage(
+            allocator, device, width, height, SCENE_COLOR_FORMAT,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+        targets.sceneNormal = VulkanImage(
+            allocator, device, width, height, SCENE_NORMAL_FORMAT,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT);
 
-        // Refraction Map (Mipped)
         VkImageCreateInfo refInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         refInfo.imageType = VK_IMAGE_TYPE_2D;
-        refInfo.extent.width = width;
-        refInfo.extent.height = height;
-        refInfo.extent.depth = 1;
-        refInfo.mipLevels = refractionMipLevels;
+        refInfo.extent = {width, height, 1};
+        refInfo.mipLevels = targets.refractionMipLevels;
         refInfo.arrayLayers = 1;
-        refInfo.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        refInfo.format = SCENE_COLOR_FORMAT;
         refInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
         refInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         refInfo.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
         refInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         refInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
 
-        VmaAllocationCreateInfo allocInfo = {};
+        VmaAllocationCreateInfo allocInfo{};
         allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
-        refractionImage.allocator = allocator;
-        refractionImage.device = device;
-        if (vmaCreateImage(allocator, &refInfo, &allocInfo, &refractionImage.handle, &refractionImage.allocation, nullptr) != VK_SUCCESS) return false;
+        targets.refraction.allocator = allocator;
+        targets.refraction.device = device;
+        if (vmaCreateImage(
+                allocator,
+                &refInfo,
+                &allocInfo,
+                &targets.refraction.handle,
+                &targets.refraction.allocation,
+                nullptr) != VK_SUCCESS) {
+            return false;
+        }
 
         VkCommandBuffer refractionInitCmd = beginSingleTimeCommands();
-        transitionImageLayout(refractionInitCmd, refractionImage.handle, refInfo.format, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, refractionMipLevels, 1);
+        transitionImageLayout(
+            refractionInitCmd,
+            targets.refraction.handle,
+            refInfo.format,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            targets.refractionMipLevels,
+            1);
         VkClearColorValue clearColor{};
-        VkImageSubresourceRange refractionRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, refractionMipLevels, 0, 1};
-        vkCmdClearColorImage(refractionInitCmd, refractionImage.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clearColor, 1, &refractionRange);
-        transitionImageLayout(refractionInitCmd, refractionImage.handle, refInfo.format, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, refractionMipLevels, 1);
+        VkImageSubresourceRange refractionRange{
+            VK_IMAGE_ASPECT_COLOR_BIT, 0, targets.refractionMipLevels, 0, 1
+        };
+        vkCmdClearColorImage(
+            refractionInitCmd,
+            targets.refraction.handle,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            &clearColor,
+            1,
+            &refractionRange);
+        transitionImageLayout(
+            refractionInitCmd,
+            targets.refraction.handle,
+            refInfo.format,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            targets.refractionMipLevels,
+            1);
         endSingleTimeCommands(refractionInitCmd);
 
         VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        viewInfo.image = refractionImage.handle;
+        viewInfo.image = targets.refraction.handle;
         viewInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+        viewInfo.format = SCENE_COLOR_FORMAT;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         viewInfo.subresourceRange.baseMipLevel = 0;
-        viewInfo.subresourceRange.levelCount = refractionMipLevels;
+        viewInfo.subresourceRange.levelCount = targets.refractionMipLevels;
         viewInfo.subresourceRange.baseArrayLayer = 0;
         viewInfo.subresourceRange.layerCount = 1;
-        if (vkCreateImageView(device, &viewInfo, nullptr, &refractionImageView) != VK_SUCCESS) return false;
+        if (vkCreateImageView(device, &viewInfo, nullptr, &targets.refractionView) != VK_SUCCESS) return false;
 
         VkSamplerCreateInfo samplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         samplerInfo.magFilter = VK_FILTER_LINEAR;
@@ -4959,44 +4980,54 @@ namespace Crescendo {
         samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        samplerInfo.maxLod = (float)refractionMipLevels;
-        vkCreateSampler(device, &samplerInfo, nullptr, &refractionSampler);
+        samplerInfo.maxLod = static_cast<float>(targets.refractionMipLevels);
+        if (vkCreateSampler(device, &samplerInfo, nullptr, &targets.refractionSampler) != VK_SUCCESS) return false;
 
-        finalImage = VulkanImage(allocator, device, width, height, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-        transitionImageLayout(finalImage.handle, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        targets.finalColor = VulkanImage(
+            allocator, device, width, height, VK_FORMAT_R8G8B8A8_SRGB,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+        transitionImageLayout(
+            targets.finalColor.handle,
+            VK_FORMAT_R8G8B8A8_SRGB,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-        viewportDepthImage = VulkanImage(allocator, device, width, height, SCENE_DEPTH_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+        targets.sceneDepth = VulkanImage(
+            allocator, device, width, height, SCENE_DEPTH_FORMAT,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_DEPTH_BIT);
 
         VkCommandBuffer sceneInitCmd = beginSingleTimeCommands();
         transitionSceneImage(
-            sceneInitCmd, viewportImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            sceneInitCmd, targets.sceneColor.handle, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         transitionSceneImage(
-            sceneInitCmd, viewportNormalImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            sceneInitCmd, targets.sceneNormal.handle, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         transitionSceneImage(
-            sceneInitCmd, viewportDepthImage.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+            sceneInitCmd, targets.sceneDepth.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
 
         if (useMSAA) {
             transitionSceneImage(
-                sceneInitCmd, colorImageMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                sceneInitCmd, targets.sceneColorMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
             transitionSceneImage(
-                sceneInitCmd, normalImageMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                sceneInitCmd, targets.sceneNormalMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
             transitionSceneImage(
-                sceneInitCmd, depthImageMSAA.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+                sceneInitCmd, targets.sceneDepthMSAA.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
                 VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
                 VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
                 VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
@@ -5004,86 +5035,89 @@ namespace Crescendo {
         }
         endSingleTimeCommands(sceneInitCmd);
 
-
         VkFramebufferCreateInfo compositeFbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         compositeFbInfo.renderPass = compositeRenderPass;
         compositeFbInfo.attachmentCount = 1;
-        compositeFbInfo.pAttachments = &finalImage.view;
+        compositeFbInfo.pAttachments = &targets.finalColor.view;
         compositeFbInfo.width = width;
         compositeFbInfo.height = height;
         compositeFbInfo.layers = 1;
+        if (vkCreateFramebuffer(device, &compositeFbInfo, nullptr, &targets.finalFramebuffer) != VK_SUCCESS) return false;
 
-        if (vkCreateFramebuffer(device, &compositeFbInfo, nullptr, &finalFramebuffer) != VK_SUCCESS) return false;
-
-        VkSamplerCreateInfo vSamplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-        vSamplerInfo.magFilter = VK_FILTER_LINEAR;
-        vSamplerInfo.minFilter = VK_FILTER_LINEAR;
-        vSamplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        vSamplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        vSamplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        vSamplerInfo.anisotropyEnable = VK_FALSE;
-        vSamplerInfo.maxAnisotropy = 1.0f;
-        vSamplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-        vkCreateSampler(device, &vSamplerInfo, nullptr, &viewportSampler);
-
-        return true;
+        VkSamplerCreateInfo viewportSamplerInfo{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        viewportSamplerInfo.magFilter = VK_FILTER_LINEAR;
+        viewportSamplerInfo.minFilter = VK_FILTER_LINEAR;
+        viewportSamplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        viewportSamplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        viewportSamplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        viewportSamplerInfo.anisotropyEnable = VK_FALSE;
+        viewportSamplerInfo.maxAnisotropy = 1.0f;
+        viewportSamplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+        return vkCreateSampler(device, &viewportSamplerInfo, nullptr, &targets.sampler) == VK_SUCCESS;
     }
 
-    void RenderingServer::updateCompositeDescriptors() {
-       if (viewportImage.view == VK_NULL_HANDLE || bloomBrightImage.view == VK_NULL_HANDLE || ssrImage.view == VK_NULL_HANDLE) return;
+    void RenderingServer::updateCompositeDescriptors(ViewRenderTargets& targets) {
+        if (targets.sceneColor.view == VK_NULL_HANDLE ||
+            targets.bloom.view == VK_NULL_HANDLE ||
+            targets.ssr.view == VK_NULL_HANDLE) {
+            return;
+        }
 
-       VkDescriptorImageInfo compositeInfos[3] = {}; 
-       
-       // Binding 0: The 3D Scene
-       compositeInfos[0].sampler = viewportSampler;
-       compositeInfos[0].imageView = viewportImage.view;
-       compositeInfos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        std::array<VkDescriptorImageInfo, 3> compositeInfos{};
+        compositeInfos[0] = {
+            targets.sampler,
+            targets.sceneColor.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
+        compositeInfos[1] = {
+            targets.sampler,
+            targets.bloom.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
+        compositeInfos[2] = {
+            targets.sampler,
+            targets.ssr.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
 
-       // Binding 1: The Bloom Brightness Buffer
-       compositeInfos[1].sampler = viewportSampler;
-       compositeInfos[1].imageView = bloomBrightImage.view;
-       compositeInfos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-       // --- ADD BINDING 2 (SSR) ---
-       compositeInfos[2].sampler = viewportSampler;
-       compositeInfos[2].imageView = ssrImage.view;
-       compositeInfos[2].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-       VkWriteDescriptorSet postWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-       postWrite.dstSet = compositeDescriptorSet;
-       postWrite.dstBinding = 0;
-       postWrite.dstArrayElement = 0;
-       postWrite.descriptorCount = 3; 
-       postWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-       postWrite.pImageInfo = compositeInfos;
-
-       vkUpdateDescriptorSets(device, 1, &postWrite, 0, nullptr);
+        VkWriteDescriptorSet postWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        postWrite.dstSet = targets.compositeDescriptorSet;
+        postWrite.dstBinding = 0;
+        postWrite.dstArrayElement = 0;
+        postWrite.descriptorCount = static_cast<uint32_t>(compositeInfos.size());
+        postWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        postWrite.pImageInfo = compositeInfos.data();
+        vkUpdateDescriptorSets(device, 1, &postWrite, 0, nullptr);
     }
 
-    void RenderingServer::updateSSRDescriptors() {
-        if (viewportImage.view == VK_NULL_HANDLE || viewportNormalImage.view == VK_NULL_HANDLE || viewportDepthImage.view == VK_NULL_HANDLE) return;
+    void RenderingServer::updateSSRDescriptors(ViewRenderTargets& targets) {
+        if (targets.sceneColor.view == VK_NULL_HANDLE ||
+            targets.sceneNormal.view == VK_NULL_HANDLE ||
+            targets.sceneDepth.view == VK_NULL_HANDLE) {
+            return;
+        }
 
         std::array<VkDescriptorImageInfo, 3> ssrInfos{};
-
-        // Binding 0: Scene Color (HDR)
-        ssrInfos[0].sampler = viewportSampler;
-        ssrInfos[0].imageView = viewportImage.view;
-        ssrInfos[0].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        // Binding 1: Normal + Roughness G-Buffer
-        ssrInfos[1].sampler = viewportSampler;
-        ssrInfos[1].imageView = viewportNormalImage.view;
-        ssrInfos[1].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        // Binding 2: Depth Buffer
-        ssrInfos[2].sampler = viewportSampler;
-        ssrInfos[2].imageView = viewportDepthImage.view;
-        ssrInfos[2].imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        ssrInfos[0] = {
+            targets.sampler,
+            targets.sceneColor.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
+        ssrInfos[1] = {
+            targets.sampler,
+            targets.sceneNormal.view,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        };
+        ssrInfos[2] = {
+            targets.sampler,
+            targets.sceneDepth.view,
+            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+        };
 
         std::array<VkWriteDescriptorSet, 3> writes{};
-        for(int i = 0; i < 3; i++) {
+        for (uint32_t i = 0; i < writes.size(); ++i) {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i].dstSet = ssrDescriptorSet;
+            writes[i].dstSet = targets.ssrDescriptorSet;
             writes[i].dstBinding = i;
             writes[i].dstArrayElement = 0;
             writes[i].descriptorCount = 1;
@@ -5094,49 +5128,87 @@ namespace Crescendo {
         vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
     }
 
-    bool RenderingServer::createBloomResources() {
-       uint32_t width = swapChainExtent.width / 4;
-       uint32_t height = swapChainExtent.height / 4;
-        
-       // 1. Create the Bright Image
-       bloomBrightImage = VulkanImage(allocator, device, width, height, VK_FORMAT_R8G8B8A8_SRGB,
-           VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-           VK_IMAGE_ASPECT_COLOR_BIT);
-        
-       // Transition to READ_ONLY
-       transitionImageLayout(bloomBrightImage.handle, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        
-       // 2. Create Bloom Render Pass
-       VkAttachmentDescription colorAttachment{};
-       colorAttachment.format = VK_FORMAT_R8G8B8A8_SRGB;
-       colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
-       colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-       colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-       colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-       colorAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        
-       VkAttachmentReference colorAttachmentRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-       VkSubpassDescription subpass{0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, nullptr, 1, &colorAttachmentRef};
-        
-       VkRenderPassCreateInfo renderPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-       renderPassInfo.attachmentCount = 1;
-       renderPassInfo.pAttachments = &colorAttachment;
-       renderPassInfo.subpassCount = 1;
-       renderPassInfo.pSubpasses = &subpass;
-        
-       if (vkCreateRenderPass(device, &renderPassInfo, nullptr, &bloomRenderPass) != VK_SUCCESS) return false;
-        
-       // 3. Create Framebuffer
-       VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-       fbInfo.renderPass = bloomRenderPass;
-       fbInfo.attachmentCount = 1;
-       // Use the RAII view
-       fbInfo.pAttachments = &bloomBrightImage.view;
-       fbInfo.width = width;
-       fbInfo.height = height;
-       fbInfo.layers = 1;
-        
-       return vkCreateFramebuffer(device, &fbInfo, nullptr, &bloomFramebuffer) == VK_SUCCESS;
+    bool RenderingServer::createBloomResources(ViewRenderTargets& targets) {
+        const uint32_t width = targets.extent.width / 4;
+        const uint32_t height = targets.extent.height / 4;
+
+        targets.bloom = VulkanImage(
+            allocator, device, width, height, VK_FORMAT_R8G8B8A8_SRGB,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT);
+        transitionImageLayout(
+            targets.bloom.handle,
+            VK_FORMAT_R8G8B8A8_SRGB,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+        VkAttachmentDescription colorAttachment{};
+        colorAttachment.format = VK_FORMAT_R8G8B8A8_SRGB;
+        colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        colorAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+        VkAttachmentReference colorAttachmentRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+        VkSubpassDescription subpass{0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, nullptr, 1, &colorAttachmentRef};
+
+        VkRenderPassCreateInfo renderPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        renderPassInfo.attachmentCount = 1;
+        renderPassInfo.pAttachments = &colorAttachment;
+        renderPassInfo.subpassCount = 1;
+        renderPassInfo.pSubpasses = &subpass;
+        if (vkCreateRenderPass(device, &renderPassInfo, nullptr, &bloomRenderPass) != VK_SUCCESS) return false;
+
+        VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        framebufferInfo.renderPass = bloomRenderPass;
+        framebufferInfo.attachmentCount = 1;
+        framebufferInfo.pAttachments = &targets.bloom.view;
+        framebufferInfo.width = width;
+        framebufferInfo.height = height;
+        framebufferInfo.layers = 1;
+        return vkCreateFramebuffer(device, &framebufferInfo, nullptr, &targets.bloomFramebuffer) == VK_SUCCESS;
+    }
+    void RenderingServer::destroyViewRenderTargets(ViewRenderTargets& targets) {
+        if (targets.bloomFramebuffer != VK_NULL_HANDLE) {
+            vkDestroyFramebuffer(device, targets.bloomFramebuffer, nullptr);
+            targets.bloomFramebuffer = VK_NULL_HANDLE;
+        }
+        if (targets.finalFramebuffer != VK_NULL_HANDLE) {
+            vkDestroyFramebuffer(device, targets.finalFramebuffer, nullptr);
+            targets.finalFramebuffer = VK_NULL_HANDLE;
+        }
+        if (targets.ssrFramebuffer != VK_NULL_HANDLE) {
+            vkDestroyFramebuffer(device, targets.ssrFramebuffer, nullptr);
+            targets.ssrFramebuffer = VK_NULL_HANDLE;
+        }
+
+        if (targets.refractionView != VK_NULL_HANDLE) {
+            vkDestroyImageView(device, targets.refractionView, nullptr);
+            targets.refractionView = VK_NULL_HANDLE;
+        }
+        if (targets.refractionSampler != VK_NULL_HANDLE) {
+            vkDestroySampler(device, targets.refractionSampler, nullptr);
+            targets.refractionSampler = VK_NULL_HANDLE;
+        }
+        if (targets.sampler != VK_NULL_HANDLE) {
+            vkDestroySampler(device, targets.sampler, nullptr);
+            targets.sampler = VK_NULL_HANDLE;
+        }
+
+        targets.refraction.destroy();
+        targets.sceneColor.destroy();
+        targets.sceneNormal.destroy();
+        targets.sceneDepth.destroy();
+        targets.sceneColorMSAA.destroy();
+        targets.sceneNormalMSAA.destroy();
+        targets.sceneDepthMSAA.destroy();
+        targets.bloom.destroy();
+        targets.finalColor.destroy();
+        targets.ssr.destroy();
+
+        targets.extent = {};
+        targets.refractionMipLevels = 1;
     }
 
     void RenderingServer::SetTagEditorConfig(bool isTagEditor, const std::string& projectRoot) {
@@ -5150,10 +5222,10 @@ namespace Crescendo {
     // --------------------------------------------------------------------
 
     void RenderingServer::recreateSwapChain(SDL_Window* window) {
-        int width = 0, height = 0;
+        int width = 0;
+        int height = 0;
         SDL_Vulkan_GetDrawableSize(window, &width, &height);
-        
-        // 1. Handle Minimization (Pause until window is visible again)
+
         while (width == 0 || height == 0) {
             SDL_Vulkan_GetDrawableSize(window, &width, &height);
             SDL_WaitEvent(nullptr);
@@ -5163,113 +5235,94 @@ namespace Crescendo {
             std::lock_guard<std::mutex> lock(queueMutex);
             vkDeviceWaitIdle(device);
         }
-        if (viewportDescriptorSet != VK_NULL_HANDLE) {
-            ImGui_ImplVulkan_RemoveTexture(viewportDescriptorSet);
-            viewportDescriptorSet = VK_NULL_HANDLE;
+        if (mainViewTargets.imguiDescriptorSet != VK_NULL_HANDLE) {
+            ImGui_ImplVulkan_RemoveTexture(mainViewTargets.imguiDescriptorSet);
+            mainViewTargets.imguiDescriptorSet = VK_NULL_HANDLE;
         }
 
-
-
-        // 2. Cleanup Old Resources
         cleanupSwapChain();
 
-        // 3. Recreate Base Swapchain
         createSwapChain();
         createImageViews();
         createDepthResources();
-        // (RenderPass is usually not destroyed in cleanupSwapChain, so we reuse it)
         createFramebuffers();
 
-        // 4. Recreate Custom Offscreen Resources (HDR, Bloom, Final)
-        createViewportResources();
-        createSSRResources();    
-        createBloomResources();  
-        updateSSRDescriptors();       
-        updateCompositeDescriptors(); 
+        mainViewTargets.extent = swapChainExtent;
+        createViewportResources(mainViewTargets);
+        createSSRResources(mainViewTargets);
+        createBloomResources(mainViewTargets);
+        updateSSRDescriptors(mainViewTargets);
+        updateCompositeDescriptors(mainViewTargets);
 
-        // 5. Update ImGui Descriptor
-        // We  must create a new one pointing to the NEW finalImageView.
-        if (finalImage.view != VK_NULL_HANDLE) {
-            viewportDescriptorSet = ImGui_ImplVulkan_AddTexture(
-                viewportSampler, 
-                finalImage.view, 
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-            );
+        if (mainViewTargets.finalColor.view != VK_NULL_HANDLE) {
+            mainViewTargets.imguiDescriptorSet = ImGui_ImplVulkan_AddTexture(
+                mainViewTargets.sampler,
+                mainViewTargets.finalColor.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
 
-        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-            VkDescriptorImageInfo refInfo{};
-            refInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            refInfo.imageView = refractionImageView;
-            refInfo.sampler = refractionSampler;
+        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+            VkDescriptorImageInfo refractionInfo{};
+            refractionInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            refractionInfo.imageView = mainViewTargets.refractionView;
+            refractionInfo.sampler = mainViewTargets.refractionSampler;
 
-            VkWriteDescriptorSet refWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            refWrite.dstSet = descriptorSets[i]; 
-            refWrite.dstBinding = 5;
-            refWrite.dstArrayElement = 0;
-            refWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            refWrite.descriptorCount = 1;
-            refWrite.pImageInfo = &refInfo;
+            VkWriteDescriptorSet refractionWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            refractionWrite.dstSet = descriptorSets[i];
+            refractionWrite.dstBinding = 5;
+            refractionWrite.dstArrayElement = 0;
+            refractionWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            refractionWrite.descriptorCount = 1;
+            refractionWrite.pImageInfo = &refractionInfo;
 
-            // New Depth Map Update (Binding 9)
             VkDescriptorImageInfo depthInfo{};
             depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            depthInfo.imageView = viewportDepthImage.view;
-            depthInfo.sampler = viewportSampler;
+            depthInfo.imageView = mainViewTargets.sceneDepth.view;
+            depthInfo.sampler = mainViewTargets.sampler;
 
             VkWriteDescriptorSet depthWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            depthWrite.dstSet = descriptorSets[i]; 
+            depthWrite.dstSet = descriptorSets[i];
             depthWrite.dstBinding = 9;
             depthWrite.dstArrayElement = 0;
             depthWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             depthWrite.descriptorCount = 1;
             depthWrite.pImageInfo = &depthInfo;
 
-            VkWriteDescriptorSet recreatedImageWrites[] = {refWrite, depthWrite};
+            const VkWriteDescriptorSet recreatedImageWrites[] = {refractionWrite, depthWrite};
             vkUpdateDescriptorSets(device, 2, recreatedImageWrites, 0, nullptr);
         }
-        
-    } 
+    }
 
     void RenderingServer::cleanupSwapChain() {
-        // 1. Destroy Framebuffers
-        if (bloomFramebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device, bloomFramebuffer, nullptr);
-        if (finalFramebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device, finalFramebuffer, nullptr);
-        if (ssrFramebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device, ssrFramebuffer, nullptr); 
-        for (auto framebuffer : swapChainFramebuffers) vkDestroyFramebuffer(device, framebuffer, nullptr);
+        destroyViewRenderTargets(mainViewTargets);
 
-        // 2. Destroy Images
+        for (auto framebuffer : swapChainFramebuffers) {
+            vkDestroyFramebuffer(device, framebuffer, nullptr);
+        }
+        swapChainFramebuffers.clear();
         depthImage.destroy();
-        if (refractionImageView != VK_NULL_HANDLE) { vkDestroyImageView(device, refractionImageView, nullptr); refractionImageView = VK_NULL_HANDLE; }
-        refractionImage.destroy();
-        viewportImage.destroy();
-        viewportNormalImage.destroy();
-        viewportDepthImage.destroy();
 
-        // --- CLEAN UP MSAA IMAGES ---
-        colorImageMSAA.destroy();
-        normalImageMSAA.destroy();
-        depthImageMSAA.destroy();
-
-        bloomBrightImage.destroy();
-        finalImage.destroy();
-        ssrImage.destroy();
-        
-        // 3. Destroy Manual Views & Samplers
-        if (refractionSampler != VK_NULL_HANDLE) { vkDestroySampler(device, refractionSampler, nullptr); refractionSampler = VK_NULL_HANDLE; }
-        if (viewportSampler != VK_NULL_HANDLE) { vkDestroySampler(device, viewportSampler, nullptr); viewportSampler = VK_NULL_HANDLE; }
-
-        // 4. Swapchain
-        for (auto imageView : swapChainImageViews) vkDestroyImageView(device, imageView, nullptr);
+        for (auto imageView : swapChainImageViews) {
+            vkDestroyImageView(device, imageView, nullptr);
+        }
+        swapChainImageViews.clear();
         if (swapChain != VK_NULL_HANDLE) {
             vkDestroySwapchainKHR(device, swapChain, nullptr);
             swapChain = VK_NULL_HANDLE;
         }
-        
-        // 5. Destroy remaining offscreen render passes
-        if (compositeRenderPass != VK_NULL_HANDLE) { vkDestroyRenderPass(device, compositeRenderPass, nullptr); compositeRenderPass = VK_NULL_HANDLE; }
-        if (bloomRenderPass != VK_NULL_HANDLE) { vkDestroyRenderPass(device, bloomRenderPass, nullptr); bloomRenderPass = VK_NULL_HANDLE; }
-        if (ssrRenderPass != VK_NULL_HANDLE) { vkDestroyRenderPass(device, ssrRenderPass, nullptr); ssrRenderPass = VK_NULL_HANDLE; } 
+
+        if (compositeRenderPass != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(device, compositeRenderPass, nullptr);
+            compositeRenderPass = VK_NULL_HANDLE;
+        }
+        if (bloomRenderPass != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(device, bloomRenderPass, nullptr);
+            bloomRenderPass = VK_NULL_HANDLE;
+        }
+        if (ssrRenderPass != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(device, ssrRenderPass, nullptr);
+            ssrRenderPass = VK_NULL_HANDLE;
+        }
     }
 
     void RenderingServer::SetMSAASamples(VkSampleCountFlagBits newSamples) {
@@ -5324,9 +5377,9 @@ namespace Crescendo {
             }
 
 
-            if (viewportDescriptorSet != VK_NULL_HANDLE) {
-                ImGui_ImplVulkan_RemoveTexture(viewportDescriptorSet);
-                viewportDescriptorSet = VK_NULL_HANDLE;
+            if (mainViewTargets.imguiDescriptorSet != VK_NULL_HANDLE) {
+                ImGui_ImplVulkan_RemoveTexture(mainViewTargets.imguiDescriptorSet);
+                mainViewTargets.imguiDescriptorSet = VK_NULL_HANDLE;
             }
 
             // 1. DESTROY TOP LEVEL
