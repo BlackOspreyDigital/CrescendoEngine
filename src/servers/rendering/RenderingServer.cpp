@@ -40,6 +40,24 @@
 #include "core/EnginePaths.hpp"
 
 namespace Crescendo {
+    namespace {
+        constexpr VkFormat SCENE_COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
+        constexpr VkFormat SCENE_NORMAL_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
+        constexpr VkFormat SCENE_DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
+        constexpr std::array<VkFormat, 2> SCENE_COLOR_FORMATS = {
+            SCENE_COLOR_FORMAT,
+            SCENE_NORMAL_FORMAT
+        };
+
+        VkPipelineRenderingCreateInfo makeScenePipelineRenderingInfo() {
+            VkPipelineRenderingCreateInfo renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+            renderingInfo.colorAttachmentCount = static_cast<uint32_t>(SCENE_COLOR_FORMATS.size());
+            renderingInfo.pColorAttachmentFormats = SCENE_COLOR_FORMATS.data();
+            renderingInfo.depthAttachmentFormat = SCENE_DEPTH_FORMAT;
+            return renderingInfo;
+        }
+    }
+
 
     
     static std::vector<char> readFile(const std::string& filename) {
@@ -159,8 +177,16 @@ namespace Crescendo {
         viewportDescriptorSet = ImGui_ImplVulkan_AddTexture(viewportSampler, finalImage.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
         // --- Graphics Pipelines ---
-        // Pass transparentRenderPass because it supports 4x MSAA without erasing the screen!
-        symbolServer.Initialize(device, transparentRenderPass, descriptorSetLayout, symbolTextureLayout);
+        if (!symbolServer.Initialize(
+                device,
+                SCENE_COLOR_FORMAT,
+                SCENE_NORMAL_FORMAT,
+                SCENE_DEPTH_FORMAT,
+                msaaSamples,
+                descriptorSetLayout,
+                symbolTextureLayout)) {
+            return false;
+        }
         if (!createGraphicsPipeline()) return false;
         if (!createWaterPipeline()) return false;       
         if (!createTransparentPipeline()) return false;
@@ -1538,8 +1564,8 @@ namespace Crescendo {
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout;
-        pipelineInfo.renderPass = viewportRenderPass;
-        pipelineInfo.subpass = 0;
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo();
+        pipelineInfo.pNext = &renderingInfo;
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline) != VK_SUCCESS) return false;
 
@@ -1694,8 +1720,8 @@ namespace Crescendo {
         pipelineInfo.pDepthStencilState = &depthStencil;
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.layout = pipelineLayout; // Uses the main layout
-        pipelineInfo.renderPass = viewportRenderPass;
-        pipelineInfo.subpass = 0;
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo();
+        pipelineInfo.pNext = &renderingInfo;
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &transparentPipeline) != VK_SUCCESS) {
             return false;
@@ -1801,8 +1827,8 @@ namespace Crescendo {
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout; 
-        pipelineInfo.renderPass = viewportRenderPass; 
-        pipelineInfo.subpass = 0;
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo();
+        pipelineInfo.pNext = &renderingInfo;
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &opaquePipeline) != VK_SUCCESS) {
             return false;
@@ -1901,8 +1927,8 @@ namespace Crescendo {
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout;
-        pipelineInfo.renderPass = viewportRenderPass;
-        pipelineInfo.subpass = 0;
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo();
+        pipelineInfo.pNext = &renderingInfo;
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &foliagePipeline) != VK_SUCCESS) {
             vkDestroyShaderModule(device, fragShaderModule, nullptr);
@@ -2028,8 +2054,8 @@ namespace Crescendo {
         pipelineInfo.pDepthStencilState = &depthStencil;
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.layout = pipelineLayout;
-        pipelineInfo.renderPass = viewportRenderPass;
-        pipelineInfo.subpass = 0;
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo();
+        pipelineInfo.pNext = &renderingInfo;
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &waterPipeline) != VK_SUCCESS) {
              return false;
@@ -2757,8 +2783,8 @@ namespace Crescendo {
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout; 
-        pipelineInfo.renderPass = viewportRenderPass; 
-        pipelineInfo.subpass = 0;
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo();
+        pipelineInfo.pNext = &renderingInfo;
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &outlinePipeline) != VK_SUCCESS) {
             return false;
@@ -3217,6 +3243,159 @@ namespace Crescendo {
         vkCmdDraw(cmd, 3, 1, 0, 0);
     }
 
+    void RenderingServer::transitionSceneImage(
+        VkCommandBuffer commandBuffer,
+        VkImage image,
+        VkImageAspectFlags aspectMask,
+        VkImageLayout oldLayout,
+        VkImageLayout newLayout,
+        VkPipelineStageFlags2 srcStageMask,
+        VkAccessFlags2 srcAccessMask,
+        VkPipelineStageFlags2 dstStageMask,
+        VkAccessFlags2 dstAccessMask) {
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.srcStageMask = srcStageMask;
+        barrier.srcAccessMask = srcAccessMask;
+        barrier.dstStageMask = dstStageMask;
+        barrier.dstAccessMask = dstAccessMask;
+        barrier.oldLayout = oldLayout;
+        barrier.newLayout = newLayout;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = image;
+        barrier.subresourceRange = {aspectMask, 0, 1, 0, 1};
+
+        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency.imageMemoryBarrierCount = 1;
+        dependency.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(commandBuffer, &dependency);
+    }
+
+    void RenderingServer::beginViewportRendering(
+        VkCommandBuffer commandBuffer,
+        VkAttachmentLoadOp loadOp,
+        bool resolveDepth) {
+        const bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
+        const VkAccessFlags2 colorAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
+            | (loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT : 0);
+
+        transitionSceneImage(
+            commandBuffer, viewportImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        transitionSceneImage(
+            commandBuffer, viewportNormalImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+
+        if (useMSAA) {
+            transitionSceneImage(
+                commandBuffer, colorImageMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, colorAccess);
+            transitionSceneImage(
+                commandBuffer, normalImageMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, colorAccess);
+        }
+
+        if (resolveDepth) {
+            transitionSceneImage(
+                commandBuffer, viewportDepthImage.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                    | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
+        }
+
+        if (useMSAA) {
+            const VkAccessFlags2 depthAccess = resolveDepth
+                ? VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                : VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+            transitionSceneImage(
+                commandBuffer, depthImageMSAA.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                depthAccess);
+        }
+
+        std::array<VkRenderingAttachmentInfo, 2> colorAttachments{};
+        colorAttachments[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        colorAttachments[0].imageView = useMSAA ? colorImageMSAA.view : viewportImage.view;
+        colorAttachments[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colorAttachments[0].resolveMode = useMSAA ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE;
+        colorAttachments[0].resolveImageView = useMSAA ? viewportImage.view : VK_NULL_HANDLE;
+        colorAttachments[0].resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        colorAttachments[0].loadOp = loadOp;
+        colorAttachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        colorAttachments[0].clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+
+        colorAttachments[1] = colorAttachments[0];
+        colorAttachments[1].imageView = useMSAA ? normalImageMSAA.view : viewportNormalImage.view;
+        colorAttachments[1].resolveImageView = useMSAA ? viewportNormalImage.view : VK_NULL_HANDLE;
+        colorAttachments[1].clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
+
+        VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        depthAttachment.imageView = useMSAA ? depthImageMSAA.view : viewportDepthImage.view;
+        depthAttachment.imageLayout = (resolveDepth || useMSAA)
+            ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        depthAttachment.resolveMode = useMSAA && resolveDepth
+            ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT
+            : VK_RESOLVE_MODE_NONE;
+        depthAttachment.resolveImageView = useMSAA && resolveDepth
+            ? viewportDepthImage.view
+            : VK_NULL_HANDLE;
+        depthAttachment.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        depthAttachment.loadOp = loadOp;
+        depthAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        depthAttachment.clearValue.depthStencil = {0.0f, 0};
+
+        VkRenderingInfo renderingInfo{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        renderingInfo.renderArea = {{0, 0}, swapChainExtent};
+        renderingInfo.layerCount = 1;
+        renderingInfo.colorAttachmentCount = static_cast<uint32_t>(colorAttachments.size());
+        renderingInfo.pColorAttachments = colorAttachments.data();
+        renderingInfo.pDepthAttachment = &depthAttachment;
+        vkCmdBeginRendering(commandBuffer, &renderingInfo);
+    }
+
+    void RenderingServer::endViewportRendering(VkCommandBuffer commandBuffer, bool resolvedDepth) {
+        vkCmdEndRendering(commandBuffer);
+
+        transitionSceneImage(
+            commandBuffer, viewportImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        transitionSceneImage(
+            commandBuffer, viewportNormalImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
+        if (resolvedDepth) {
+            transitionSceneImage(
+                commandBuffer, viewportDepthImage.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+                VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+                    | VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT
+                    | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT);
+        }
+    }
+
     
     // --------------------------------------------------------------------
     // Render() / THE RENDER LOOP
@@ -3598,28 +3777,12 @@ namespace Crescendo {
         }
 
         // =========================================================
-        // PASS 1: OFFSCREEN SCENE (HDR) -> viewportFramebuffer
+        // PASS 1: OFFSCREEN SCENE (HDR), dynamically rendered
         // =========================================================
-        VkRenderPassBeginInfo viewportPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        viewportPassInfo.renderPass = viewportRenderPass;
-        viewportPassInfo.framebuffer = viewportFramebuffer;
-        viewportPassInfo.renderArea.extent = swapChainExtent;
-
-        bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
-        std::vector<VkClearValue> clearValues(useMSAA ? 6 : 3);
-        clearValues[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};      
-        clearValues[1].color = {{0.0f, 0.0f, 0.0f, 0.0f}};      
-        clearValues[2].depthStencil = {0.0f, 0};            
-        if (useMSAA) {
-            clearValues[3].color = {{0.0f, 0.0f, 0.0f, 0.0f}};      
-            clearValues[4].color = {{0.0f, 0.0f, 0.0f, 0.0f}};      
-            clearValues[5].depthStencil = {0.0f, 0};            
-        }
-
-        viewportPassInfo.clearValueCount = static_cast<uint32_t>(clearValues.size());
-        viewportPassInfo.pClearValues = clearValues.data();
-
-        vkCmdBeginRenderPass(commandBuffers[currentFrame], &viewportPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+        beginViewportRendering(
+            commandBuffers[currentFrame],
+            VK_ATTACHMENT_LOAD_OP_CLEAR,
+            true);
 
             VkViewport viewport{0.0f, 0.0f, (float)swapChainExtent.width, (float)swapChainExtent.height, 0.0f, 1.0f};
             vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &viewport);
@@ -3717,8 +3880,7 @@ namespace Crescendo {
                 }
             }
 
-            // Close the opaque pass so the depth buffer transitions to READ_ONLY
-            vkCmdEndRenderPass(commandBuffers[currentFrame]);
+            endViewportRendering(commandBuffers[currentFrame], true);
 
             // -----------------------------------------------------------------
             // 2. --- MODULAR ATMOSPHERE HOOK: Draw Atmosphere (Transparent Pass) ---
@@ -3730,9 +3892,7 @@ namespace Crescendo {
                 mainCamera, 
                 proj, 
                 view, 
-                swapChainExtent, 
-                transparentRenderPass, 
-                viewportFramebuffer
+                swapChainExtent
             );
 
             // -----------------------------------------------------------------
@@ -3824,11 +3984,10 @@ namespace Crescendo {
                 if (transEnt->transmission > 0.001f) {
                     UpdateRefractionTexture();
 
-                    VkRenderPassBeginInfo transPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-                    transPassInfo.renderPass = transparentRenderPass; 
-                    transPassInfo.framebuffer = viewportFramebuffer; 
-                    transPassInfo.renderArea.extent = swapChainExtent;
-                    vkCmdBeginRenderPass(commandBuffers[currentFrame], &transPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+                    beginViewportRendering(
+                        commandBuffers[currentFrame],
+                        VK_ATTACHMENT_LOAD_OP_LOAD,
+                        false);
 
                     vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, transparentPipeline);
                     vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
@@ -3836,25 +3995,24 @@ namespace Crescendo {
                     std::vector<CBaseEntity*> singleList = { transEnt };
                     DrawList(singleList);
 
-                    vkCmdEndRenderPass(commandBuffers[currentFrame]);
+                    endViewportRendering(commandBuffers[currentFrame], false);
                 } else {
                     pureAlphaList.push_back(transEnt);
                 }
             }
 
             if (!pureAlphaList.empty()) {
-                VkRenderPassBeginInfo transPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-                transPassInfo.renderPass = transparentRenderPass; 
-                transPassInfo.framebuffer = viewportFramebuffer; 
-                transPassInfo.renderArea.extent = swapChainExtent;
-                vkCmdBeginRenderPass(commandBuffers[currentFrame], &transPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+                beginViewportRendering(
+                    commandBuffers[currentFrame],
+                    VK_ATTACHMENT_LOAD_OP_LOAD,
+                    false);
 
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, transparentPipeline);
                 vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
 
                 DrawList(pureAlphaList);
 
-                vkCmdEndRenderPass(commandBuffers[currentFrame]);
+                endViewportRendering(commandBuffers[currentFrame], false);
             }
             // 4. WATER OBJECTS
             bool hasWater = false;
@@ -3869,26 +4027,23 @@ namespace Crescendo {
             if (hasWater) {
                 UpdateRefractionTexture();
 
-                VkRenderPassBeginInfo waterPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-                waterPassInfo.renderPass = transparentRenderPass; 
-                waterPassInfo.framebuffer = viewportFramebuffer; 
-                waterPassInfo.renderArea.extent = swapChainExtent;
-                vkCmdBeginRenderPass(commandBuffers[currentFrame], &waterPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+                beginViewportRendering(
+                    commandBuffers[currentFrame],
+                    VK_ATTACHMENT_LOAD_OP_LOAD,
+                    false);
 
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, waterPipeline);
                 vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &descriptorSets[currentFrame], 0, nullptr);
 
                 DrawList(waterList);
-                vkCmdEndRenderPass(commandBuffers[currentFrame]);
+                endViewportRendering(commandBuffers[currentFrame], false);
             }
 
         // 5. EDITOR SYMBOLS & OUTLINES
-        VkRenderPassBeginInfo symbolPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-        symbolPassInfo.renderPass = transparentRenderPass; 
-        symbolPassInfo.framebuffer = viewportFramebuffer; 
-        symbolPassInfo.renderArea.extent = swapChainExtent;
-
-        vkCmdBeginRenderPass(commandBuffers[currentFrame], &symbolPassInfo, VK_SUBPASS_CONTENTS_INLINE);
+        beginViewportRendering(
+            commandBuffers[currentFrame],
+            VK_ATTACHMENT_LOAD_OP_LOAD,
+            false);
         
         VkViewport symbolViewport{0.0f, 0.0f, (float)swapChainExtent.width, (float)swapChainExtent.height, 0.0f, 1.0f};
         vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &symbolViewport);
@@ -3924,7 +4079,7 @@ namespace Crescendo {
         }
 
         symbolServer.DrawSymbols(commandBuffers[currentFrame], mainCamera.Right, mainCamera.Up, descriptorSets[currentFrame], symbolTextureSet);
-        vkCmdEndRenderPass(commandBuffers[currentFrame]);
+        endViewportRendering(commandBuffers[currentFrame], false);
 
         // =========================================================
         // PASS 2: SCREEN SPACE REFLECTIONS (SSR)
@@ -3992,8 +4147,10 @@ namespace Crescendo {
         compositePassInfo.renderPass = compositeRenderPass;  
         compositePassInfo.framebuffer = finalFramebuffer;    
         compositePassInfo.renderArea.extent = swapChainExtent;
+        VkClearValue compositeClear{};
+        compositeClear.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
         compositePassInfo.clearValueCount = 1;
-        compositePassInfo.pClearValues = &clearValues[0]; 
+        compositePassInfo.pClearValues = &compositeClear;
 
         vkCmdBeginRenderPass(commandBuffers[currentFrame], &compositePassInfo, VK_SUBPASS_CONTENTS_INLINE);
             VkViewport compositeViewport{0.0f, 0.0f, (float)swapChainExtent.width, (float)swapChainExtent.height, 0.0f, 1.0f};
@@ -4563,11 +4720,20 @@ namespace Crescendo {
         // [CRITICAL] Enable this so shaders can use "texSampler[textureID]"
         deviceFeatures.shaderSampledImageArrayDynamicIndexing = VK_TRUE; 
 
+        VkPhysicalDeviceVulkan13Features vulkan13Features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        vulkan13Features.dynamicRendering = VK_TRUE;
+        vulkan13Features.synchronization2 = VK_TRUE;
+
+        VkPhysicalDeviceFeatures2 enabledFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        enabledFeatures.pNext = &vulkan13Features;
+        enabledFeatures.features = deviceFeatures;
+
         VkDeviceCreateInfo createInfo{};
         createInfo.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
         createInfo.queueCreateInfoCount = static_cast<uint32_t>(queueCreateInfos.size());
         createInfo.pQueueCreateInfos = queueCreateInfos.data();
-        createInfo.pEnabledFeatures = &deviceFeatures;
+        createInfo.pNext = &enabledFeatures;
+        createInfo.pEnabledFeatures = nullptr;
 
         const std::vector<const char*> deviceExtensions = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
         createInfo.enabledExtensionCount = static_cast<uint32_t>(deviceExtensions.size());
@@ -4602,9 +4768,22 @@ namespace Crescendo {
         return indices;
     }
 
-    bool RenderingServer::isDeviceSuitable(VkPhysicalDevice device) {
-        QueueFamilyIndices indices = findQueueFamilies(device);
-        return indices.isComplete();
+    bool RenderingServer::isDeviceSuitable(VkPhysicalDevice candidate) {
+        QueueFamilyIndices indices = findQueueFamilies(candidate);
+        if (!indices.isComplete()) return false;
+
+        VkPhysicalDeviceVulkan13Features vulkan13Features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+        VkPhysicalDeviceFeatures2 features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        features.pNext = &vulkan13Features;
+        vkGetPhysicalDeviceFeatures2(candidate, &features);
+
+        return features.features.samplerAnisotropy
+            && features.features.shaderSampledImageArrayDynamicIndexing
+            && features.features.depthClamp
+            && features.features.fillModeNonSolid
+            && features.features.independentBlend
+            && vulkan13Features.dynamicRendering
+            && vulkan13Features.synchronization2;
     }
 
     bool RenderingServer::setupDebugMessenger() {
@@ -4668,165 +4847,26 @@ namespace Crescendo {
         uint32_t height = swapChainExtent.height;
         refractionMipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1;
 
-        if (viewportRenderPass != VK_NULL_HANDLE) vkDestroyRenderPass(device, viewportRenderPass, nullptr);
-        if (transparentRenderPass != VK_NULL_HANDLE) vkDestroyRenderPass(device, transparentRenderPass, nullptr);
-        if (compositeRenderPass != VK_NULL_HANDLE) vkDestroyRenderPass(device, compositeRenderPass, nullptr);
-
-        bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
-
-        // --- 1. Viewport Render Pass (Dynamic MSAA/1x) ---
-        VkAttachmentDescription2 colorTarget{VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2};
-        colorTarget.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-        colorTarget.samples = msaaSamples;
-        colorTarget.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        colorTarget.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colorTarget.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        colorTarget.finalLayout = useMSAA ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        VkAttachmentDescription2 normalTarget = colorTarget;
-
-        VkAttachmentDescription2 depthTarget{VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2};
-        depthTarget.format = VK_FORMAT_D32_SFLOAT;
-        depthTarget.samples = msaaSamples;
-        depthTarget.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        depthTarget.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        depthTarget.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        depthTarget.finalLayout = useMSAA ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-
-        VkAttachmentReference2 colorRefs[2] = {};
-        colorRefs[0] = {VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0};
-        colorRefs[1] = {VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0};
-
-        VkAttachmentReference2 depthRef{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 2, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0};
-
-        std::vector<VkAttachmentDescription2> attachments = { colorTarget, normalTarget, depthTarget };
-
-        VkSubpassDescription2 subpass{VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 2;
-        subpass.pColorAttachments = colorRefs;
-        subpass.pDepthStencilAttachment = &depthRef;
-
-        VkAttachmentReference2 resolveRefs[2] = {};
-        VkAttachmentReference2 depthResolveRef{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2};
-        VkSubpassDescriptionDepthStencilResolve depthResolveInfo{VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_DEPTH_STENCIL_RESOLVE};
-
-        if (useMSAA) {
-            VkAttachmentDescription2 colorResolve{VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2};
-            colorResolve.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-            colorResolve.samples = VK_SAMPLE_COUNT_1_BIT;
-            colorResolve.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            colorResolve.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            colorResolve.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            colorResolve.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-            VkAttachmentDescription2 normalResolve = colorResolve;
-
-            VkAttachmentDescription2 depthResolve{VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2};
-            depthResolve.format = VK_FORMAT_D32_SFLOAT;
-            depthResolve.samples = VK_SAMPLE_COUNT_1_BIT;
-            depthResolve.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-            depthResolve.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            depthResolve.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            depthResolve.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-
-            attachments.push_back(colorResolve);
-            attachments.push_back(normalResolve);
-            attachments.push_back(depthResolve);
-
-            resolveRefs[0] = {VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 3, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0};
-            resolveRefs[1] = {VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 4, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, 0};
-            depthResolveRef = {VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 5, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, 0};
-
-            depthResolveInfo.depthResolveMode = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
-            depthResolveInfo.stencilResolveMode = VK_RESOLVE_MODE_NONE;
-            depthResolveInfo.pDepthStencilResolveAttachment = &depthResolveRef;
-
-            subpass.pResolveAttachments = resolveRefs;
-            subpass.pNext = &depthResolveInfo;
+        if (compositeRenderPass != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(device, compositeRenderPass, nullptr);
+            compositeRenderPass = VK_NULL_HANDLE;
         }
 
-        std::array<VkSubpassDependency2, 2> dependencies = {};
-        dependencies[0].sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2;
-        dependencies[0].srcSubpass = VK_SUBPASS_EXTERNAL;
-        dependencies[0].dstSubpass = 0;
-        dependencies[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        dependencies[0].dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dependencies[0].srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        dependencies[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        dependencies[0].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
-
-        dependencies[1].sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2;
-        dependencies[1].srcSubpass = 0;
-        dependencies[1].dstSubpass = VK_SUBPASS_EXTERNAL;
-        dependencies[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        dependencies[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
-        dependencies[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-        dependencies[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        dependencies[1].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
-
-        VkRenderPassCreateInfo2 rpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2};
-        rpInfo.attachmentCount = static_cast<uint32_t>(attachments.size());
-        rpInfo.pAttachments = attachments.data();
-        rpInfo.subpassCount = 1;
-        rpInfo.pSubpasses = &subpass;
-        rpInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
-        rpInfo.pDependencies = dependencies.data();
-
-        if (vkCreateRenderPass2(device, &rpInfo, nullptr, &viewportRenderPass) != VK_SUCCESS) return false;
-
-        // --- 2. Transparent Render Pass ---
-        std::vector<VkAttachmentDescription2> loadAttachments = attachments;
-        
-        // Color Target
-        loadAttachments[0].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        loadAttachments[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        
-        // Normal Target
-        loadAttachments[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        loadAttachments[1].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        
-        // Depth Target (MSAA or 1x)
-        // If MSAA is off, it must be READ_ONLY so the shader can sample it.
-        // If MSAA is on, it must stay ATTACHMENT_OPTIMAL to do transparent depth testing.
-        VkImageLayout transparentDepthLayout = useMSAA ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        
-        loadAttachments[2].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-        loadAttachments[2].initialLayout = transparentDepthLayout;
-        loadAttachments[2].finalLayout = transparentDepthLayout;
-
-        VkAttachmentReference2 transDepthRef{VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, nullptr, 2, transparentDepthLayout, 0};
-        
-        VkSubpassDescription2 transSubpass = subpass;
-        transSubpass.pDepthStencilAttachment = &transDepthRef;
-
+        const bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
         if (useMSAA) {
-            // Color Resolve
-            loadAttachments[3].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            loadAttachments[3].initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            
-            // Normal Resolve
-            loadAttachments[4].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            loadAttachments[4].initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-            // Depth Resolve (The 1x Depth Buffer we sample in the shader!)
-            // We must preserve its data from the opaque pass and keep it READ_ONLY.
-            loadAttachments[5].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-            loadAttachments[5].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-            loadAttachments[5].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            loadAttachments[5].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-
-            // Remove depth resolve from this subpass so we don't overwrite it while reading it
-            transSubpass.pNext = nullptr; 
+            VkPhysicalDeviceDepthStencilResolveProperties resolveProperties{
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES
+            };
+            VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            properties.pNext = &resolveProperties;
+            vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
+            if ((resolveProperties.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) == 0) {
+                std::cerr << "[Vulkan] VK_RESOLVE_MODE_SAMPLE_ZERO_BIT is required for MSAA depth resolve." << std::endl;
+                return false;
+            }
         }
 
-        VkRenderPassCreateInfo2 transRpInfo = rpInfo;
-        transRpInfo.pAttachments = loadAttachments.data();
-        transRpInfo.pSubpasses = &transSubpass;
-
-        if (vkCreateRenderPass2(device, &transRpInfo, nullptr, &transparentRenderPass) != VK_SUCCESS) return false;
-
-        // --- 3. Composite Render Pass (Final Output LDR) ---
+        // Composite remains a traditional render pass while the scene path uses dynamic rendering.
         VkAttachmentDescription colorAttachment{};
         colorAttachment.format = VK_FORMAT_R8G8B8A8_SRGB;
         colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
@@ -4863,14 +4903,14 @@ namespace Crescendo {
 
         // --- 4. Allocate Images ---
         if (useMSAA) {
-            colorImageMSAA = VulkanImage(allocator, device, width, height, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, msaaSamples);
-            normalImageMSAA = VulkanImage(allocator, device, width, height, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, msaaSamples);
-            depthImageMSAA = VulkanImage(allocator, device, width, height, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, msaaSamples);
+            colorImageMSAA = VulkanImage(allocator, device, width, height, SCENE_COLOR_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, msaaSamples);
+            normalImageMSAA = VulkanImage(allocator, device, width, height, SCENE_NORMAL_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, msaaSamples);
+            depthImageMSAA = VulkanImage(allocator, device, width, height, SCENE_DEPTH_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, msaaSamples);
         }
 
         // Scene Images (HDR 1x)
-        viewportImage = VulkanImage(allocator, device, width, height, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-        viewportNormalImage = VulkanImage(allocator, device, width, height, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+        viewportImage = VulkanImage(allocator, device, width, height, SCENE_COLOR_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+        viewportNormalImage = VulkanImage(allocator, device, width, height, SCENE_NORMAL_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
 
         // Refraction Map (Mipped)
         VkImageCreateInfo refInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -4925,24 +4965,45 @@ namespace Crescendo {
         finalImage = VulkanImage(allocator, device, width, height, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         transitionImageLayout(finalImage.handle, VK_FORMAT_R8G8B8A8_SRGB, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-        viewportDepthImage = VulkanImage(allocator, device, width, height, VK_FORMAT_D32_SFLOAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+        viewportDepthImage = VulkanImage(allocator, device, width, height, SCENE_DEPTH_FORMAT, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
 
-        std::vector<VkImageView> fbAttachments;
+        VkCommandBuffer sceneInitCmd = beginSingleTimeCommands();
+        transitionSceneImage(
+            sceneInitCmd, viewportImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        transitionSceneImage(
+            sceneInitCmd, viewportNormalImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        transitionSceneImage(
+            sceneInitCmd, viewportDepthImage.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+
         if (useMSAA) {
-            fbAttachments = { colorImageMSAA.view, normalImageMSAA.view, depthImageMSAA.view, viewportImage.view, viewportNormalImage.view, viewportDepthImage.view };
-        } else {
-            fbAttachments = { viewportImage.view, viewportNormalImage.view, viewportDepthImage.view };
+            transitionSceneImage(
+                sceneInitCmd, colorImageMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            transitionSceneImage(
+                sceneInitCmd, normalImageMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            transitionSceneImage(
+                sceneInitCmd, depthImageMSAA.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT,
+                VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT);
         }
+        endSingleTimeCommands(sceneInitCmd);
 
-        VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fbInfo.renderPass = viewportRenderPass;
-        fbInfo.attachmentCount = static_cast<uint32_t>(fbAttachments.size());
-        fbInfo.pAttachments = fbAttachments.data();
-        fbInfo.width = width;
-        fbInfo.height = height;
-        fbInfo.layers = 1;
-
-        if (vkCreateFramebuffer(device, &fbInfo, nullptr, &viewportFramebuffer) != VK_SUCCESS) return false;
 
         VkFramebufferCreateInfo compositeFbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         compositeFbInfo.renderPass = compositeRenderPass;
@@ -5102,6 +5163,11 @@ namespace Crescendo {
             std::lock_guard<std::mutex> lock(queueMutex);
             vkDeviceWaitIdle(device);
         }
+        if (viewportDescriptorSet != VK_NULL_HANDLE) {
+            ImGui_ImplVulkan_RemoveTexture(viewportDescriptorSet);
+            viewportDescriptorSet = VK_NULL_HANDLE;
+        }
+
 
 
         // 2. Cleanup Old Resources
@@ -5167,7 +5233,6 @@ namespace Crescendo {
 
     void RenderingServer::cleanupSwapChain() {
         // 1. Destroy Framebuffers
-        if (viewportFramebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device, viewportFramebuffer, nullptr);
         if (bloomFramebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device, bloomFramebuffer, nullptr);
         if (finalFramebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device, finalFramebuffer, nullptr);
         if (ssrFramebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device, ssrFramebuffer, nullptr); 
@@ -5201,9 +5266,7 @@ namespace Crescendo {
             swapChain = VK_NULL_HANDLE;
         }
         
-        // 5. Destroy Offscreen Render Passes
-        if (viewportRenderPass != VK_NULL_HANDLE) { vkDestroyRenderPass(device, viewportRenderPass, nullptr); viewportRenderPass = VK_NULL_HANDLE; }
-        if (transparentRenderPass != VK_NULL_HANDLE) { vkDestroyRenderPass(device, transparentRenderPass, nullptr); transparentRenderPass = VK_NULL_HANDLE; }
+        // 5. Destroy remaining offscreen render passes
         if (compositeRenderPass != VK_NULL_HANDLE) { vkDestroyRenderPass(device, compositeRenderPass, nullptr); compositeRenderPass = VK_NULL_HANDLE; }
         if (bloomRenderPass != VK_NULL_HANDLE) { vkDestroyRenderPass(device, bloomRenderPass, nullptr); bloomRenderPass = VK_NULL_HANDLE; }
         if (ssrRenderPass != VK_NULL_HANDLE) { vkDestroyRenderPass(device, ssrRenderPass, nullptr); ssrRenderPass = VK_NULL_HANDLE; } 
@@ -5227,6 +5290,8 @@ namespace Crescendo {
         if (foliageCulledPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, foliageCulledPipeline, nullptr); foliageCulledPipeline = VK_NULL_HANDLE; }
         if (transparentPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, transparentPipeline, nullptr); transparentPipeline = VK_NULL_HANDLE; }
         if (waterPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, waterPipeline, nullptr); waterPipeline = VK_NULL_HANDLE; }
+        if (outlinePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, outlinePipeline, nullptr); outlinePipeline = VK_NULL_HANDLE; }
+        symbolServer.Cleanup(device);
 
         recreateSwapChain(window);
 
@@ -5235,6 +5300,15 @@ namespace Crescendo {
         createFoliagePipelines();
         createTransparentPipeline();
         createWaterPipeline();
+        createOutlinePipeline();
+        symbolServer.Initialize(
+            device,
+            SCENE_COLOR_FORMAT,
+            SCENE_NORMAL_FORMAT,
+            SCENE_DEPTH_FORMAT,
+            msaaSamples,
+            descriptorSetLayout,
+            symbolTextureLayout);
 
         std::cout << "[Engine] MSAA successfully changed to " << newSamples << " samples." << std::endl;
     }
@@ -5249,6 +5323,11 @@ namespace Crescendo {
                 vkDeviceWaitIdle(device);
             }
 
+
+            if (viewportDescriptorSet != VK_NULL_HANDLE) {
+                ImGui_ImplVulkan_RemoveTexture(viewportDescriptorSet);
+                viewportDescriptorSet = VK_NULL_HANDLE;
+            }
 
             // 1. DESTROY TOP LEVEL
             symbolServer.Cleanup(device);

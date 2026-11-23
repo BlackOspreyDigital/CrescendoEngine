@@ -4,7 +4,14 @@
 
 namespace Crescendo {
 
-    bool SymbolServer::Initialize(VkDevice device, VkRenderPass renderPass, VkDescriptorSetLayout globalSetLayout, VkDescriptorSetLayout textureSetLayout) {
+    bool SymbolServer::Initialize(
+        VkDevice device,
+        VkFormat colorFormat,
+        VkFormat normalFormat,
+        VkFormat depthFormat,
+        VkSampleCountFlagBits samples,
+        VkDescriptorSetLayout globalSetLayout,
+        VkDescriptorSetLayout textureSetLayout) {
         
         // 1. PUSH CONSTANTS
         VkPushConstantRange pushConstantRange{};
@@ -77,7 +84,7 @@ namespace Crescendo {
         VkPipelineMultisampleStateCreateInfo multisampling{};
         multisampling.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
         multisampling.sampleShadingEnable = VK_FALSE;
-        multisampling.rasterizationSamples = VK_SAMPLE_COUNT_4_BIT;
+        multisampling.rasterizationSamples = samples;
 
         VkPipelineDepthStencilStateCreateInfo depthStencil{};
         depthStencil.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
@@ -114,8 +121,15 @@ namespace Crescendo {
         dynamicState.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
         dynamicState.pDynamicStates = dynamicStates.data();
 
+        const VkFormat colorFormats[] = {colorFormat, normalFormat};
+        VkPipelineRenderingCreateInfo renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
+        renderingInfo.colorAttachmentCount = 2;
+        renderingInfo.pColorAttachmentFormats = colorFormats;
+        renderingInfo.depthAttachmentFormat = depthFormat;
+
         VkGraphicsPipelineCreateInfo pipelineInfo{};
         pipelineInfo.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        pipelineInfo.pNext = &renderingInfo;
         pipelineInfo.stageCount = 2;
         pipelineInfo.pStages = shaderStages;
         pipelineInfo.pVertexInputState = &vertexInputInfo;
@@ -127,8 +141,6 @@ namespace Crescendo {
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = m_pipelineLayout;
-        pipelineInfo.renderPass = renderPass;
-        pipelineInfo.subpass = 0; // Adjust if your engine uses multiple subpasses!
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &m_pipeline) != VK_SUCCESS) {
             std::cerr << "[SymbolServer] Failed to create graphics pipeline!" << std::endl;
@@ -142,8 +154,14 @@ namespace Crescendo {
     }
 
     void SymbolServer::Cleanup(VkDevice device) {
-        if (m_pipeline) vkDestroyPipeline(device, m_pipeline, nullptr);
-        if (m_pipelineLayout) vkDestroyPipelineLayout(device, m_pipelineLayout, nullptr);
+        if (m_pipeline != VK_NULL_HANDLE) {
+            vkDestroyPipeline(device, m_pipeline, nullptr);
+            m_pipeline = VK_NULL_HANDLE;
+        }
+        if (m_pipelineLayout != VK_NULL_HANDLE) {
+            vkDestroyPipelineLayout(device, m_pipelineLayout, nullptr);
+            m_pipelineLayout = VK_NULL_HANDLE;
+        }
     }
 
     void SymbolServer::SubmitSymbol(const glm::vec3& position, float scale) {

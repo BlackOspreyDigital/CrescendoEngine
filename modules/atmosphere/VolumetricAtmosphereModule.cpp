@@ -22,9 +22,7 @@ namespace Crescendo {
                                                     const Camera& camera, 
                                                     const glm::mat4& proj, 
                                                     const glm::mat4& view, 
-                                                    VkExtent2D screenExtent, 
-                                                    VkRenderPass renderPass, 
-                                                    VkFramebuffer framebuffer) {
+                                                    VkExtent2D screenExtent) {
         if (!scene || m_atmospherePipeline == VK_NULL_HANDLE) return;
 
         // The exact atmosphere draw loop we ripped out of RenderingServer.cpp 

@@ -416,9 +416,6 @@ namespace Crescendo {
         VulkanImage viewportImage;
         VulkanImage viewportNormalImage; // G-Buffer for Normal (RGB) & Roughness (A)
         VkSampler viewportSampler = VK_NULL_HANDLE;
-        VkFramebuffer viewportFramebuffer = VK_NULL_HANDLE;
-        VkRenderPass viewportRenderPass = VK_NULL_HANDLE;
-        VkRenderPass transparentRenderPass = VK_NULL_HANDLE;
         VkDescriptorSet viewportDescriptorSet = VK_NULL_HANDLE;
         
         // Viewport Depth
@@ -512,6 +509,18 @@ namespace Crescendo {
         bool createTextureSampler();          
         bool createViewportResources();
         bool createBloomResources();
+        void beginViewportRendering(VkCommandBuffer commandBuffer, VkAttachmentLoadOp loadOp, bool resolveDepth);
+        void endViewportRendering(VkCommandBuffer commandBuffer, bool resolvedDepth);
+        void transitionSceneImage(
+            VkCommandBuffer commandBuffer,
+            VkImage image,
+            VkImageAspectFlags aspectMask,
+            VkImageLayout oldLayout,
+            VkImageLayout newLayout,
+            VkPipelineStageFlags2 srcStageMask,
+            VkAccessFlags2 srcAccessMask,
+            VkPipelineStageFlags2 dstStageMask,
+            VkAccessFlags2 dstAccessMask);
         bool createBloomPipeline();
         bool createCompositePipeline();
         bool createOutlinePipeline();
