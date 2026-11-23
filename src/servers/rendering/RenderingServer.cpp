@@ -131,6 +131,7 @@ namespace Crescendo {
         if (!createSwapChain()) return false;
         if (!createImageViews()) return false;
         if (!createRenderPass()) return false;
+        if (!createPostProcessRenderPasses()) return false;
         if (!createCommandPool()) return false;
         if (!createDepthResources()) return false;
         if (!createTextureSampler()) return false;
@@ -341,42 +342,86 @@ namespace Crescendo {
         return true;
     }
 
+    bool RenderingServer::createPostProcessRenderPasses() {
+        auto createColorRenderPass = [this](VkFormat format,
+                                            VkRenderPass& outRenderPass,
+                                            const VkSubpassDependency* dependency) {
+            VkAttachmentDescription colorAttachment{};
+            colorAttachment.format = format;
+            colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
+            colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+            colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            colorAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+            VkAttachmentReference colorReference{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+            VkSubpassDescription subpass{};
+            subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+            subpass.colorAttachmentCount = 1;
+            subpass.pColorAttachments = &colorReference;
+
+            VkRenderPassCreateInfo createInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+            createInfo.attachmentCount = 1;
+            createInfo.pAttachments = &colorAttachment;
+            createInfo.subpassCount = 1;
+            createInfo.pSubpasses = &subpass;
+            createInfo.dependencyCount = dependency != nullptr ? 1u : 0u;
+            createInfo.pDependencies = dependency;
+            return vkCreateRenderPass(device, &createInfo, nullptr, &outRenderPass) == VK_SUCCESS;
+        };
+
+        VkSubpassDependency compositeDependency{};
+        compositeDependency.srcSubpass = VK_SUBPASS_EXTERNAL;
+        compositeDependency.dstSubpass = 0;
+        compositeDependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        compositeDependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        compositeDependency.srcAccessMask = 0;
+        compositeDependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+
+        if (!createColorRenderPass(SCENE_COLOR_FORMAT, ssrRenderPass, nullptr) ||
+            !createColorRenderPass(VK_FORMAT_R8G8B8A8_SRGB, bloomRenderPass, nullptr) ||
+            !createColorRenderPass(
+                VK_FORMAT_R8G8B8A8_SRGB,
+                compositeRenderPass,
+                &compositeDependency)) {
+            destroyPostProcessRenderPasses();
+            return false;
+        }
+        return true;
+    }
+
+    void RenderingServer::destroyPostProcessRenderPasses() {
+        if (compositeRenderPass != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(device, compositeRenderPass, nullptr);
+            compositeRenderPass = VK_NULL_HANDLE;
+        }
+        if (bloomRenderPass != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(device, bloomRenderPass, nullptr);
+            bloomRenderPass = VK_NULL_HANDLE;
+        }
+        if (ssrRenderPass != VK_NULL_HANDLE) {
+            vkDestroyRenderPass(device, ssrRenderPass, nullptr);
+            ssrRenderPass = VK_NULL_HANDLE;
+        }
+    }
+
     bool RenderingServer::createSSRResources(ViewRenderTargets& targets) {
         const uint32_t width = targets.extent.width;
         const uint32_t height = targets.extent.height;
 
-        // 1. SSR Target Image
-        targets.ssr = VulkanImage(allocator, device, width, height, VK_FORMAT_R16G16B16A16_SFLOAT,
+        targets.ssr = VulkanImage(
+            allocator, device, width, height, SCENE_COLOR_FORMAT,
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT);
-        transitionImageLayout(targets.ssr.handle, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        transitionImageLayout(
+            targets.ssr.handle,
+            SCENE_COLOR_FORMAT,
+            VK_IMAGE_LAYOUT_UNDEFINED,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-        // 2. Render Pass
-        VkAttachmentDescription colorAttachment{};
-        colorAttachment.format = VK_FORMAT_R16G16B16A16_SFLOAT;
-        colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
-        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        colorAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-        VkSubpassDescription subpass{};
-        subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        subpass.colorAttachmentCount = 1;
-        subpass.pColorAttachments = &colorRef;
-
-        VkRenderPassCreateInfo rpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        rpInfo.attachmentCount = 1;
-        rpInfo.pAttachments = &colorAttachment;
-        rpInfo.subpassCount = 1;
-        rpInfo.pSubpasses = &subpass;
-
-        if (vkCreateRenderPass(device, &rpInfo, nullptr, &ssrRenderPass) != VK_SUCCESS) return false;
-
-        // 3. Framebuffer
+        // The render pass is shared; only the framebuffer belongs to this view.
         VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         fbInfo.renderPass = ssrRenderPass;
         fbInfo.attachmentCount = 1;
@@ -4831,10 +4876,6 @@ namespace Crescendo {
         const uint32_t height = targets.extent.height;
         targets.refractionMipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(width, height)))) + 1;
 
-        if (compositeRenderPass != VK_NULL_HANDLE) {
-            vkDestroyRenderPass(device, compositeRenderPass, nullptr);
-            compositeRenderPass = VK_NULL_HANDLE;
-        }
 
         const bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
         if (useMSAA) {
@@ -4850,40 +4891,6 @@ namespace Crescendo {
             }
         }
 
-        // Composite remains a traditional render pass while the scene path uses dynamic rendering.
-        VkAttachmentDescription colorAttachment{};
-        colorAttachment.format = VK_FORMAT_R8G8B8A8_SRGB;
-        colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
-        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colorAttachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-        colorAttachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        colorAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-        VkSubpassDescription compositeSubpass{};
-        compositeSubpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-        compositeSubpass.colorAttachmentCount = 1;
-        compositeSubpass.pColorAttachments = &colorRef;
-
-        VkSubpassDependency compositeDependency{};
-        compositeDependency.srcSubpass = VK_SUBPASS_EXTERNAL;
-        compositeDependency.dstSubpass = 0;
-        compositeDependency.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        compositeDependency.dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-        compositeDependency.srcAccessMask = 0;
-        compositeDependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-
-        VkRenderPassCreateInfo compositeRpInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        compositeRpInfo.attachmentCount = 1;
-        compositeRpInfo.pAttachments = &colorAttachment;
-        compositeRpInfo.subpassCount = 1;
-        compositeRpInfo.pSubpasses = &compositeSubpass;
-        compositeRpInfo.dependencyCount = 1;
-        compositeRpInfo.pDependencies = &compositeDependency;
-
-        if (vkCreateRenderPass(device, &compositeRpInfo, nullptr, &compositeRenderPass) != VK_SUCCESS) return false;
 
         if (useMSAA) {
             targets.sceneColorMSAA = VulkanImage(
@@ -5142,23 +5149,6 @@ namespace Crescendo {
             VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-        VkAttachmentDescription colorAttachment{};
-        colorAttachment.format = VK_FORMAT_R8G8B8A8_SRGB;
-        colorAttachment.samples = VK_SAMPLE_COUNT_1_BIT;
-        colorAttachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-        colorAttachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colorAttachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        colorAttachment.finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-        VkAttachmentReference colorAttachmentRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-        VkSubpassDescription subpass{0, VK_PIPELINE_BIND_POINT_GRAPHICS, 0, nullptr, 1, &colorAttachmentRef};
-
-        VkRenderPassCreateInfo renderPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-        renderPassInfo.attachmentCount = 1;
-        renderPassInfo.pAttachments = &colorAttachment;
-        renderPassInfo.subpassCount = 1;
-        renderPassInfo.pSubpasses = &subpass;
-        if (vkCreateRenderPass(device, &renderPassInfo, nullptr, &bloomRenderPass) != VK_SUCCESS) return false;
 
         VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
         framebufferInfo.renderPass = bloomRenderPass;
@@ -5311,18 +5301,6 @@ namespace Crescendo {
             swapChain = VK_NULL_HANDLE;
         }
 
-        if (compositeRenderPass != VK_NULL_HANDLE) {
-            vkDestroyRenderPass(device, compositeRenderPass, nullptr);
-            compositeRenderPass = VK_NULL_HANDLE;
-        }
-        if (bloomRenderPass != VK_NULL_HANDLE) {
-            vkDestroyRenderPass(device, bloomRenderPass, nullptr);
-            bloomRenderPass = VK_NULL_HANDLE;
-        }
-        if (ssrRenderPass != VK_NULL_HANDLE) {
-            vkDestroyRenderPass(device, ssrRenderPass, nullptr);
-            ssrRenderPass = VK_NULL_HANDLE;
-        }
     }
 
     void RenderingServer::SetMSAASamples(VkSampleCountFlagBits newSamples) {
@@ -5470,6 +5448,7 @@ namespace Crescendo {
             globalUniformBuffers.clear();
         
             cleanupSwapChain();
+            destroyPostProcessRenderPasses();
             
             for (size_t i = 0; i < imageAvailableSemaphores.size(); i++) { 
                 if (renderFinishedSemaphores[i] != VK_NULL_HANDLE) vkDestroySemaphore(device, renderFinishedSemaphores[i], nullptr);

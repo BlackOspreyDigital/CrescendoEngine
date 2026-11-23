@@ -499,6 +499,8 @@ namespace Crescendo {
         bool createDescriptorPool();
         bool createDescriptorSets();
         bool createGraphicsPipeline();
+        bool createPostProcessRenderPasses();
+        void destroyPostProcessRenderPasses();
         bool createSSRResources(ViewRenderTargets& targets);
         bool createSSRPipeline();
         void updateSSRDescriptors(ViewRenderTargets& targets);
