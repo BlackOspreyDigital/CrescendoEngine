@@ -395,14 +395,14 @@ namespace Crescendo {
                                     backend->cache.textures[texKey] = newID; 
                                     targetEnt->textureID = newID;
 
-                                    for (size_t frame = 0; frame < backend->mainViewFrameResources.sceneDescriptorSets.size(); ++frame) {
+                                    for (size_t frame = 0; frame < backend->mainRenderView.frames.sceneDescriptorSets.size(); ++frame) {
                                         VkDescriptorImageInfo imageInfo{};
                                         imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                                         imageInfo.imageView = backend->textureBank[newID].image.view;
                                         imageInfo.sampler = backend->textureSampler;
 
                                         VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                                        descriptorWrite.dstSet = backend->mainViewFrameResources.sceneDescriptorSets[frame];
+                                        descriptorWrite.dstSet = backend->mainRenderView.frames.sceneDescriptorSets[frame];
                                         descriptorWrite.dstBinding = 0;
                                         descriptorWrite.dstArrayElement = newID; 
                                         descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;

@@ -100,6 +100,14 @@ namespace Crescendo {
         std::vector<VkDescriptorSet> sceneDescriptorSets;
     };
 
+    struct RenderView {
+        ViewRenderTargets targets;
+        ViewFrameResources frames;
+        Camera camera;
+        Scene* scene = nullptr;
+        bool enabled = true;
+    };
+
     struct QueueFamilyIndices {
         std::optional<uint32_t> graphicsFamily;
         std::optional<uint32_t> presentFamily;
@@ -261,7 +269,7 @@ namespace Crescendo {
         void shutdown() override;
 
         void render(Scene* scene, SceneManager* sceneManager, EngineState& engineState) override;
-        Camera* GetMainCamera() override { return &mainCamera; }
+        Camera* GetMainCamera() override { return &mainRenderView.camera; }
         void calculateCascades(Scene* scene, Camera& camera, float aspectRatio, GlobalUniforms& globalData);
         void SetMSAASamples(VkSampleCountFlagBits newSamples);
         
@@ -311,7 +319,6 @@ namespace Crescendo {
         RenderSettings renderSettings;
         EngineConfig config;
         
-        Camera mainCamera;
         std::vector<MeshResource> meshes;
         int waterTextureID = 0;
         
@@ -426,8 +433,7 @@ namespace Crescendo {
         bool createBakePipeline();
         bool createSkyPipeline();
 
-        ViewRenderTargets mainViewTargets;
-        ViewFrameResources mainViewFrameResources;
+        RenderView mainRenderView;
 
         // --- LIGHTMAP BAKING RESOURCES ---
         const uint32_t LIGHTMAP_SIZE = 2048; 

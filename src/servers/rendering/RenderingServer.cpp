@@ -163,20 +163,24 @@ namespace Crescendo {
              return false;
         }
 
-        mainViewTargets.extent = swapChainExtent;
-        if (!createViewportResources(mainViewTargets)) return false;
-        if (!createViewFrameResources(mainViewFrameResources, mainViewTargets)) return false;
-        if (!createAuxiliaryDescriptorSets(mainViewTargets)) return false;
+        RenderView& renderView = mainRenderView;
+        ViewRenderTargets& targets = renderView.targets;
+        ViewFrameResources& frameResources = renderView.frames;
+        Camera& camera = renderView.camera;
+        targets.extent = swapChainExtent;
+        if (!createViewportResources(targets)) return false;
+        if (!createViewFrameResources(frameResources, targets)) return false;
+        if (!createAuxiliaryDescriptorSets(targets)) return false;
         
         // --- UI & Viewport ---
         QueueFamilyIndices indices = findQueueFamilies(physicalDevice);
         editorUI.Initialize(this, this->window, instance, physicalDevice, device, graphicsQueue, indices.graphicsFamily.value(), renderPass, static_cast<uint32_t>(swapChainImages.size()));
 
-        if (!createBloomResources(mainViewTargets)) return false;
-        if (!createSSRResources(mainViewTargets)) return false;
-        mainViewTargets.imguiDescriptorSet = ImGui_ImplVulkan_AddTexture(
-            mainViewTargets.sampler,
-            mainViewTargets.finalColor.view,
+        if (!createBloomResources(targets)) return false;
+        if (!createSSRResources(targets)) return false;
+        targets.imguiDescriptorSet = ImGui_ImplVulkan_AddTexture(
+            targets.sampler,
+            targets.finalColor.view,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
         // --- Graphics Pipelines ---
@@ -220,11 +224,11 @@ namespace Crescendo {
         if (!createSyncObjects()) return false;
         if (!createCommandBuffers()) return false;
 
-        updateCompositeDescriptors(mainViewTargets);
-        updateSSRDescriptors(mainViewTargets);
+        updateCompositeDescriptors(targets);
+        updateSSRDescriptors(targets);
 
-        mainCamera.SetPosition(glm::vec3(0.0f, -10.0f, 5.0f)); 
-        mainCamera.SetRotation(glm::vec3(25.0f, 0.0f, 0.0f)); 
+        camera.SetPosition(glm::vec3(0.0f, -10.0f, 5.0f));
+        camera.SetRotation(glm::vec3(25.0f, 0.0f, 0.0f));
 
         std::cout << ">>> ENGINE READY! <<<" << std::endl;
         return true;
@@ -836,14 +840,14 @@ namespace Crescendo {
             skyImage = std::move(newSky.image);
 
            
-            for (size_t i = 0; i < mainViewFrameResources.sceneDescriptorSets.size(); ++i) {
+            for (size_t i = 0; i < mainRenderView.frames.sceneDescriptorSets.size(); ++i) {
                 VkDescriptorImageInfo skyInfo{};
                 skyInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 skyInfo.imageView = skyImage.view;
                 skyInfo.sampler = skySampler;
 
                 VkWriteDescriptorSet skyWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                skyWrite.dstSet = mainViewFrameResources.sceneDescriptorSets[i];
+                skyWrite.dstSet = mainRenderView.frames.sceneDescriptorSets[i];
                 skyWrite.dstBinding = 1;
                 skyWrite.dstArrayElement = 0;
                 skyWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -1476,15 +1480,15 @@ namespace Crescendo {
         textureMap[path] = newID;
 
         // Immediate Descriptor Update
-        if (!mainViewFrameResources.sceneDescriptorSets.empty()) {
-            for (size_t i = 0; i < mainViewFrameResources.sceneDescriptorSets.size(); ++i) {
+        if (!mainRenderView.frames.sceneDescriptorSets.empty()) {
+            for (size_t i = 0; i < mainRenderView.frames.sceneDescriptorSets.size(); ++i) {
                 VkDescriptorImageInfo imageInfo{};
                 imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 imageInfo.imageView = textureBank[newID].image.view;
                 imageInfo.sampler = textureSampler;
 
                 VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                descriptorWrite.dstSet = mainViewFrameResources.sceneDescriptorSets[i];
+                descriptorWrite.dstSet = mainRenderView.frames.sceneDescriptorSets[i];
                 descriptorWrite.dstBinding = 0;
                 descriptorWrite.dstArrayElement = newID;
                 descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -3473,9 +3477,12 @@ namespace Crescendo {
     // --------------------------------------------------------------------
 
     void RenderingServer::render(Scene* scene, SceneManager* sceneManager, EngineState& engineState) {
-        if (!scene) return;
-        ViewRenderTargets& targets = mainViewTargets;
-        ViewFrameResources& frameResources = mainViewFrameResources;
+        if (!scene || !mainRenderView.enabled) return;
+        RenderView& renderView = mainRenderView;
+        renderView.scene = scene;
+        ViewRenderTargets& targets = renderView.targets;
+        ViewFrameResources& frameResources = renderView.frames;
+        Camera& camera = renderView.camera;
         VkDescriptorSet sceneDescriptorSet = frameResources.sceneDescriptorSets[currentFrame];
 
 
@@ -3491,7 +3498,7 @@ namespace Crescendo {
         VkResult result = vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphores[currentFrame], VK_NULL_HANDLE, &imageIndex);
 
         if (result == VK_ERROR_OUT_OF_DATE_KHR) { recreateSwapChain(window); return; }
-        editorUI.Prepare(scene, sceneManager, mainCamera, mainViewTargets.imguiDescriptorSet, engineState);
+        editorUI.Prepare(scene, sceneManager, camera, targets.imguiDescriptorSet, engineState);
 
         vkResetFences(device, 1, &inFlightFences[currentFrame]);
         vkResetCommandBuffer(commandBuffers[currentFrame], 0);
@@ -3503,7 +3510,7 @@ namespace Crescendo {
             frameResources.entityStorageBuffersMapped[currentFrame]);
         int entityCount = 0;
         std::map<CBaseEntity*, uint32_t> entityGPUIndices;
-        glm::dvec3 cameraWorldPos = mainCamera.Position;
+        glm::dvec3 cameraWorldPos = camera.Position;
 
         for (auto* ent : scene->entities) {
             if (!ent || entityCount >= MAX_ENTITIES) continue;
@@ -3555,9 +3562,9 @@ namespace Crescendo {
         glm::vec2 viewportSize = editorUI.GetViewportSize();
         if (viewportSize.x > 0 && viewportSize.y > 0) aspectRatio = viewportSize.x / viewportSize.y;
 
-        glm::mat4 view = mainCamera.GetViewMatrix();
-        glm::mat4 viewNoTranslation = glm::mat4(glm::mat3(view)); 
-        glm::mat4 proj = glm::perspective(glm::radians(mainCamera.fov), aspectRatio, mainCamera.farClip, mainCamera.nearClip);
+        glm::mat4 view = camera.GetViewMatrix();
+        glm::mat4 viewNoTranslation = glm::mat4(glm::mat3(view));
+        glm::mat4 proj = glm::perspective(glm::radians(camera.fov), aspectRatio, camera.farClip, camera.nearClip);
         proj[1][1] *= -1.0f;
         glm::mat4 vp = proj * viewNoTranslation; 
 
@@ -3598,7 +3605,7 @@ namespace Crescendo {
         globalData.viewProj = vp;
         globalData.view = view;
         globalData.proj = proj;
-        globalData.cameraPos = glm::vec4(glm::vec3(mainCamera.Position), 1.0f);
+        globalData.cameraPos = glm::vec4(glm::vec3(camera.Position), 1.0f);
         globalData.sunDirection = glm::vec4(sunDirection, sunIntensity);
         globalData.sunColor = glm::vec4(sunColor, 1.0f);
         globalData.params = glm::vec4(
@@ -3635,7 +3642,7 @@ namespace Crescendo {
             }
         }
 
-        calculateCascades(scene, mainCamera, aspectRatio, globalData);
+        calculateCascades(scene, camera, aspectRatio, globalData);
         memcpy(frameResources.globalUniformBuffersMapped[currentFrame], &globalData, sizeof(GlobalUniforms));
 
 
@@ -3754,7 +3761,7 @@ namespace Crescendo {
         }
         std::vector<CBaseEntity*> opaqueList;
         std::vector<std::pair<float, CBaseEntity*>> transPairs;
-        glm::vec3 camPos = glm::vec3(mainCamera.Position);
+        glm::vec3 camPos = glm::vec3(camera.Position);
 
         for (auto* ent : scene->entities) {
             if (!ent || ent->modelIndex >= meshes.size() || ent->className == "prop_water" || ent->scale.x <= 0.001f || ent->origin.z <= -900.0) continue;
@@ -3966,7 +3973,7 @@ namespace Crescendo {
                 commandBuffers[currentFrame], 
                 pipelineLayout, 
                 scene, 
-                mainCamera, 
+                camera,
                 proj, 
                 view, 
                 targets.extent
@@ -4155,7 +4162,7 @@ namespace Crescendo {
             drawOutline(drawOutline, scene->entities[selectedIndex]);
         }
 
-        symbolServer.DrawSymbols(commandBuffers[currentFrame], mainCamera.Right, mainCamera.Up, sceneDescriptorSet, symbolTextureSet);
+        symbolServer.DrawSymbols(commandBuffers[currentFrame], camera.Right, camera.Up, sceneDescriptorSet, symbolTextureSet);
         endViewportRendering(commandBuffers[currentFrame], targets, false);
 
         // =========================================================
@@ -5260,6 +5267,8 @@ namespace Crescendo {
     // --------------------------------------------------------------------
 
     void RenderingServer::recreateSwapChain(SDL_Window* window) {
+        ViewRenderTargets& targets = mainRenderView.targets;
+        ViewFrameResources& frameResources = mainRenderView.frames;
         int width = 0;
         int height = 0;
         SDL_Vulkan_GetDrawableSize(window, &width, &height);
@@ -5273,9 +5282,9 @@ namespace Crescendo {
             std::lock_guard<std::mutex> lock(queueMutex);
             vkDeviceWaitIdle(device);
         }
-        if (mainViewTargets.imguiDescriptorSet != VK_NULL_HANDLE) {
-            ImGui_ImplVulkan_RemoveTexture(mainViewTargets.imguiDescriptorSet);
-            mainViewTargets.imguiDescriptorSet = VK_NULL_HANDLE;
+        if (targets.imguiDescriptorSet != VK_NULL_HANDLE) {
+            ImGui_ImplVulkan_RemoveTexture(targets.imguiDescriptorSet);
+            targets.imguiDescriptorSet = VK_NULL_HANDLE;
         }
 
         cleanupSwapChain();
@@ -5285,28 +5294,28 @@ namespace Crescendo {
         createDepthResources();
         createFramebuffers();
 
-        mainViewTargets.extent = swapChainExtent;
-        createViewportResources(mainViewTargets);
-        createSSRResources(mainViewTargets);
-        createBloomResources(mainViewTargets);
-        updateSSRDescriptors(mainViewTargets);
-        updateCompositeDescriptors(mainViewTargets);
+        targets.extent = swapChainExtent;
+        createViewportResources(targets);
+        createSSRResources(targets);
+        createBloomResources(targets);
+        updateSSRDescriptors(targets);
+        updateCompositeDescriptors(targets);
 
-        if (mainViewTargets.finalColor.view != VK_NULL_HANDLE) {
-            mainViewTargets.imguiDescriptorSet = ImGui_ImplVulkan_AddTexture(
-                mainViewTargets.sampler,
-                mainViewTargets.finalColor.view,
+        if (targets.finalColor.view != VK_NULL_HANDLE) {
+            targets.imguiDescriptorSet = ImGui_ImplVulkan_AddTexture(
+                targets.sampler,
+                targets.finalColor.view,
                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         }
 
-        for (size_t i = 0; i < mainViewFrameResources.sceneDescriptorSets.size(); ++i) {
+        for (size_t i = 0; i < frameResources.sceneDescriptorSets.size(); ++i) {
             VkDescriptorImageInfo refractionInfo{};
             refractionInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            refractionInfo.imageView = mainViewTargets.refractionView;
-            refractionInfo.sampler = mainViewTargets.refractionSampler;
+            refractionInfo.imageView = targets.refractionView;
+            refractionInfo.sampler = targets.refractionSampler;
 
             VkWriteDescriptorSet refractionWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            refractionWrite.dstSet = mainViewFrameResources.sceneDescriptorSets[i];
+            refractionWrite.dstSet = frameResources.sceneDescriptorSets[i];
             refractionWrite.dstBinding = 5;
             refractionWrite.dstArrayElement = 0;
             refractionWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -5315,11 +5324,11 @@ namespace Crescendo {
 
             VkDescriptorImageInfo depthInfo{};
             depthInfo.imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-            depthInfo.imageView = mainViewTargets.sceneDepth.view;
-            depthInfo.sampler = mainViewTargets.sampler;
+            depthInfo.imageView = targets.sceneDepth.view;
+            depthInfo.sampler = targets.sampler;
 
             VkWriteDescriptorSet depthWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            depthWrite.dstSet = mainViewFrameResources.sceneDescriptorSets[i];
+            depthWrite.dstSet = frameResources.sceneDescriptorSets[i];
             depthWrite.dstBinding = 9;
             depthWrite.dstArrayElement = 0;
             depthWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -5332,7 +5341,7 @@ namespace Crescendo {
     }
 
     void RenderingServer::cleanupSwapChain() {
-        destroyViewRenderTargets(mainViewTargets);
+        destroyViewRenderTargets(mainRenderView.targets);
 
         for (auto framebuffer : swapChainFramebuffers) {
             vkDestroyFramebuffer(device, framebuffer, nullptr);
@@ -5403,15 +5412,15 @@ namespace Crescendo {
             }
 
 
-            if (mainViewTargets.imguiDescriptorSet != VK_NULL_HANDLE) {
-                ImGui_ImplVulkan_RemoveTexture(mainViewTargets.imguiDescriptorSet);
-                mainViewTargets.imguiDescriptorSet = VK_NULL_HANDLE;
+            if (mainRenderView.targets.imguiDescriptorSet != VK_NULL_HANDLE) {
+                ImGui_ImplVulkan_RemoveTexture(mainRenderView.targets.imguiDescriptorSet);
+                mainRenderView.targets.imguiDescriptorSet = VK_NULL_HANDLE;
             }
 
             // 1. DESTROY TOP LEVEL
             symbolServer.Cleanup(device);
             editorUI.Shutdown(device);
-            destroyViewFrameResources(mainViewFrameResources);
+            destroyViewFrameResources(mainRenderView.frames);
                     
             // 2. DESTROY PIPELINES (With Null Checks!)
             if (skyPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, skyPipeline, nullptr);

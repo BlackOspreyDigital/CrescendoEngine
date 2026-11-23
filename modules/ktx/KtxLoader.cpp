@@ -136,15 +136,15 @@ namespace Crescendo {
         renderer->textureMap[path] = newID;
 
         // 11. Push the new hardware-compressed texture to the Vulkan Descriptor Set!
-        if (!renderer->mainViewFrameResources.sceneDescriptorSets.empty()) {
-            for (size_t i = 0; i < renderer->mainViewFrameResources.sceneDescriptorSets.size(); ++i) {
+        if (!renderer->mainRenderView.frames.sceneDescriptorSets.empty()) {
+            for (size_t i = 0; i < renderer->mainRenderView.frames.sceneDescriptorSets.size(); ++i) {
                 VkDescriptorImageInfo imageInfoDesc{};
                 imageInfoDesc.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 imageInfoDesc.imageView = renderer->textureBank[newID].image.view;
                 imageInfoDesc.sampler = renderer->textureSampler;
 
                 VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                descriptorWrite.dstSet = renderer->mainViewFrameResources.sceneDescriptorSets[i];
+                descriptorWrite.dstSet = renderer->mainRenderView.frames.sceneDescriptorSets[i];
                 descriptorWrite.dstBinding = 0;
                 descriptorWrite.dstArrayElement = newID;
                 descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
