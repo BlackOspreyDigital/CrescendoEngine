@@ -93,6 +93,10 @@ namespace Crescendo {
     struct ViewFrameResources {
         std::vector<VulkanBuffer> globalUniformBuffers;
         std::vector<void*> globalUniformBuffersMapped;
+        std::vector<VulkanBuffer> entityStorageBuffers;
+        std::vector<void*> entityStorageBuffersMapped;
+        std::vector<VulkanBuffer> foliageStorageBuffers;
+        std::vector<void*> foliageStorageBuffersMapped;
         std::vector<VkDescriptorSet> sceneDescriptorSets;
     };
 
@@ -338,15 +342,8 @@ namespace Crescendo {
 
         VmaAllocator allocator = nullptr;
         
-        //  [SSBO & UBO] RAII 
         static constexpr size_t MAX_ENTITIES = 10000;
-        std::vector<VulkanBuffer> entityStorageBuffers; 
-        std::vector<void*> entityStorageBuffersMapped;
-        void createStorageBuffers(); 
         static constexpr size_t MAX_FOLIAGE_INSTANCES = 16384;
-        std::vector<VulkanBuffer> foliageStorageBuffers;
-        std::vector<void*> foliageStorageBuffersMapped;
-        void createFoliageStorageBuffers();
         std::vector<FoliageGPUInstance> m_foliageScratchShadow;
         std::vector<FoliageGPUInstance> m_foliageScratchLOD0;
         std::vector<FoliageGPUInstance> m_foliageScratchLOD1;

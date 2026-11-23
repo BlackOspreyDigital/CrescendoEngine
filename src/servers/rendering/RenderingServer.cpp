@@ -137,8 +137,6 @@ namespace Crescendo {
         if (!createTextureSampler()) return false;
         if (!createDescriptorSetLayout()) return false;
         if (!createDescriptorPool()) return false;
-        createStorageBuffers(); 
-        createFoliageStorageBuffers();
         if (!createShadowResources()) return false; 
         if (!createTextureImage()) return false; 
         createTextureImage("assets/textures/speakersymbol.png", speakerTexture);
@@ -1150,22 +1148,42 @@ namespace Crescendo {
     bool RenderingServer::createViewFrameResources(
         ViewFrameResources& frameResources,
         const ViewRenderTargets& targets) {
-        const VkDeviceSize globalBufferSize = sizeof(GlobalUniforms);
-        frameResources.globalUniformBuffers.resize(MAX_FRAMES_IN_FLIGHT);
-        frameResources.globalUniformBuffersMapped.resize(MAX_FRAMES_IN_FLIGHT);
-        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
-            frameResources.globalUniformBuffers[i] = VulkanBuffer(
-                allocator,
-                globalBufferSize,
-                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-            if (vmaMapMemory(
+        auto createMappedBuffers = [this](std::vector<VulkanBuffer>& buffers,
+                                          std::vector<void*>& mapped,
+                                          VkDeviceSize size,
+                                          VkBufferUsageFlags usage) {
+            buffers.resize(MAX_FRAMES_IN_FLIGHT);
+            mapped.assign(MAX_FRAMES_IN_FLIGHT, nullptr);
+            for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; ++i) {
+                buffers[i] = VulkanBuffer(
                     allocator,
-                    frameResources.globalUniformBuffers[i].allocation,
-                    &frameResources.globalUniformBuffersMapped[i]) != VK_SUCCESS) {
-                destroyViewFrameResources(frameResources);
-                return false;
+                    size,
+                    usage,
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+                if (vmaMapMemory(allocator, buffers[i].allocation, &mapped[i]) != VK_SUCCESS) {
+                    return false;
+                }
             }
+            return true;
+        };
+
+        if (!createMappedBuffers(
+                frameResources.globalUniformBuffers,
+                frameResources.globalUniformBuffersMapped,
+                sizeof(GlobalUniforms),
+                VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.entityStorageBuffers,
+                frameResources.entityStorageBuffersMapped,
+                sizeof(EntityData) * MAX_ENTITIES,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.foliageStorageBuffers,
+                frameResources.foliageStorageBuffersMapped,
+                sizeof(FoliageGPUInstance) * MAX_FOLIAGE_INSTANCES,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+            destroyViewFrameResources(frameResources);
+            return false;
         }
         // 1. Allocate Main Scene Sets (One per frame in flight)
         std::vector<VkDescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptorSetLayout);
@@ -1223,7 +1241,7 @@ namespace Crescendo {
 
             // [CRITICAL] Bind this frame's specific SSBO!
             VkDescriptorBufferInfo ssboInfo{};
-            ssboInfo.buffer = entityStorageBuffers[i].handle;
+            ssboInfo.buffer = frameResources.entityStorageBuffers[i].handle;
             ssboInfo.offset = 0;
             ssboInfo.range = sizeof(EntityData) * MAX_ENTITIES;
 
@@ -1321,7 +1339,7 @@ namespace Crescendo {
             depthWrite.pImageInfo = &depthInfo;
 
             VkDescriptorBufferInfo foliageInfo{};
-            foliageInfo.buffer = foliageStorageBuffers[i].handle;
+            foliageInfo.buffer = frameResources.foliageStorageBuffers[i].handle;
             foliageInfo.offset = 0;
             foliageInfo.range = sizeof(FoliageGPUInstance) * MAX_FOLIAGE_INSTANCES;
 
@@ -3107,45 +3125,32 @@ namespace Crescendo {
         }
         frameResources.sceneDescriptorSets.clear();
 
-        for (size_t i = 0; i < frameResources.globalUniformBuffersMapped.size(); ++i) {
-            if (frameResources.globalUniformBuffersMapped[i] != nullptr &&
-                i < frameResources.globalUniformBuffers.size() &&
-                frameResources.globalUniformBuffers[i].allocation != VK_NULL_HANDLE) {
-                vmaUnmapMemory(allocator, frameResources.globalUniformBuffers[i].allocation);
+        auto destroyMappedBuffers = [this](std::vector<VulkanBuffer>& buffers,
+                                           std::vector<void*>& mapped) {
+            for (size_t i = 0; i < mapped.size(); ++i) {
+                if (mapped[i] != nullptr &&
+                    i < buffers.size() &&
+                    buffers[i].allocation != VK_NULL_HANDLE) {
+                    vmaUnmapMemory(allocator, buffers[i].allocation);
+                }
             }
-        }
-        frameResources.globalUniformBuffersMapped.clear();
+            mapped.clear();
 
-        for (auto& buffer : frameResources.globalUniformBuffers) {
-            buffer.destroy();
-        }
-        frameResources.globalUniformBuffers.clear();
-    }
-
-    void RenderingServer::createStorageBuffers() {
-        VkDeviceSize bufferSize = sizeof(EntityData) * MAX_ENTITIES;
-        entityStorageBuffers.resize(MAX_FRAMES_IN_FLIGHT);
-        entityStorageBuffersMapped.resize(MAX_FRAMES_IN_FLIGHT);
-
-        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-            entityStorageBuffers[i] = VulkanBuffer(allocator, bufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-            if (vmaMapMemory(allocator, entityStorageBuffers[i].allocation, &entityStorageBuffersMapped[i]) != VK_SUCCESS) {
-                throw std::runtime_error("Failed to map Entity Storage Buffer memory!");
+            for (auto& buffer : buffers) {
+                buffer.destroy();
             }
-        }
-    }
+            buffers.clear();
+        };
 
-    void RenderingServer::createFoliageStorageBuffers() {
-        VkDeviceSize bufferSize = sizeof(FoliageGPUInstance) * MAX_FOLIAGE_INSTANCES;
-        foliageStorageBuffers.resize(MAX_FRAMES_IN_FLIGHT);
-        foliageStorageBuffersMapped.resize(MAX_FRAMES_IN_FLIGHT);
-
-        for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-            foliageStorageBuffers[i] = VulkanBuffer(allocator, bufferSize, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
-            if (vmaMapMemory(allocator, foliageStorageBuffers[i].allocation, &foliageStorageBuffersMapped[i]) != VK_SUCCESS) {
-                throw std::runtime_error("Failed to map Foliage Storage Buffer memory!");
-            }
-        }
+        destroyMappedBuffers(
+            frameResources.globalUniformBuffers,
+            frameResources.globalUniformBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.entityStorageBuffers,
+            frameResources.entityStorageBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.foliageStorageBuffers,
+            frameResources.foliageStorageBuffersMapped);
     }
 
     // --------------------------------------------------------------------
@@ -3494,7 +3499,8 @@ namespace Crescendo {
         // =========================================================================
         // PHASE 0: MODULAR SYSTEM UPDATES & SSBO UPLOAD
         // =========================================================================
-        EntityData* gpuData = (EntityData*)entityStorageBuffersMapped[currentFrame];
+        EntityData* gpuData = static_cast<EntityData*>(
+            frameResources.entityStorageBuffersMapped[currentFrame]);
         int entityCount = 0;
         std::map<CBaseEntity*, uint32_t> entityGPUIndices;
         glm::dvec3 cameraWorldPos = mainCamera.Position;
@@ -3644,7 +3650,7 @@ namespace Crescendo {
             uint32_t lod1Count = 0;
         };
         std::vector<FoliageBatchDrawPlan> foliageDrawPlans;
-        if (!scene->foliageBatches.empty() && !foliageStorageBuffersMapped.empty()) {
+        if (!scene->foliageBatches.empty() && !frameResources.foliageStorageBuffersMapped.empty()) {
             glm::vec4 row0(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
             glm::vec4 row1(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
             glm::vec4 row2(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
@@ -3662,7 +3668,8 @@ namespace Crescendo {
                 if (len > 1e-6f) frustumPlanes[p] /= len;
             }
 
-            auto* foliageGPU = static_cast<FoliageGPUInstance*>(foliageStorageBuffersMapped[currentFrame]);
+            auto* foliageGPU = static_cast<FoliageGPUInstance*>(
+                frameResources.foliageStorageBuffersMapped[currentFrame]);
             uint32_t gpuWriteCursor = 0;
             foliageDrawPlans.reserve(scene->foliageBatches.size());
 
@@ -5481,10 +5488,6 @@ namespace Crescendo {
             if (skySampler != VK_NULL_HANDLE) vkDestroySampler(device, skySampler, nullptr);
             if (descriptorPool != VK_NULL_HANDLE) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
             
-            for (auto& buf : entityStorageBuffers) buf.destroy();
-            entityStorageBuffers.clear();
-            for (auto& buf : foliageStorageBuffers) buf.destroy();
-            foliageStorageBuffers.clear();
 
         
             cleanupSwapChain();
