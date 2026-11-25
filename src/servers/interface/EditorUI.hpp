@@ -14,6 +14,7 @@
 #include <vulkan/vulkan_core.h>
 #include "deps/json/json.hpp"
 #include "servers/audio/SoundSynth.hpp"
+#include "servers/interface/EditorTheme.hpp"
 
 namespace Crescendo {
     
@@ -148,8 +149,9 @@ namespace Crescendo {
         int selectedObjectIndex = -1; 
         glm::vec3 cursor3DPosition = glm::vec3(0.0f);
 
-        // Themes
-        void SetCrescendoEditorStyle();
+        // Editor appearance
+        EditorTheme activeTheme = EditorTheme::Phosphor;
+        bool themeNeedsApply = false;
 
         bool isTagEditor = false;
         std::string projectRoot = "";

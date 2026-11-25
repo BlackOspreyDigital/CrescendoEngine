@@ -1,3 +1,6 @@
+#include "servers/interface/EditorUI.hpp"
+#include "servers/interface/EditorTheme.hpp"
+
 #include "IO/SceneSerializer.hpp"
 
 #include "modules/gltf/AssetLoader.hpp"
@@ -29,6 +32,20 @@
 #include <vulkan/vulkan_core.h>
 
 namespace Crescendo {
+namespace {
+
+    ImVec4 WithAlpha(ImVec4 color, float alpha) {
+        color.w = alpha;
+        return color;
+    }
+
+    ImU32 ToImU32(ImVec4 color, float alpha = 1.0f) {
+        color.w = alpha;
+        return ImGui::ColorConvertFloat4ToU32(color);
+    }
+
+}
+
 
     std::vector<ConsoleMessage> consoleLog;
     std::unordered_map<std::string, float*> floatConVars;
@@ -159,51 +176,6 @@ namespace Crescendo {
 
     EditorUI::~EditorUI() {}
 
-    // Move this to its own respected config file to unclutter editor ui.
-    void EditorUI::SetCrescendoEditorStyle() {
-        ImGuiStyle& style = ImGui::GetStyle();
-        ImVec4* colors = style.Colors;
-
-        ImVec4 ashGreyDark   = ImVec4(0.10f, 0.10f, 0.11f, 1.00f); 
-        ImVec4 ashGreyMedium = ImVec4(0.15f, 0.15f, 0.16f, 1.00f);
-        ImVec4 ashGreyLight  = ImVec4(0.20f, 0.20f, 0.22f, 1.00f);
-        ImVec4 goldOrange    = ImVec4(1.00f, 0.65f, 0.00f, 1.00f);
-        ImVec4 goldHover     = ImVec4(1.00f, 0.80f, 0.30f, 1.00f);
-
-        colors[ImGuiCol_WindowBg]             = ashGreyDark;   
-        colors[ImGuiCol_ChildBg]              = ashGreyDark;
-        colors[ImGuiCol_PopupBg]              = ashGreyDark;
-        colors[ImGuiCol_MenuBarBg]            = ashGreyMedium;
-        colors[ImGuiCol_TitleBg]              = ashGreyDark;
-        colors[ImGuiCol_TitleBgActive]        = ashGreyMedium;
-        colors[ImGuiCol_TitleBgCollapsed]     = ashGreyDark;
-        colors[ImGuiCol_Header]               = ashGreyMedium;
-        colors[ImGuiCol_HeaderHovered]        = goldOrange;
-        colors[ImGuiCol_HeaderActive]         = goldOrange;
-        colors[ImGuiCol_Text]                 = goldOrange;    
-        colors[ImGuiCol_TextSelectedBg]       = ImVec4(1.00f, 0.65f, 0.00f, 0.35f);
-        colors[ImGuiCol_FrameBg]              = ashGreyMedium;
-        colors[ImGuiCol_FrameBgHovered]       = ashGreyLight;
-        colors[ImGuiCol_FrameBgActive]        = ashGreyLight;
-        colors[ImGuiCol_Button]               = ashGreyMedium;
-        colors[ImGuiCol_ButtonHovered]        = goldHover;
-        colors[ImGuiCol_ButtonActive]         = goldOrange;
-        colors[ImGuiCol_SliderGrab]           = goldOrange;
-        colors[ImGuiCol_SliderGrabActive]     = goldHover;
-        colors[ImGuiCol_CheckMark]            = goldOrange;
-        colors[ImGuiCol_Tab]                  = ashGreyDark;
-        colors[ImGuiCol_TabHovered]           = goldHover;
-        colors[ImGuiCol_TabActive]            = ashGreyMedium;
-        colors[ImGuiCol_TabUnfocused]         = ashGreyDark;
-        colors[ImGuiCol_TabUnfocusedActive]   = ashGreyMedium;
-        colors[ImGuiCol_DockingPreview]       = ImVec4(1.00f, 0.65f, 0.00f, 0.70f);
-        colors[ImGuiCol_Border]               = ashGreyMedium;
-        colors[ImGuiCol_Separator]            = ashGreyMedium;
-
-        style.WindowRounding = 5.0f;
-        style.FrameRounding  = 3.0f;
-        style.PopupRounding  = 5.0f;
-    }
 
     // --- GUI SHUTDOWN ---
     void EditorUI::Initialize(RenderingServer* renderer, SDL_Window* window, VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device, VkQueue graphicsQueue, uint32_t queueFamilyIndex, VkRenderPass renderPass, uint32_t imageCount) {
@@ -241,10 +213,10 @@ namespace Crescendo {
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
-        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable; 
-        ImGui::StyleColorsDark();
+        io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
-        SetCrescendoEditorStyle();
+        EditorThemeSystem::Apply(activeTheme);
+        themeNeedsApply = false;
 
         ImGui_ImplSDL2_InitForVulkan(window);
         
@@ -296,6 +268,11 @@ namespace Crescendo {
         // 1. Get the active scene from the manager
         if (!sceneManager) return;
         if (!scene) return;
+        if (themeNeedsApply) {
+            EditorThemeSystem::Apply(activeTheme);
+            themeNeedsApply = false;
+        }
+
         
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL2_NewFrame();
@@ -304,6 +281,7 @@ namespace Crescendo {
         ImGuizmo::BeginFrame();
 
         ImGuiIO& io = ImGui::GetIO();
+        const EditorThemePalette& themePalette = EditorThemeSystem::GetPalette(activeTheme);
 
 
         // --- LOCK IMGUI MOUSE WHEN PLAYING ---
@@ -520,9 +498,20 @@ namespace Crescendo {
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Window")) {
-                ImGui::MenuItem("Engine Settings", NULL, &showSettingsWindow);
-                ImGui::MenuItem("Console", NULL, &showConsole);
-                ImGui::MenuItem("Audio Synthesizer", NULL, &showAudioSynthWindow);
+                ImGui::MenuItem("Engine Settings", nullptr, &showSettingsWindow);
+                ImGui::MenuItem("Console", nullptr, &showConsole);
+                ImGui::MenuItem("Audio Synthesizer", nullptr, &showAudioSynthWindow);
+                if (ImGui::BeginMenu("Theme")) {
+                    if (ImGui::MenuItem("Classic", nullptr, activeTheme == EditorTheme::Classic)) {
+                        activeTheme = EditorTheme::Classic;
+                        themeNeedsApply = true;
+                    }
+                    if (ImGui::MenuItem("Phosphor", nullptr, activeTheme == EditorTheme::Phosphor)) {
+                        activeTheme = EditorTheme::Phosphor;
+                        themeNeedsApply = true;
+                    }
+                    ImGui::EndMenu();
+                }
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Help")) {
@@ -539,21 +528,13 @@ namespace Crescendo {
                 fpsTimer = 0.0f;
             }
 
-            // --- RIGHT-ALIGNED UI BLOCK ---
-            // Reserve 160 pixels from the right edge so BOTH items fit without wrapping!
-            ImGui::SameLine(ImGui::GetWindowWidth() - 160.0f);
-            
-            // 1. Draw FPS Counter First (Left side of the block)
-            ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "FPS: %.0f", displayFps);
-            
-            // Separator
+            ImGui::SameLine(ImGui::GetWindowWidth() - 205.0f);
+            ImGui::TextColored(themePalette.primaryText, "FPS %4.0f", displayFps);
             ImGui::SameLine();
             ImGui::TextDisabled("|");
             ImGui::SameLine();
-            
-            // --- ACTUAL NETWORK STATUS CHECK ---
-            // Sweep the scene to see if our node_network is actively hosting/connected
-            bool isConnected = false; 
+
+            bool isConnected = false;
             if (scene) {
                 for (auto* ent : scene->entities) {
                     if (ent && ent->className == "node_network" && ent->netServer) {
@@ -563,21 +544,17 @@ namespace Crescendo {
                 }
             }
 
-            // 2. Draw Status Circle (Right side of the block)
-            ImVec2 cursorPos = ImGui::GetCursorScreenPos();
-            float circleRadius = 6.0f;
-
-            // Nudge the cursor and center vertically
-            cursorPos.x += circleRadius + 2.0f;
-            cursorPos.y += ImGui::GetTextLineHeight() * 0.5f;
-
-            ImU32 statusColor = isConnected ? IM_COL32(0, 255, 0, 255) : IM_COL32(255, 0, 0, 255);
-            ImGui::GetWindowDrawList()->AddCircleFilled(cursorPos, circleRadius, statusColor);
-
-            // Move ImGui's internal cursor past the circle we just custom-painted
-            ImGui::Dummy(ImVec2(circleRadius * 2.0f + 4.0f, 0.0f));
-            ImGui::SameLine();
-            ImGui::Text(isConnected ? "Online " : "Offline");
+            const ImVec4 statusColor = isConnected ? themePalette.success : themePalette.warning;
+            const float indicatorSize = 6.0f;
+            ImVec2 indicatorMin = ImGui::GetCursorScreenPos();
+            indicatorMin.y += (ImGui::GetTextLineHeight() - indicatorSize) * 0.5f;
+            ImGui::GetWindowDrawList()->AddRectFilled(
+                indicatorMin,
+                ImVec2(indicatorMin.x + indicatorSize, indicatorMin.y + indicatorSize),
+                ImGui::ColorConvertFloat4ToU32(statusColor));
+            ImGui::Dummy(ImVec2(indicatorSize, ImGui::GetTextLineHeight()));
+            ImGui::SameLine(0.0f, 4.0f);
+            ImGui::TextColored(statusColor, "NET %s", isConnected ? "ONLINE" : "OFFLINE");
 
             ImGui::EndMainMenuBar();
         }
@@ -586,27 +563,36 @@ namespace Crescendo {
         ImGuiViewport* viewport = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + 25.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
         
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.15f, 0.15f, 0.16f, 0.9f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
-        
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, WithAlpha(themePalette.raisedSurface, 0.98f));
+
         ImGui::Begin("Toolbar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-        
-        if (ImGui::Button(engineState == EngineState::Playing ? "Playing" : "Play")) {
+
+        const ImVec4 activeControl = WithAlpha(themePalette.selected, 0.45f);
+        const bool isPlaying = engineState == EngineState::Playing;
+        const bool isPaused = engineState == EngineState::Paused;
+        const bool isStopped = engineState == EngineState::Editor;
+
+        if (isPlaying) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
+        if (ImGui::Button(isPlaying ? "Playing" : "Play")) {
             engineState = EngineState::Playing;
         }
+        if (isPlaying) ImGui::PopStyleColor();
         ImGui::SameLine();
+
+        if (isPaused) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
         if (ImGui::Button("Pause")) {
             engineState = EngineState::Paused;
         }
+        if (isPaused) ImGui::PopStyleColor();
         ImGui::SameLine();
+
+        if (isStopped) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
         if (ImGui::Button("Stop")) {
             engineState = EngineState::Editor;
-            // Next step: Reset car transforms here
         }
+        if (isStopped) ImGui::PopStyleColor();
 
-        // (PlayStation Blue button removed)
         ImGui::End();
-        ImGui::PopStyleVar();
         ImGui::PopStyleColor();
         // --- END TOOLBAR CODE ---
 
@@ -786,9 +772,7 @@ namespace Crescendo {
 
         // --- 4. HIERARCHY & INSPECTOR ---
         
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
         ImGui::Begin("Scene Hierarchy");
-        ImGui::PopStyleColor();
 
         if (scene) {
             struct EntityGroup {
@@ -851,10 +835,10 @@ namespace Crescendo {
                         selectedObjectIndex = clone->index; 
                     }
                     
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_Text, themePalette.warning);
                     if (ImGui::MenuItem("Delete", "Del")) {
                         scene->DeleteEntity(i);
-                        selectedObjectIndex = -1; 
+                        selectedObjectIndex = -1;
                     }
                     ImGui::PopStyleColor();
 
@@ -936,7 +920,7 @@ namespace Crescendo {
                             ent->netServer->Initialize(ent->isHost, ent->networkPort, ent->networkIP);
                         }
                     } else {
-                        ImGui::TextColored(ImVec4(0.0f, 1.0f, 0.0f, 1.0f), "Status: Online");
+                        ImGui::TextColored(themePalette.success, "Status: Online");
                         if (ImGui::Button("Disconnect", ImVec2(-1, 0))) {
                             ent->netServer->Shutdown();
                             delete ent->netServer;
@@ -966,7 +950,6 @@ namespace Crescendo {
                 }
                 // --- TRANSFORM (Fallback if no TransformComponent attached) ---
                 if (!ent->HasComponent<TransformComponent>()) {
-                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.2f, 0.22f, 1.0f));
                     if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
                         glm::vec3 tempOrigin = glm::vec3(ent->origin);
                         if (ImGui::DragFloat3("Position", glm::value_ptr(tempOrigin), 0.1f)) {
@@ -976,12 +959,10 @@ namespace Crescendo {
                         ImGui::DragFloat3("Scale",    glm::value_ptr(ent->scale), 0.1f);
                         ImGui::Spacing();
                     }
-                    ImGui::PopStyleColor();
                 }
 
                 // --- MATERIAL & BSDF PROPERTIES (Fallback if no MeshRendererComponent attached) ---
                 if (!ent->HasComponent<MeshRendererComponent>()) {
-                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.2f, 0.22f, 1.0f));
                     if (ImGui::CollapsingHeader("Material (BSDF & PBR)", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
                         ImGui::ColorEdit3("Albedo", glm::value_ptr(ent->albedoColor));
                         ImGui::SliderFloat("Roughness", &ent->roughness, 0.0f, 1.0f);
@@ -1000,7 +981,7 @@ namespace Crescendo {
                         ImGui::Separator();
                         ImGui::Spacing();
 
-                        ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "Transparency, Refraction & Volume");
+                        ImGui::TextColored(themePalette.selected, "Transparency, Refraction & Volume");
                         ImGui::SliderFloat("Alpha (Opacity)", &ent->alpha, 0.0f, 1.0f);
                         ImGui::SliderFloat("Transmission (Glass/Energy)", &ent->transmission, 0.0f, 1.0f);
 
@@ -1019,7 +1000,6 @@ namespace Crescendo {
                         ImGui::SliderFloat("Normal Strength", &ent->normalStrength, 0.0f, 5.0f);
                         ImGui::Spacing();
                     }
-                    ImGui::PopStyleColor();
                 }
 
 
@@ -1028,21 +1008,18 @@ namespace Crescendo {
                     if (comp->GetName() == "Procedural Planet") continue;
                     
                     ImGui::PushID(comp.get());
-                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.2f, 0.22f, 1.0f));
                     
                     if (ImGui::CollapsingHeader(comp->GetName().c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
                         comp->DrawInspectorUI();
                         ImGui::Spacing();
                     }
                     
-                    ImGui::PopStyleColor();
                     ImGui::PopID();
                 }
                 
                 
                 // Atmosphere & Skybox
                 if (ent->className == "env_sky") {
-                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.2f, 0.22f, 1.0f));
                     if (ImGui::CollapsingHeader("Atmosphere (Skybox)", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
                         // ... (SkyType Combo Box) ...
 
@@ -1077,11 +1054,9 @@ namespace Crescendo {
                         }
                         ImGui::Spacing();
                     }
-                    ImGui::PopStyleColor();
                 }
                 // --- Voxel Planet Settings ---
                 if (ent->HasComponent<Crescendo::Voxel::VoxelPlanetComponent>()) {
-                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.2f, 0.22f, 1.0f));
                     if (ImGui::CollapsingHeader("Voxel Planet & Atmosphere", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
                         auto planet = ent->GetComponent<Crescendo::Voxel::VoxelPlanetComponent>();
                         ImGui::DragFloat("Radius", &planet->settings.radius, 100.0f, 100.0f, 1000000.0f);
@@ -1092,20 +1067,18 @@ namespace Crescendo {
                         ImGui::Separator();
                         ImGui::Spacing();
 
-                        ImGui::TextColored(ImVec4(0.5f, 0.7f, 1.0f, 1.0f), "Atmosphere Shading");
+                        ImGui::TextColored(themePalette.selected, "Atmosphere Shading");
                         ImGui::DragFloat("Atmo Ceiling", &planet->atmosphereCeiling, 0.001f, 1.001f, 2.0f, "%.3f");
                         ImGui::DragFloat("Atmo Floor", &planet->atmosphereFloor, 10.0f, -5000.0f, 5000.0f);
                         ImGui::SliderFloat("Atmo Intensity", &planet->atmosphereIntensity, 1.0f, 50.0f, "%.1f");
                         ImGui::ColorEdit3("Rayleigh (RGB)", glm::value_ptr(planet->rayleigh), ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
                         ImGui::DragFloat("Mie (Haze)", &planet->mie, 0.00001f, 0.0f, 0.02f, "%.6f");
                     }
-                    ImGui::PopStyleColor();
                 }
 
                 // --- 4. LEGACY COMPONENTS (To be refactored) ---
                 // --- 4. LEGACY COMPONENTS (To be refactored) ---
                 if (ent->className == "env_sound") {
-                    ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.2f, 0.2f, 0.22f, 1.0f));
                     if (ImGui::CollapsingHeader("Audio Source", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
                         char audioBuf[256];
                         strncpy(audioBuf, ent->assetPath.c_str(), sizeof(audioBuf));
@@ -1118,7 +1091,6 @@ namespace Crescendo {
                         ImGui::SliderFloat("Volume", &ent->emission, 0.0f, 5.0f);
                         ImGui::Spacing();
                     }
-                    ImGui::PopStyleColor();
                 }
 
                 ImGui::Spacing();
@@ -1238,7 +1210,7 @@ namespace Crescendo {
 
                 // --- 2. DRAW THE THUMBNAIL BUTTON ---
                 if (directoryEntry.is_directory()) {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f)); // Transparent BG
+                    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(themePalette.background, 0.0f));
                     
                     if (icons.folderIcon) {
                         if (ImGui::ImageButton("##folder", (ImTextureID)icons.folderIcon, ImVec2(thumbnailSize, thumbnailSize))) {
@@ -1249,7 +1221,7 @@ namespace Crescendo {
                     }
                     ImGui::PopStyleColor();
                 } else {
-                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.0f, 0.0f, 0.0f)); // Transparent BG
+                    ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(themePalette.background, 0.0f));
                     
                     if (displayIcon) {
                         
@@ -1343,7 +1315,7 @@ namespace Crescendo {
         // --- ABOUT WINDOW ---
         if (showAboutWindow) {
             ImGui::Begin("About", &showAboutWindow, ImGuiWindowFlags_AlwaysAutoResize);
-            ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.0f, 1.0f), "Osprey Engine (Bravo Build)");
+            ImGui::TextColored(themePalette.primaryText, "Crescendo Engine — Spectra Editor");
             ImGui::Separator();
             ImGui::Text("Developed by Yan Nett");
             ImGui::Text("Powered by Vulkan & SDL2");
@@ -1356,8 +1328,6 @@ namespace Crescendo {
         if (showConsole) {
             ImGui::SetNextWindowSize(ImVec2(520, 300), ImGuiCond_FirstUseEver);
             
-            // Set opacity to 80% (0.0f is invisible, 1.0f is solid)
-            ImGui::SetNextWindowBgAlpha(0.8f); 
 
             ImGui::Begin("Developer Console", &showConsole);
 
@@ -1373,8 +1343,7 @@ namespace Crescendo {
                     std::string tag = msg.text.substr(0, endBracket + 1);
                     std::string rest = msg.text.substr(endBracket + 1);
 
-                    // Draw the bracketed tag in crimson red
-                    ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "%s", tag.c_str());
+                    ImGui::TextColored(themePalette.warning, "%s", tag.c_str());
                     
                     // Tell ImGui to stay on the same line (0 pixel offset)
                     ImGui::SameLine(0.0f, 0.0f);
@@ -1397,6 +1366,7 @@ namespace Crescendo {
             static char inputBuf[256] = "";
             bool reclaim_focus = false;
 
+            ImGui::SetNextItemWidth(-1.0f);
             if (ImGui::InputText("##Input", inputBuf, IM_ARRAYSIZE(inputBuf), ImGuiInputTextFlags_EnterReturnsTrue)) {
                 std::string command = inputBuf;
                 if (!command.empty()) {
@@ -1471,46 +1441,13 @@ namespace Crescendo {
             ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(880, 680), ImGuiCond_FirstUseEver);
 
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 12.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 4.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 7.0f));
-
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.015f, 0.015f, 0.02f, 0.97f));
-        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.02f, 0.02f, 0.025f, 0.96f));
-        ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.035f, 0.035f, 0.045f, 0.98f));
-        ImGui::PushStyleColor(ImGuiCol_TitleBg, ImVec4(0.01f, 0.01f, 0.015f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_TitleBgActive, ImVec4(0.06f, 0.06f, 0.07f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.28f, 0.28f, 0.32f, 0.75f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.08f, 0.08f, 0.095f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.15f, 0.15f, 0.17f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.20f, 0.20f, 0.23f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.08f, 0.08f, 0.095f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.18f, 0.18f, 0.21f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.25f, 0.25f, 0.29f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0.08f, 0.08f, 0.095f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(0.18f, 0.18f, 0.21f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(0.25f, 0.25f, 0.29f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_Tab, ImVec4(0.04f, 0.04f, 0.05f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_TabHovered, ImVec4(0.18f, 0.18f, 0.21f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_TabActive, ImVec4(0.13f, 0.13f, 0.15f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_PlotLines, ImVec4(0.72f, 0.72f, 0.78f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_PlotLinesHovered, ImVec4(0.95f, 0.95f, 1.0f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_CheckMark, ImVec4(0.82f, 0.82f, 0.88f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_SliderGrab, ImVec4(0.68f, 0.68f, 0.74f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_SliderGrabActive, ImVec4(0.95f, 0.95f, 1.0f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_TextSelectedBg, ImVec4(0.65f, 0.65f, 0.72f, 0.35f));
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.88f, 0.88f, 0.91f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_TextDisabled, ImVec4(0.52f, 0.52f, 0.56f, 1.0f));
-
+        const EditorThemePalette& audioPalette = EditorThemeSystem::GetPalette(activeTheme);
         if (!ImGui::Begin("Audio Synthesizer & Sound Lab", &showAudioSynthWindow)) {
             ImGui::End();
-            ImGui::PopStyleColor(26);
-            ImGui::PopStyleVar(4);
             return;
         }
 
-        const ImVec4 audioAccent(0.82f, 0.82f, 0.88f, 1.0f);
+        const ImVec4 audioAccent = audioPalette.selected;
         ImDrawList* audioDrawList = ImGui::GetWindowDrawList();
         ImVec2 audioPanelMin = ImGui::GetCursorScreenPos();
         ImVec2 audioPanelMax(audioPanelMin.x + ImGui::GetContentRegionAvail().x,
@@ -1518,24 +1455,24 @@ namespace Crescendo {
         audioDrawList->AddRectFilledMultiColor(
             audioPanelMin,
             audioPanelMax,
-            IM_COL32(28, 28, 32, 245),
-            IM_COL32(28, 28, 32, 245),
-            IM_COL32(5, 5, 7, 250),
-            IM_COL32(5, 5, 7, 250));
+            ToImU32(audioPalette.panelBackground),
+            ToImU32(audioPalette.panelBackground),
+            ToImU32(audioPalette.background),
+            ToImU32(audioPalette.background));
         audioDrawList->AddRect(
             audioPanelMin,
             audioPanelMax,
-            IM_COL32(110, 110, 120, 150),
-            8.0f,
+            ToImU32(audioPalette.border),
+            0.0f,
             0,
             1.0f);
         audioDrawList->AddRectFilledMultiColor(
             audioPanelMin,
             ImVec2(audioPanelMax.x, audioPanelMin.y + 46.0f),
-            IM_COL32(255, 255, 255, 34),
-            IM_COL32(255, 255, 255, 34),
-            IM_COL32(255, 255, 255, 0),
-            IM_COL32(255, 255, 255, 0));
+            ToImU32(audioPalette.primaryText, 0.10f),
+            ToImU32(audioPalette.primaryText, 0.10f),
+            ToImU32(audioPalette.primaryText, 0.0f),
+            ToImU32(audioPalette.primaryText, 0.0f));
         ImGui::BeginChild("SynthControls", ImVec2(0.0f, -238.0f), false);
 
         auto MidiToFrequency = [](int midiNote) {
@@ -1655,8 +1592,8 @@ namespace Crescendo {
         ImGui::Spacing();
 
         // Action Buttons Row
-        ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.18f, 0.65f, 0.28f, 1.0f));
-        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.25f, 0.78f, 0.35f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(audioPalette.success, 0.55f));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, WithAlpha(audioPalette.success, 0.75f));
         if (ImGui::Button(" > Play / Audition ", ImVec2(160, 32))) {
             if (AudioServer::Get()) {
                 AudioServer::Get()->PlaySynthSound(activeSynthParams);
@@ -1714,7 +1651,9 @@ namespace Crescendo {
 
         if (!synthStatusMessage.empty()) {
             ImGui::SameLine();
-            ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.4f, 1.0f), "  [%s]", synthStatusMessage.c_str());
+            const bool synthStatusFailed = synthStatusMessage.find("Failed") != std::string::npos;
+            ImGui::TextColored(synthStatusFailed ? audioPalette.warning : audioPalette.success,
+                               "  [%s]", synthStatusMessage.c_str());
         }
 
         ImGui::Separator();
@@ -2033,7 +1972,7 @@ namespace Crescendo {
         ImVec2 gridMax(pianoMin.x + pianoWidth, pianoMin.y + pianoHeight);
         ImDrawList* pianoDrawList = ImGui::GetWindowDrawList();
 
-        pianoDrawList->AddRectFilled(pianoMin, gridMax, IM_COL32(8, 8, 10, 255), 4.0f);
+        pianoDrawList->AddRectFilled(pianoMin, gridMax, ToImU32(audioPalette.background), 0.0f);
 
         auto IsBlackKey = [](int midiNote) {
             int pitchClass = midiNote % 12;
@@ -2051,11 +1990,11 @@ namespace Crescendo {
             pianoDrawList->AddRectFilled(
                 ImVec2(pianoMin.x, y0),
                 ImVec2(gridMin.x, y1),
-                blackKey ? IM_COL32(18, 18, 21, 255) : IM_COL32(45, 45, 50, 255));
+                ToImU32(blackKey ? audioPalette.background : audioPalette.raisedSurface));
             pianoDrawList->AddLine(
                 ImVec2(pianoMin.x, y1),
                 ImVec2(gridMax.x, y1),
-                IM_COL32(38, 38, 43, 255));
+                ToImU32(audioPalette.border, 0.45f));
 
             if (midiNote % 12 == 0) {
                 int octave = midiNote / 12 - 1;
@@ -2063,7 +2002,7 @@ namespace Crescendo {
                 std::snprintf(label, sizeof(label), "C%d", octave);
                 pianoDrawList->AddText(
                     ImVec2(pianoMin.x + 7.0f, y0 - 1.0f),
-                    IM_COL32(210, 210, 218, 255),
+                    ToImU32(audioPalette.primaryText),
                     label);
             }
         }
@@ -2076,12 +2015,12 @@ namespace Crescendo {
                 pianoDrawList->AddRectFilled(
                     ImVec2(x0, gridMin.y),
                     ImVec2(x0 + stepWidth, gridMax.y),
-                    IM_COL32(120, 120, 130, 42));
+                    ToImU32(audioPalette.selected, 0.16f));
             }
             pianoDrawList->AddLine(
                 ImVec2(x0, gridMin.y),
                 ImVec2(x0, gridMax.y),
-                step % 4 == 0 ? IM_COL32(100, 100, 110, 150) : IM_COL32(35, 35, 40, 220));
+                ToImU32(audioPalette.border, step % 4 == 0 ? 0.85f : 0.38f));
         }
 
         for (size_t noteIndex = 0; noteIndex < sequencerNotes.size(); ++noteIndex) {
@@ -2104,15 +2043,15 @@ namespace Crescendo {
             pianoDrawList->AddRectFilled(
                 ImVec2(x0, y0),
                 ImVec2(x1, y1),
-                active ? IM_COL32(235, 235, 245, 255) : IM_COL32(165, 165, 178, 245),
-                2.0f);
+                ToImU32(active ? audioPalette.selected : audioPalette.primaryText),
+                0.0f);
             pianoDrawList->AddLine(
                 ImVec2(x1 - 3.0f, y0 + 1.0f),
                 ImVec2(x1 - 3.0f, y1 - 1.0f),
-                IM_COL32(65, 65, 72, 230),
+                ToImU32(audioPalette.background, 0.90f),
                 2.0f);
         }
-        pianoDrawList->AddLine(gridMax, ImVec2(gridMin.x, gridMax.y), IM_COL32(100, 100, 110, 180));
+        pianoDrawList->AddLine(gridMax, ImVec2(gridMin.x, gridMax.y), ToImU32(audioPalette.border));
 
         ImGui::InvisibleButton("##MidiPianoRollCanvas", ImVec2(pianoWidth, pianoHeight));
         if (ImGui::IsItemHovered()) {
@@ -2206,8 +2145,6 @@ namespace Crescendo {
         ImGui::EndChild();
 
         ImGui::End();
-        ImGui::PopStyleColor(26);
-        ImGui::PopStyleVar(4);
 
     }
 }

@@ -72,6 +72,10 @@ Crescendo is growing beyond the runtime into an ecosystem of tools for programme
 
 The vision for this toolchain is a project-first workflow: author content, define its behaviour, compile the required assets and launch the game without having to carry the entire editor into a shipping build.
 
+### Spectra editor themes
+
+Spectra starts with the amber-and-cyan **Phosphor** editor theme. Switch between **Phosphor** and the previous **Classic** appearance from `Window > Theme`; theme changes affect editor UI only and leave viewport rendering unchanged.
+
 ```mermaid
 flowchart TD
     Project["Game project"] --> Spectra["Spectra — world authoring"]
