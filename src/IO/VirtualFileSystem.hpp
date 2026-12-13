@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <fstream>
 #include <mutex>
+#include <optional>
 
 class VirtualFileSystem {
 private:
@@ -33,6 +34,7 @@ public:
     std::string GetProjectRoot() const { return projectRoot; }
 
     bool Mount(const std::string& pakPath);
+    std::optional<uint64_t> FileSize(const std::string& virtualPath);
     std::vector<char> ReadFile(const std::string& virtualPath);
     bool IsMounted() const { return isMounted; }
 };

@@ -22,10 +22,18 @@ namespace Crescendo {
         static void loadModel(IRenderer* renderer, const std::string& filePath, Scene* scene);
 
     private:
+        struct MaterialTextures {
+            int baseColor = 0;
+            int transmission = 0;
+            int thickness = 0;
+        };
+
         // <-- 3. Swap RenderingServer* for IRenderer*
         static void loadGLTF(IRenderer* renderer, const std::string& filePath, Scene* scene);
         
         // <-- 4. Swap RenderingServer* for IRenderer*
-        static void processGLTFNode(IRenderer* renderer, tinygltf::Model& model, tinygltf::Node& node, CBaseEntity* parent, const std::string& baseDir, const std::string& filePath, Scene* scene, glm::mat4 parentMatrix, RawMeshMap& rawMeshes);
+        static void processGLTFNode(IRenderer* renderer, tinygltf::Model& model, tinygltf::Node& node,
+            CBaseEntity* parent, const std::string& baseDir, const std::string& filePath, Scene* scene,
+            glm::mat4 parentMatrix, RawMeshMap& rawMeshes, const std::vector<MaterialTextures>& textures);
     };
 }

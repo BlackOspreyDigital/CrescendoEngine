@@ -78,7 +78,9 @@ namespace Crescendo {
 
         VulkanImage() = default;
 
-        VulkanImage(VmaAllocator allocator, VkDevice device, uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT) 
+        VulkanImage(VmaAllocator allocator, VkDevice device, uint32_t width, uint32_t height,
+            VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
+            VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, uint32_t mipLevels = 1)
             : allocator(allocator), device(device) {
             
             // A. Create Image
@@ -88,7 +90,7 @@ namespace Crescendo {
             imageInfo.extent.width = width;
             imageInfo.extent.height = height;
             imageInfo.extent.depth = 1;
-            imageInfo.mipLevels = 1;
+            imageInfo.mipLevels = mipLevels;
             imageInfo.arrayLayers = 1;
             imageInfo.format = format;
             imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -112,7 +114,7 @@ namespace Crescendo {
             viewInfo.format = format;
             viewInfo.subresourceRange.aspectMask = aspect;
             viewInfo.subresourceRange.baseMipLevel = 0;
-            viewInfo.subresourceRange.levelCount = 1;
+            viewInfo.subresourceRange.levelCount = mipLevels;
             viewInfo.subresourceRange.baseArrayLayer = 0;
             viewInfo.subresourceRange.layerCount = 1;
 

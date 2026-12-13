@@ -54,7 +54,14 @@ namespace Crescendo {
         entity.metallic = 0.0f;
         entity.emission = 0.0f;
         entity.normalStrength = 0.0f;
+        entity.alphaMode = CBaseEntity::AlphaMode::Legacy;
         entity.alpha = 1.0f;
+        entity.alphaCutoff = 0.5f;
+        entity.doubleSided = false;
+        entity.gltfOptics = false;
+        entity.transmissionTextureID = 0;
+        entity.thicknessTextureID = 0;
+        entity.materialUV1 = 0;
         entity.transmission = 0.0f;
         entity.thickness = 0.0f;
         entity.attenuationDistance = 1.0f;
@@ -65,7 +72,6 @@ namespace Crescendo {
         entity.sheen = 0.0f;
         entity.specularWeight = 0.5f;
         entity.subsurface = 0.0f;
-        entity.specular = 0.0f;
         entity.specularTint = 0.0f;
         entity.anisotropic = 0.0f;
     }

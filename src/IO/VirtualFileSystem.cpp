@@ -1,4 +1,5 @@
 #include "VirtualFileSystem.hpp"
+#include <filesystem>
 #include <iostream>
 
 bool VirtualFileSystem::Mount(const std::string& pakPath) {
@@ -38,6 +39,20 @@ bool VirtualFileSystem::Mount(const std::string& pakPath) {
 void VirtualFileSystem::SetProjectRoot(const std::string& path) {
     std::lock_guard<std::mutex> lock(vfsMutex);
     projectRoot = path;
+}
+
+std::optional<uint64_t> VirtualFileSystem::FileSize(const std::string& virtualPath) {
+    std::lock_guard<std::mutex> lock(vfsMutex);
+    if (isMounted) {
+        const auto it = fileLookup.find(HashPath(virtualPath));
+        if (it != fileLookup.end()) return it->second.size;
+    }
+
+    std::error_code error;
+    auto size = std::filesystem::file_size(projectRoot + "/" + virtualPath, error);
+    if (error) size = std::filesystem::file_size(virtualPath, error);
+    if (error) return std::nullopt;
+    return size;
 }
 
 std::vector<char> VirtualFileSystem::ReadFile(const std::string& virtualPath) {

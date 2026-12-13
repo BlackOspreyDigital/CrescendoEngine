@@ -131,8 +131,8 @@ namespace Crescendo {
         glm::vec4 volumeColor;
         glm::vec4 advancedPbr;                  // x = Clearcoat, y = CoatRough, z = Sheen, w = ormTexID
         glm::vec4 extendedPbr;                  // x = Subsurface, y = Specular, z = SpecularTint, w = Anisotropic
-        glm::vec4 padding1;
-        glm::vec4 padding2;
+        glm::vec4 alphaParams;                   // alpha, mode, cutoff, texture UV1 mask
+        glm::vec4 volumeTextures;                // transmission ID, thickness ID, glTF optics flag
     };
 
     struct FoliageGPUInstance {
@@ -343,6 +343,7 @@ namespace Crescendo {
         VkSurfaceKHR surface = VK_NULL_HANDLE;
         VkPhysicalDevice physicalDevice = VK_NULL_HANDLE;
         VkDevice device = VK_NULL_HANDLE;
+        bool textureCompressionBC = false;
         VkQueue graphicsQueue = VK_NULL_HANDLE;
         VkQueue presentQueue = VK_NULL_HANDLE;
         VkSwapchainKHR swapChain = VK_NULL_HANDLE;
@@ -413,11 +414,6 @@ namespace Crescendo {
         VkDescriptorSetLayout ssrDescriptorLayout = VK_NULL_HANDLE;
 
         // --- IMAGES / TEXTURES (RAII) ---
-        // Note: Default views are accessed via .image.view (e.g. depthImage.view)
-        
-        VulkanImage depthImage; 
-
-                
         VulkanImage skyImage;
         VkSampler skySampler = VK_NULL_HANDLE;
         
@@ -495,7 +491,6 @@ namespace Crescendo {
         bool createLogicalDevice();
         bool createSwapChain();
         bool createImageViews();
-        bool createDepthResources();
         bool createRenderPass();
         bool createFramebuffers();
         bool createCommandPool();
@@ -514,14 +509,17 @@ namespace Crescendo {
         bool createSSRResources(ViewRenderTargets& targets);
         bool createSSRPipeline();
         void updateSSRDescriptors(ViewRenderTargets& targets);
-        bool createTransparentPipeline();
-        bool createOpaquePipeline();
+        bool createMaterialPipeline(bool translucent);
         bool createFoliagePipelines();
         bool createFoliageShadowPipeline();
         bool createWaterPipeline();
         bool createTextureImage();        
         bool createTextureImage(const std::string& path, VulkanImage& outImage);
-        bool createTextureSampler();          
+        int acquireKtxTexture(const std::string& key, const void* bytes, size_t size);
+        int registerTexture(const std::string& key, VulkanImage&& image);
+        VulkanImage uploadTextureLevels(const void* pixels, VkDeviceSize size, uint32_t width,
+            uint32_t height, VkFormat format, const VkBufferImageCopy* regions, uint32_t mipLevels);
+        bool createTextureSampler();
         bool createViewportResources(ViewRenderTargets& targets);
         bool createBloomResources(ViewRenderTargets& targets);
         void destroyViewRenderTargets(ViewRenderTargets& targets);
@@ -529,11 +527,11 @@ namespace Crescendo {
             VkCommandBuffer commandBuffer,
             ViewRenderTargets& targets,
             VkAttachmentLoadOp loadOp,
-            bool resolveDepth);
+            bool writeDepth);
         void endViewportRendering(
             VkCommandBuffer commandBuffer,
             ViewRenderTargets& targets,
-            bool resolvedDepth);
+            bool wroteDepth);
         void transitionSceneImage(
             VkCommandBuffer commandBuffer,
             VkImage image,
@@ -570,6 +568,7 @@ namespace Crescendo {
         VkRenderPass shadowRenderPass = VK_NULL_HANDLE;
         std::vector<VkFramebuffer> shadowFramebuffers; 
         VkPipeline shadowPipeline = VK_NULL_HANDLE;    
+        VkPipeline shadowMaskPipeline = VK_NULL_HANDLE;
         VkPipelineLayout shadowPipelineLayout = VK_NULL_HANDLE;
 
         // Compute IBL

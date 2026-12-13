@@ -18,14 +18,13 @@ struct Vertex {
     glm::vec3 tangent;
     glm::vec3 bitangent;
     glm::vec2 lightmapUV;
+    float alpha = 1.0f;
 
     // 1. Equality Operator (Needed for deduplication) 
     bool operator ==(const Vertex& other) const {
-        return pos == other.pos &&
-        color == other.color &&
-        normal == other.normal &&
-        texCoord == other.texCoord &&
-        texCoord1 == other.texCoord1; // do this for the other channel that require separate uvs
+        return pos == other.pos && color == other.color && normal == other.normal &&
+            texCoord == other.texCoord && texCoord1 == other.texCoord1 &&
+            tangent == other.tangent && bitangent == other.bitangent && alpha == other.alpha;
     }
 
     static VkVertexInputBindingDescription getBindingDescription() {
@@ -36,9 +35,8 @@ struct Vertex {
         return bindingDescription;
     }
 
-    static std::array<VkVertexInputAttributeDescription, 7> getAttributeDescriptions() {
-        // Check your Vertex.hpp getAttributeDescriptions() implementation:
-    std::array<VkVertexInputAttributeDescription, 7> attributeDescriptions{};
+    static std::array<VkVertexInputAttributeDescription, 8> getAttributeDescriptions() {
+        std::array<VkVertexInputAttributeDescription, 8> attributeDescriptions{};
         
         // Position (Location 0)
         attributeDescriptions[0].binding = 0;
@@ -81,10 +79,11 @@ struct Vertex {
         attributeDescriptions[6].location = 6;
         attributeDescriptions[6].format = VK_FORMAT_R32G32_SFLOAT;
         attributeDescriptions[6].offset = offsetof(Vertex, texCoord1);
+        attributeDescriptions[7] = {7, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, alpha)};
         
         return attributeDescriptions;
-        }
-    };
+    }
+};
 
 // 2. Hash Function (Put this OUTSIDE the struct, in the std namespace)
 namespace std {
@@ -96,7 +95,8 @@ namespace std {
                    (hash<glm::vec2>()(vertex.texCoord) << 1) ^
                    (hash<glm::vec2>()(vertex.texCoord1) << 1) ^
                    (hash<glm::vec3>()(vertex.tangent) << 1) ^    
-                   (hash<glm::vec3>()(vertex.bitangent) << 1); 
+                   (hash<glm::vec3>()(vertex.bitangent) << 1) ^
+                   hash<float>()(vertex.alpha);
         }
     };
 }

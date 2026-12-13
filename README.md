@@ -72,6 +72,23 @@ Crescendo is growing beyond the runtime into an ecosystem of tools for programme
 
 The vision for this toolchain is a project-first workflow: author content, define its behaviour, compile the required assets and launch the game without having to carry the entire editor into a shipping build.
 
+### Packer texture recipes
+
+Run `./CrescendoPacker <project_root>` to write `maps/data.pak`. To cook textures, install the Khronos `ktx` CLI (`ktx create`, tested with KTX-Software 4.4) and add `texture-cook.json` at the project root:
+
+```json
+{
+  "data/textures/terrain.png": { "role": "albedo" },
+  "data/textures/terrain_orm.png": { "role": "data" },
+  "data/textures/distant.jpg": { "role": "albedo", "codec": "etc1s" }
+}
+```
+
+- `albedo` writes sRGB mips. `data` writes linear mips and preserves the RGB channel layout for normal maps and packed material maps.
+- `uastc` (default) prioritizes detail; `etc1s` trades quality for smaller files and is albedo-only. Use `rgba8` for an uncompressed reference with the same mip filter.
+- Each recipe adds a same-directory `.ktx2` entry to the archive and keeps the source as a fallback. Reference the `.ktx2` path from native texture acquisition or an external glTF `KHR_texture_basisu` image. Packer does not rewrite references or recook existing KTX2 files or embedded GLB images.
+- Without a recipe file, no `ktx` executable is needed. Cook failures and output collisions leave the previous PAK intact.
+
 ### Spectra editor themes
 
 Spectra starts with the amber-and-cyan **Phosphor** editor theme. Switch between **Phosphor** and the previous **Classic** appearance from `Window > Theme`; theme changes affect editor UI only and leave viewport rendering unchanged.

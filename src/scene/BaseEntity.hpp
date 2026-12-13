@@ -69,10 +69,18 @@ public:
     float metallic = 0.0f;
     float emission = 0.0f;
     float normalStrength = 0.0f;                                // default to 0 to assume no normal map
-    float alpha = 1.0f;                                         // 1.0 = fully opaque, 0.0 = fully transparent
+    enum class AlphaMode { Legacy = 0, Opaque = 1, Mask = 2, Blend = 3 };
+    AlphaMode alphaMode = AlphaMode::Legacy;
+    float alpha = 1.0f;
+    float alphaCutoff = 0.5f;
+    bool doubleSided = false;
+    bool gltfOptics = false; // Base-color transmission tint and mesh-space thickness
+    int transmissionTextureID = 0;
+    int thicknessTextureID = 0;
+    unsigned materialUV1 = 0; // Bits for base color, transmission, and thickness, respectively
     float transmission = 0.0f;                                  // 0.0 = Opaque, 1.0 = glass
     float thickness = 0.0f;                                     // average thickness
-    float attenuationDistance = 1.0f;                           // Distance at which color is fully absorbed
+    float attenuationDistance = 1.0f;                           // World-space distance; zero means no absorption
     float ior = 1.5f;
     glm::vec3 attenuationColor = {1.0f, 1.0f, 1.0f};     // The color of the glass
     glm::vec3 albedoColor = {1.0f, 1.0f, 1.0f};   
@@ -81,7 +89,6 @@ public:
     float sheen = 0.0f;
     float specularWeight = 0.5f;
     float subsurface = 0.0f;
-    float specular = 0.0f;
     float specularTint = 0.0f;
     float anisotropic = 0.0f;
 

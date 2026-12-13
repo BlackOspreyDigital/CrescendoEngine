@@ -824,11 +824,28 @@ namespace {
                         clone->roughness   = orig->roughness;
                         clone->metallic    = orig->metallic;
                         clone->alpha       = orig->alpha;
+                        clone->alphaMode = orig->alphaMode;
+                        clone->alphaCutoff = orig->alphaCutoff;
+                        clone->doubleSided = orig->doubleSided;
+                        clone->gltfOptics = orig->gltfOptics;
+                        clone->materialUV1 = orig->materialUV1;
+                        clone->transmissionTextureID = orig->transmissionTextureID;
+                        clone->thicknessTextureID = orig->thicknessTextureID;
                         clone->transmission = orig->transmission;
+                        clone->thickness = orig->thickness;
                         clone->ior         = orig->ior;
                         clone->attenuationColor = orig->attenuationColor;
                         clone->attenuationDistance = orig->attenuationDistance;
                         clone->normalStrength = orig->normalStrength;
+                        clone->normalTextureID = orig->normalTextureID;
+                        clone->ormTextureID = orig->ormTextureID;
+                        clone->clearcoat = orig->clearcoat;
+                        clone->clearcoatRoughness = orig->clearcoatRoughness;
+                        clone->sheen = orig->sheen;
+                        clone->specularWeight = orig->specularWeight;
+                        clone->specularTint = orig->specularTint;
+                        clone->subsurface = orig->subsurface;
+                        clone->anisotropic = orig->anisotropic;
                         if (orig->HasComponent<TransformComponent>()) clone->AddComponent<TransformComponent>();
                         if (orig->HasComponent<MeshRendererComponent>()) clone->AddComponent<MeshRendererComponent>();
                         if (orig->HasComponent<PointLightComponent>()) clone->AddComponent<PointLightComponent>();
@@ -964,44 +981,10 @@ namespace {
                 // --- MATERIAL & BSDF PROPERTIES (Fallback if no MeshRendererComponent attached) ---
                 if (!ent->HasComponent<MeshRendererComponent>()) {
                     if (ImGui::CollapsingHeader("Material (BSDF & PBR)", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
-                        ImGui::ColorEdit3("Albedo", glm::value_ptr(ent->albedoColor));
-                        ImGui::SliderFloat("Roughness", &ent->roughness, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Metallic", &ent->metallic, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Emission", &ent->emission, 0.0f, 20.0f);
-                        ImGui::SliderFloat("Clearcoat", &ent->clearcoat, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Coat Roughness", &ent->clearcoatRoughness, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Sheen", &ent->sheen, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Specular Weight", &ent->specularWeight, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Subsurface", &ent->subsurface, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Specular", &ent->specular, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Specular Tint", &ent->specularTint, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Anisotropic", &ent->anisotropic, 0.0f, 1.0f);
-
-                        ImGui::Spacing();
-                        ImGui::Separator();
-                        ImGui::Spacing();
-
-                        ImGui::TextColored(themePalette.selected, "Transparency, Refraction & Volume");
-                        ImGui::SliderFloat("Alpha (Opacity)", &ent->alpha, 0.0f, 1.0f);
-                        ImGui::SliderFloat("Transmission (Glass/Energy)", &ent->transmission, 0.0f, 1.0f);
-
-                        if (ent->transmission > 0.0f) {
-                            ImGui::Indent();
-                            ImGui::ColorEdit3("Volume Tint", glm::value_ptr(ent->attenuationColor));
-                            ImGui::DragFloat("Density (Dist)", &ent->attenuationDistance, 0.1f, 0.001f, 100.0f);
-                            ImGui::DragFloat("Thickness", &ent->thickness, 0.01f, 0.0f, 10.0f);
-                            ImGui::SliderFloat("Refraction (IOR)", &ent->ior, 1.0f, 2.5f);
-                            ImGui::Unindent();
-                        }
-
-                        ImGui::Separator();
-                        ImGui::Spacing();
-
-                        ImGui::SliderFloat("Normal Strength", &ent->normalStrength, 0.0f, 5.0f);
+                        MeshRendererComponent::DrawMaterialInspector(*ent);
                         ImGui::Spacing();
                     }
                 }
-
 
                 // --- 3. DYNAMIC COMPONENTS ---
                 for (auto& comp : ent->components) {

@@ -36,11 +36,23 @@ namespace Crescendo {
             entityJson["Transform"]["Scale"]            = { ent->scale.x, ent->scale.y, ent->scale.z };
 
             // PBR Material
+            entityJson["Material"]["Albedo"] = {ent->albedoColor.r, ent->albedoColor.g, ent->albedoColor.b};
             entityJson["Material"]["Roughness"]         = ent->roughness;
             entityJson["Material"]["Metallic"]          = ent->metallic;
             entityJson["Material"]["Emission"]          = ent->emission;
             entityJson["Material"]["NormalStrength"]    = ent->normalStrength;
             entityJson["Material"]["Alpha"]             = ent->alpha;
+            entityJson["Material"]["AlphaMode"] = static_cast<int>(ent->alphaMode);
+            entityJson["Material"]["AlphaCutoff"] = ent->alphaCutoff;
+            entityJson["Material"]["DoubleSided"] = ent->doubleSided;
+            entityJson["Material"]["GltfOptics"] = ent->gltfOptics;
+            entityJson["Material"]["Clearcoat"] = ent->clearcoat;
+            entityJson["Material"]["ClearcoatRoughness"] = ent->clearcoatRoughness;
+            entityJson["Material"]["Sheen"] = ent->sheen;
+            entityJson["Material"]["SpecularWeight"] = ent->specularWeight;
+            entityJson["Material"]["SpecularTint"] = ent->specularTint;
+            entityJson["Material"]["Subsurface"] = ent->subsurface;
+            entityJson["Material"]["Anisotropy"] = ent->anisotropic;
 
             // Volume / Glass   
             entityJson["Volume"]["Transmission"]        = ent->transmission;
@@ -139,6 +151,21 @@ namespace Crescendo {
                 ent->emission       = m.value("Emission", 0.0f);
                 ent->normalStrength = m.value("NormalStrength", 0.0f);
                 ent->alpha          = m.value("Alpha", 1.0f);
+                using AlphaMode = CBaseEntity::AlphaMode;
+                const int mode = m.value("AlphaMode", static_cast<int>(ent->alphaMode));
+                if (mode >= static_cast<int>(AlphaMode::Legacy) && mode <= static_cast<int>(AlphaMode::Blend)) {
+                    ent->alphaMode = static_cast<AlphaMode>(mode);
+                }
+                ent->alphaCutoff = m.value("AlphaCutoff", ent->alphaCutoff);
+                ent->doubleSided = m.value("DoubleSided", ent->doubleSided);
+                ent->gltfOptics = m.value("GltfOptics", ent->gltfOptics);
+                ent->clearcoat = m.value("Clearcoat", ent->clearcoat);
+                ent->clearcoatRoughness = m.value("ClearcoatRoughness", ent->clearcoatRoughness);
+                ent->sheen = m.value("Sheen", ent->sheen);
+                ent->specularWeight = m.value("SpecularWeight", ent->specularWeight);
+                ent->specularTint = m.value("SpecularTint", ent->specularTint);
+                ent->subsurface = m.value("Subsurface", ent->subsurface);
+                ent->anisotropic = m.value("Anisotropy", ent->anisotropic);
             }
 
             // 7. Restore Volume / Glass (Safely)

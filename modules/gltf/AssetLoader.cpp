@@ -13,7 +13,10 @@
 #include "scene/components/MeshRendererComponent.hpp"
 #include "tiny_gltf.h"
 #include "deps/xatlas.h"
+#include <algorithm>
+#include <cstring>
 #include <iostream>
+#include <limits>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
 
@@ -25,6 +28,62 @@
 #endif
 
 namespace Crescendo {
+    namespace {
+        const tinygltf::Value& materialExtension(const tinygltf::Material& material, const char* name) {
+            const auto it = material.extensions.find(name);
+            static const tinygltf::Value empty;
+            return it == material.extensions.end() ? empty : it->second;
+        }
+
+        const tinygltf::Value& property(const tinygltf::Value& object, const char* name) {
+            static const tinygltf::Value empty;
+            return object.IsObject() ? object.Get(name) : empty;
+        }
+
+        float materialFactor(const tinygltf::Value& object, const char* name, float fallback) {
+            if (!object.Has(name) || !object.Get(name).IsNumber()) return fallback;
+            return static_cast<float>(object.Get(name).GetNumberAsDouble());
+        }
+
+        int materialIndex(const tinygltf::Value& object, const char* name, int fallback = -1) {
+            return object.Has(name) && object.Get(name).IsInt() ? object.Get(name).Get<int>() : fallback;
+        }
+
+        void applyMaterialFactors(CBaseEntity& entity, const tinygltf::Material& material) {
+            const auto& pbr = material.pbrMetallicRoughness;
+            const auto& factor = pbr.baseColorFactor;
+            using AlphaMode = CBaseEntity::AlphaMode;
+            entity.alphaMode = material.alphaMode == "MASK" ? AlphaMode::Mask :
+                material.alphaMode == "BLEND" ? AlphaMode::Blend : AlphaMode::Opaque;
+            entity.alphaCutoff = static_cast<float>(material.alphaCutoff);
+            entity.doubleSided = material.doubleSided;
+            entity.gltfOptics = true;
+            entity.roughness = static_cast<float>(pbr.roughnessFactor);
+            entity.metallic = static_cast<float>(pbr.metallicFactor);
+            if (factor.size() == 4) {
+                entity.albedoColor = glm::vec3(factor[0], factor[1], factor[2]);
+                if (entity.alphaMode != AlphaMode::Opaque) entity.alpha = static_cast<float>(factor[3]);
+            }
+
+            const auto& trans = materialExtension(material, "KHR_materials_transmission");
+            const auto& volume = materialExtension(material, "KHR_materials_volume");
+            const auto& ior = materialExtension(material, "KHR_materials_ior");
+            entity.transmission = materialFactor(trans, "transmissionFactor", 0.0f);
+            entity.thickness = materialFactor(volume, "thicknessFactor", 0.0f);
+            entity.attenuationDistance = materialFactor(volume, "attenuationDistance", 0.0f);
+            entity.ior = materialFactor(ior, "ior", 1.5f);
+            const auto& color = property(volume, "attenuationColor");
+            if (color.IsArray() && color.ArrayLen() == 3 &&
+                color.Get(0).IsNumber() && color.Get(1).IsNumber() && color.Get(2).IsNumber()) {
+                entity.attenuationColor = glm::vec3(color.Get(0).GetNumberAsDouble(),
+                    color.Get(1).GetNumberAsDouble(), color.Get(2).GetNumberAsDouble());
+            }
+
+            entity.materialUV1 = (pbr.baseColorTexture.texCoord == 1 ? 1u : 0u) |
+                (materialIndex(property(trans, "transmissionTexture"), "texCoord") == 1 ? 2u : 0u) |
+                (materialIndex(property(volume, "thicknessTexture"), "texCoord") == 1 ? 4u : 0u);
+        }
+    }
 
     static std::string normalizePath(const std::string& path) {
         std::string s = path;
@@ -109,7 +168,7 @@ namespace Crescendo {
         std::string err, warn;
 
         // --- OVERRIDE TINYGLTF FILESYSTEM TO ROUTE THROUGH VFS ---
-        tinygltf::FsCallbacks fsCallbacks;
+        tinygltf::FsCallbacks fsCallbacks{};
         
         fsCallbacks.ReadWholeFile = [](std::vector<unsigned char>* out, std::string* err, const std::string& filepath, void*) -> bool {
             std::vector<char> data = VirtualFileSystem::Get().ReadFile(filepath);
@@ -121,17 +180,44 @@ namespace Crescendo {
             return true;
         };
         
-        fsCallbacks.FileExists = [](const std::string& filepath, void*) -> bool {
-            std::vector<char> data = VirtualFileSystem::Get().ReadFile(filepath);
-            return !data.empty();
+        fsCallbacks.FileExists = [](const std::string& filepath, void*) {
+            return VirtualFileSystem::Get().FileSize(filepath).has_value();
+        };
+        fsCallbacks.GetFileSizeInBytes = [](size_t* size, std::string* error, const std::string& filepath, void*) {
+            const auto fileSize = VirtualFileSystem::Get().FileSize(filepath);
+            if (!fileSize || *fileSize > std::numeric_limits<size_t>::max()) {
+                if (error) *error = "VFS file unavailable or too large: " + filepath;
+                return false;
+            }
+            *size = static_cast<size_t>(*fileSize);
+            return true;
         };
 
         // Pass-through for paths, disable writing for runtime engine
         fsCallbacks.ExpandFilePath = [](const std::string& path, void*) -> std::string { return path; };
         fsCallbacks.WriteWholeFile = [](std::string*, const std::string&, const std::vector<unsigned char>&, void*) -> bool { return false; };
         
-        loader.SetFsCallbacks(fsCallbacks);
-        // ---------------------------------------------------------
+        if (!loader.SetFsCallbacks(std::move(fsCallbacks), &err)) {
+            std::cerr << "[GLTF Error] " << err << '\n';
+            return;
+        }
+        loader.SetImageLoader([](tinygltf::Image* image, int index, std::string* error,
+            std::string* warning, int width, int height, const unsigned char* bytes, int size, void*) {
+            constexpr unsigned char ktx2Magic[] = {0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
+            const auto& uri = image->uri;
+            if (image->mimeType == "image/ktx2" ||
+                (uri.size() >= 5 && uri.compare(uri.size() - 5, 5, ".ktx2") == 0) ||
+                (image->bufferView < 0 && size >= static_cast<int>(sizeof(ktx2Magic)) &&
+                    std::memcmp(bytes, ktx2Magic, sizeof(ktx2Magic)) == 0)) {
+                image->as_is = true;
+#ifndef __EMSCRIPTEN__
+                // Embedded images already live in model.buffers; external bytes do not.
+                if (image->bufferView < 0 && size > 0) image->image.assign(bytes, bytes + size);
+#endif
+                return true;
+            }
+            return tinygltf::LoadImageData(image, index, error, warning, width, height, bytes, size, nullptr);
+        }, nullptr);
 
         // Because of our callback override, LoadBinaryFromFile will seamlessly 
         // pull the bytes from Emscripten MEMFS or your desktop .pak!
@@ -141,10 +227,95 @@ namespace Crescendo {
 
         if (!ret) { std::cerr << "[GLTF Error] " << err << std::endl; return; }
 
-        std::string baseDir = "";
-        size_t lastSlash = filePath.find_last_of("/\\");
-        if (lastSlash != std::string::npos) baseDir = filePath.substr(0, lastSlash);
-        baseDir = normalizePath(baseDir);
+        const auto separator = filePath.find_last_of("/\\");
+        const auto baseDir = separator == std::string::npos ? std::string() : normalizePath(filePath.substr(0, separator + 1));
+        constexpr const char* basisExtension = "KHR_texture_basisu";
+        const bool basisRequired = std::find(model.extensionsRequired.begin(), model.extensionsRequired.end(),
+            basisExtension) != model.extensionsRequired.end();
+        std::vector<MaterialTextures> materialTextures;
+#ifdef __EMSCRIPTEN__
+        if (basisRequired) {
+            std::cerr << "[GLTF Error] " << filePath << ": KHR_texture_basisu requires the native renderer\n";
+            return;
+        }
+#else
+        auto& backend = *static_cast<RenderingServer*>(renderer);
+        const auto modelKey = normalizePath(filePath);
+        bool requiredBasisFailed = false;
+        auto acquireImage = [&](int index, bool srgb, bool basis) -> int {
+            if (index < 0 || static_cast<size_t>(index) >= model.images.size()) return 0;
+            auto& image = model.images[index];
+            if (image.as_is != basis) return 0;
+            const auto key = (image.uri.empty()
+                ? modelKey + "#image/" + std::to_string(index)
+                : baseDir + decodeUri(image.uri)) + (srgb ? "#srgb" : "#linear");
+            const auto cached = backend.cache.textures.find(key);
+            if (cached != backend.cache.textures.end()) return cached->second;
+            if (backend.textureMap.size() + 1 >= backend.MAX_TEXTURES) return 0;
+
+            if (basis) {
+                if (image.bufferView < 0) {
+                    return backend.acquireKtxTexture(key, image.image.data(), image.image.size());
+                }
+                const auto& view = model.bufferViews[image.bufferView];
+                const auto& bytes = model.buffers[view.buffer].data;
+                // TinyGLTF validates the start offset but not the full bufferView range.
+                if (view.byteLength > bytes.size() - view.byteOffset) return 0;
+                return backend.acquireKtxTexture(key, bytes.data() + view.byteOffset, view.byteLength);
+            }
+
+            const auto format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+            if (image.component != 4 || image.image.empty()) return 0;
+            if (image.bits == 8) {
+                return backend.registerTexture(key, backend.UploadTexture(image.image.data(), image.width, image.height, format));
+            }
+            if (image.bits == 16) {
+                std::vector<unsigned char> rgba(image.image.size() / sizeof(uint16_t));
+                for (size_t i = 0; i < rgba.size(); ++i) {
+                    uint16_t sample;
+                    std::memcpy(&sample, &image.image[i * sizeof(sample)], sizeof(sample));
+                    rgba[i] = static_cast<unsigned char>((sample + 128u) / 257u);
+                }
+                return backend.registerTexture(key, backend.UploadTexture(rgba.data(), image.width, image.height, format));
+            }
+            return 0;
+        };
+
+        auto acquireTexture = [&](int index, int uvSet, bool srgb) -> int {
+            if (index < 0 || static_cast<size_t>(index) >= model.textures.size()) return 0;
+            if (uvSet != 0 && uvSet != 1) {
+                std::cerr << "[GLTF] " << filePath << ": texture " << index << " needs unsupported TEXCOORD_" << uvSet << '\n';
+                return 0;
+            }
+            const auto& texture = model.textures[index];
+            const auto basis = texture.extensions.find(basisExtension);
+            if (basis != texture.extensions.end()) {
+                const int id = acquireImage(materialIndex(basis->second, "source"), srgb, true);
+                if (id) return id;
+                std::cerr << "[GLTF] " << filePath << ": could not load KHR_texture_basisu source for texture "
+                    << index << (basisRequired ? " (required)\n" : "; trying core source\n");
+                if (basisRequired) {
+                    requiredBasisFailed = true;
+                    return 0;
+                }
+            }
+            return acquireImage(texture.source, srgb, false);
+        };
+
+        materialTextures.resize(model.materials.size());
+        for (size_t i = 0; i < model.materials.size(); ++i) {
+            const auto& material = model.materials[i];
+            const auto& color = material.pbrMetallicRoughness.baseColorTexture;
+            auto& textures = materialTextures[i];
+            textures.baseColor = acquireTexture(color.index, color.texCoord, true);
+            const auto& trans = property(materialExtension(material, "KHR_materials_transmission"), "transmissionTexture");
+            const auto& thickness = property(materialExtension(material, "KHR_materials_volume"), "thicknessTexture");
+            textures.transmission = acquireTexture(materialIndex(trans, "index"), materialIndex(trans, "texCoord", 0), false);
+            textures.thickness = acquireTexture(materialIndex(thickness, "index"),
+                materialIndex(thickness, "texCoord", 0), false);
+            if (requiredBasisFailed) return;
+        }
+#endif
 
         RawMeshMap rawMeshes;
 
@@ -169,10 +340,35 @@ namespace Crescendo {
                 if (posIt == primitive.attributes.end()) continue;
                 int posCount = model.accessors[posIt->second].count;
 
-                int posStride = 0, normStride = 0, texStride = 0;
+                int posStride = 0, normStride = 0;
                 const uint8_t* posBase = getAttrData("POSITION", posStride);
                 const uint8_t* normBase = getAttrData("NORMAL", normStride);
-                const uint8_t* texBase = getAttrData("TEXCOORD_0", texStride);
+
+                auto attributeReader = [&](const char* name) {
+                    int stride = 0;
+                    const auto* data = getAttrData(name, stride);
+                    const auto* accessor = data ? &model.accessors[primitive.attributes.at(name)] : nullptr;
+                    return [data, stride, accessor](int vertex, int component, float fallback) -> float {
+                        if (!accessor || component >= tinygltf::GetNumComponentsInType(accessor->type)) return fallback;
+                        const auto* ptr = data + vertex * stride +
+                            component * tinygltf::GetComponentSizeInBytes(accessor->componentType);
+                        if (accessor->componentType == TINYGLTF_COMPONENT_TYPE_FLOAT) {
+                            float value;
+                            std::memcpy(&value, ptr, sizeof(value));
+                            return value;
+                        }
+                        if (accessor->componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_BYTE) return *ptr / 255.0f;
+                        if (accessor->componentType == TINYGLTF_COMPONENT_TYPE_UNSIGNED_SHORT) {
+                            uint16_t value;
+                            std::memcpy(&value, ptr, sizeof(value));
+                            return value / 65535.0f;
+                        }
+                        return fallback;
+                    };
+                };
+                const auto uv0 = attributeReader("TEXCOORD_0");
+                const auto uv1 = attributeReader("TEXCOORD_1");
+                const auto color = attributeReader("COLOR_0");
 
                 vertices.reserve(posCount);
 
@@ -186,19 +382,10 @@ namespace Crescendo {
                         vert.normal = { n[0], n[1], n[2] };
                     } else { vert.normal = { 0.0f, 0.0f, 1.0f }; }
 
-                    if (texBase) {
-                        const auto& acc = model.accessors[primitive.attributes.at("TEXCOORD_0")];
-                        if (acc.componentType == 5126) {
-                            const float* t = reinterpret_cast<const float*>(texBase + (v * texStride));
-                            vert.texCoord = { t[0], t[1] };
-                        }
-                        else if (acc.componentType == 5123) {
-                            const uint16_t* t = reinterpret_cast<const uint16_t*>(texBase + (v * texStride));
-                            vert.texCoord = { t[0] / 65535.0f, t[1] / 65535.0f };
-                        }
-                    }
-
-                    vert.color = { 1.0f, 1.0f, 1.0f };
+                    vert.texCoord = {uv0(v, 0, 0.0f), uv0(v, 1, 0.0f)};
+                    vert.texCoord1 = {uv1(v, 0, 0.0f), uv1(v, 1, 0.0f)};
+                    vert.color = {color(v, 0, 1.0f), color(v, 1, 1.0f), color(v, 2, 1.0f)};
+                    vert.alpha = color(v, 3, 1.0f);
                     vert.tangent = { 1.0f, 0.0f, 0.0f }; 
                     vert.bitangent = { 0.0f, 1.0f, 0.0f };
                     vertices.push_back(vert);
@@ -273,11 +460,14 @@ namespace Crescendo {
 
         const auto& gltfScene = model.scenes[model.defaultScene > -1 ? model.defaultScene : 0];
         for (int nodeIdx : gltfScene.nodes) {
-            processGLTFNode(renderer, model, model.nodes[nodeIdx], nullptr, baseDir, filePath, scene, glm::mat4(1.0f), rawMeshes);
+            processGLTFNode(renderer, model, model.nodes[nodeIdx], nullptr, baseDir, filePath, scene,
+                glm::mat4(1.0f), rawMeshes, materialTextures);
         }
     }
 
-    void AssetLoader::processGLTFNode(IRenderer* renderer, tinygltf::Model& model, tinygltf::Node& node, CBaseEntity* parent, const std::string& baseDir, const std::string& filePath, Scene* scene, glm::mat4 parentMatrix, RawMeshMap& rawMeshes) {
+    void AssetLoader::processGLTFNode(IRenderer* renderer, tinygltf::Model& model, tinygltf::Node& node,
+        CBaseEntity* parent, const std::string& baseDir, const std::string& filePath, Scene* scene,
+        glm::mat4 parentMatrix, RawMeshMap& rawMeshes, const std::vector<MaterialTextures>& materialTextures) {
         if (!scene) return; 
 
         CBaseEntity* newEnt = scene->CreateEntity("prop_static"); 
@@ -340,81 +530,30 @@ namespace Crescendo {
                 if (i > 0) {
                     targetEnt->moveParent = newEnt;
                     newEnt->children.push_back(targetEnt);
-                    // Local transform relative to parent is zeroed out
-                    targetEnt->origin = glm::vec3(0.0f);
-                    targetEnt->angles = glm::vec3(0.0f);
-                    targetEnt->scale = glm::vec3(1.0f);
+                    // Draws consume world transforms, including sibling primitives.
+                    targetEnt->origin = newEnt->origin;
+                    targetEnt->angles = newEnt->angles;
+                    targetEnt->scale = newEnt->scale;
                 }
 
-                if (primitive.material >= 0) {
-                    const tinygltf::Material& mat = model.materials[primitive.material];
-                    
-                    targetEnt->roughness = (float)mat.pbrMetallicRoughness.roughnessFactor;
-                    targetEnt->metallic = (float)mat.pbrMetallicRoughness.metallicFactor;
-
-                    if (mat.pbrMetallicRoughness.baseColorFactor.size() == 4) {
-                        targetEnt->albedoColor = glm::vec3(
-                            (float)mat.pbrMetallicRoughness.baseColorFactor[0],
-                            (float)mat.pbrMetallicRoughness.baseColorFactor[1],
-                            (float)mat.pbrMetallicRoughness.baseColorFactor[2]
-                        );
-                    }
-
-                    int texIndex = mat.pbrMetallicRoughness.baseColorTexture.index;
-                    if (texIndex >= 0) {
-                        const tinygltf::Texture& tex = model.textures[texIndex];
-                        const tinygltf::Image& img = model.images[tex.source];
-                        
-                        std::string texKey;
-                        if (!img.uri.empty()) texKey = baseDir + "/" + decodeUri(img.uri);
-                        else texKey = "EMBEDDED_" + std::to_string(tex.source) + "_" + node.name;
-                        
+                if (primitive.material >= 0 && static_cast<size_t>(primitive.material) < model.materials.size()) {
+                    const auto& mat = model.materials[primitive.material];
+                    applyMaterialFactors(*targetEnt, mat);
 #ifndef __EMSCRIPTEN__
-                        // --- VULKAN TEXTURE BINDING ---
-                        auto* backend = static_cast<RenderingServer*>(renderer);
-                        if (backend->textureMap.find(texKey) != backend->textureMap.end()) {
-                            targetEnt->textureID = backend->textureMap[texKey];
-                        } else {
-                            int newID = static_cast<int>(backend->textureMap.size()) + 1;
-                            if (newID < backend->MAX_TEXTURES) {
-                                TextureResource newTex;
-                                bool success = false;
-                                VkFormat format = VK_FORMAT_R8G8B8A8_UNORM; 
-
-                                if (!img.image.empty()) {
-                                    newTex.image = backend->UploadTexture((void*)img.image.data(), img.width, img.height, format);
-                                    success = true;
-                                } 
-                                else if (!img.uri.empty()) {
-                                    if (backend->createTextureImage(texKey, newTex.image)) success = true;
-                                }
-
-                                if (success) {
-                                    backend->textureBank[newID] = std::move(newTex);
-                                    backend->textureMap[texKey] = newID;
-                                    backend->cache.textures[texKey] = newID; 
-                                    targetEnt->textureID = newID;
-
-                                    for (size_t frame = 0; frame < backend->mainRenderView.frames.sceneDescriptorSets.size(); ++frame) {
-                                        VkDescriptorImageInfo imageInfo{};
-                                        imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                                        imageInfo.imageView = backend->textureBank[newID].image.view;
-                                        imageInfo.sampler = backend->textureSampler;
-
-                                        VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                                        descriptorWrite.dstSet = backend->mainRenderView.frames.sceneDescriptorSets[frame];
-                                        descriptorWrite.dstBinding = 0;
-                                        descriptorWrite.dstArrayElement = newID; 
-                                        descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                                        descriptorWrite.descriptorCount = 1;
-                                        descriptorWrite.pImageInfo = &imageInfo;
-                                        
-                                        vkUpdateDescriptorSets(backend->device, 1, &descriptorWrite, 0, nullptr);
-                                    }
-                                }
-                            }
-                        }
+                    const auto& textures = materialTextures[primitive.material];
+                    targetEnt->textureID = textures.baseColor;
+                    targetEnt->transmissionTextureID = textures.transmission;
+                    targetEnt->thicknessTextureID = textures.thickness;
 #else
+                    const int texIndex = mat.pbrMetallicRoughness.baseColorTexture.index;
+                    if (texIndex >= 0 && static_cast<size_t>(texIndex) < model.textures.size()) {
+                        const int source = model.textures[texIndex].source;
+                        if (source >= 0 && static_cast<size_t>(source) < model.images.size() &&
+                            !model.images[source].as_is && !model.images[source].image.empty()) {
+                        const auto& img = model.images[source];
+                        const std::string texKey = img.uri.empty()
+                            ? normalizePath(filePath) + "#image/" + std::to_string(source)
+                            : baseDir + decodeUri(img.uri);
                         // --- WEBGPU TEXTURE BINDING ---
                         auto* backend = static_cast<WebGPURenderer*>(renderer);
                                             
@@ -459,9 +598,13 @@ namespace Crescendo {
                             backend->textureMap[texKey] = newID;
                             targetEnt->textureID = newID;
                         }
-#endif
+                        }
                     }
-                } else { targetEnt->textureID = 0; }
+#endif
+                } else {
+                    targetEnt->alphaMode = CBaseEntity::AlphaMode::Opaque;
+                    targetEnt->gltfOptics = true;
+                }
                 
                 std::string meshKey = normalizePath(filePath) + "_mesh_" + std::to_string(node.mesh) + "_" + std::to_string(i); 
 
@@ -494,7 +637,8 @@ namespace Crescendo {
 
         // --- 3. RECURSIVELY PASS WORLD MATRIX TO CHILDREN ---
         for (int childId : node.children) {
-            processGLTFNode(renderer, model, model.nodes[childId], newEnt, baseDir, filePath, scene, worldMatrix, rawMeshes);
+            processGLTFNode(renderer, model, model.nodes[childId], newEnt, baseDir, filePath, scene,
+                worldMatrix, rawMeshes, materialTextures);
         }
     }
 }

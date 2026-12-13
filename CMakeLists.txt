@@ -191,16 +191,21 @@ else()
 # Shader Compilation (Desktop Only)
     find_program(GLSLC_EXECUTABLE glslc REQUIRED)
     file(MAKE_DIRECTORY "${CMAKE_SOURCE_DIR}/shaders")
-    file(GLOB SHADER_FILES "src/shaders/*.vert" "src/shaders/*.frag" "src/shaders/*.comp")
+    file(GLOB SHADER_FILES CONFIGURE_DEPENDS "src/shaders/*.vert" "src/shaders/*.frag" "src/shaders/*.comp")
+    file(GLOB SHADER_HEADERS CONFIGURE_DEPENDS "src/shaders/*.glsl")
     foreach(SHADER ${SHADER_FILES})
         get_filename_component(SHADER_NAME ${SHADER} NAME)
         set(SPV_FILE "${CMAKE_SOURCE_DIR}/shaders/${SHADER_NAME}.spv")
         add_custom_command(
-            TARGET Spectra PRE_BUILD 
-            COMMAND ${GLSLC_EXECUTABLE} ${SHADER} -o ${SPV_FILE} 
-            DEPENDS ${SHADER}
+            OUTPUT ${SPV_FILE}
+            COMMAND ${GLSLC_EXECUTABLE} ${SHADER} -o ${SPV_FILE}
+            DEPENDS ${SHADER} ${SHADER_HEADERS}
+            VERBATIM
         )
+        list(APPEND SPECTRA_SHADERS ${SPV_FILE})
     endforeach()
+    add_custom_target(SpectraShaders DEPENDS ${SPECTRA_SHADERS})
+    add_dependencies(Spectra SpectraShaders)
 endif()
 # [ DESKTOP ONLY SDK TOOLS ]
 if (NOT EMSCRIPTEN)

@@ -1,9 +1,11 @@
 #pragma once
+#include <cstddef>
 #include <string>
 #include <vulkan/vulkan_core.h>
 
 namespace Crescendo {
     class RenderingServer;
+    struct VulkanImage;
 
     // The raw bytes for a 6-sided Cubemap with Mipmaps
     struct RawCubemapData {
@@ -20,8 +22,8 @@ namespace Crescendo {
 
     class KtxLoader {
     public:
-        // Existing libktx standard texture loader
-        static int loadTexture(RenderingServer* renderer, const std::string& path);
+        static VulkanImage loadTexture(RenderingServer& renderer, const std::string& name,
+            const void* bytes, size_t size);
         
         // NEW: Parses a .ktx file and extracts the 6 faces
         static RawCubemapData loadCubemap(const std::string& path);
