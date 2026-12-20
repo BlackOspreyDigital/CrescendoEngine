@@ -55,7 +55,7 @@ FetchContent_Declare(enet URL https://github.com/zpl-c/enet/archive/refs/heads/m
 set(ENET_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(enet)
 
-if (EXISTS "${CMAKE_SOURCE_DIR}/deps/ozz-animation/CMakeLists.txt")
+if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/ozz-animation/CMakeLists.txt")
     set(ozz_build_samples OFF CACHE BOOL "" FORCE)
     set(ozz_build_howtos OFF CACHE BOOL "" FORCE)
     add_subdirectory(deps/ozz-animation)
@@ -98,20 +98,20 @@ add_library(CrescendoCore STATIC ${CORE_SOURCES})
 
 # Target-specific includes (No more global includes leaking)
 target_include_directories(CrescendoCore PUBLIC 
-    ${CMAKE_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/src 
-    ${CMAKE_SOURCE_DIR}/include
-    SYSTEM ${CMAKE_SOURCE_DIR}/deps/sol/include
-    ${CMAKE_SOURCE_DIR}/deps/tinygltf
-    ${CMAKE_SOURCE_DIR}/deps/json
-    ${CMAKE_SOURCE_DIR}/deps/stb
-    ${CMAKE_SOURCE_DIR}/modules/gltf 
-    ${CMAKE_SOURCE_DIR}/modules/image
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src 
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    SYSTEM ${CMAKE_CURRENT_SOURCE_DIR}/deps/sol/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/deps/tinygltf
+    ${CMAKE_CURRENT_SOURCE_DIR}/deps/json
+    ${CMAKE_CURRENT_SOURCE_DIR}/deps/stb
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/gltf 
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/image
     ${enet_SOURCE_DIR}/include
     ${joltphysics_SOURCE_DIR}
-    ${CMAKE_SOURCE_DIR}/deps/ozz-animation/include
-    ${CMAKE_SOURCE_DIR}/deps/imgui 
-    ${CMAKE_SOURCE_DIR}/deps/imgui/backends
+    ${CMAKE_CURRENT_SOURCE_DIR}/deps/ozz-animation/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui 
+    ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/backends
 )
 
 target_compile_definitions(CrescendoCore PUBLIC 
@@ -136,7 +136,7 @@ if (EMSCRIPTEN)
     target_include_directories(CrescendoCore PUBLIC ${glm_SOURCE_DIR} ${vulkan_headers_SOURCE_DIR}/include ${lua_SOURCE_DIR})
 else()
     target_compile_options(CrescendoCore PRIVATE -march=native -Wall)
-    target_include_directories(CrescendoCore PUBLIC ${SDL2_INCLUDE_DIRS} ${Vulkan_INCLUDE_DIRS} ${LUA_INCLUDE_DIRS} ${CMAKE_SOURCE_DIR}/modules/ktx)
+    target_include_directories(CrescendoCore PUBLIC ${SDL2_INCLUDE_DIRS} ${Vulkan_INCLUDE_DIRS} ${LUA_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/modules/ktx)
     target_link_libraries(CrescendoCore PUBLIC ${LUA_LIBRARIES} SDL2::SDL2 SDL2_image Vulkan::Vulkan dl ktx)
 endif()
 
@@ -144,11 +144,6 @@ target_link_libraries(CrescendoCore PUBLIC Threads::Threads Jolt enet_static ozz
 
 
 # --- 4. EXECUTABLE TARGETS (The SDK Suite) ---
-
-# Place all desktop binaries directly in the project root (H3EK Style)
-if (NOT EMSCRIPTEN)
-    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}")
-endif()
 
 set(IMGUI_SOURCES 
     deps/imgui/imgui.cpp 
@@ -168,7 +163,7 @@ endif()
 # [ SPECTRA - 3D WORLD EDITOR ] (Runs the full game engine runtime)
 add_executable(Spectra src/main.cpp ${IMGUI_SOURCES})
 target_link_libraries(Spectra PRIVATE CrescendoCore)
-target_include_directories(Spectra PRIVATE ${CMAKE_SOURCE_DIR}/deps/imgui ${CMAKE_SOURCE_DIR}/deps/imgui/backends)
+target_include_directories(Spectra PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/backends)
 
 if (CRESCENDO_BUILD_LOCAL_PROJECT)
     if (EMSCRIPTEN)
@@ -197,29 +192,41 @@ if (EMSCRIPTEN)
     target_link_options(Spectra PRIVATE 
         "-pthread" "-sPTHREAD_POOL_SIZE=8"
         "--use-port=emdawnwebgpu" "-sUSE_SDL=2"
-        "--shell-file" "${CMAKE_SOURCE_DIR}/deps/imgui/examples/libs/emscripten/shell_minimal.html"
+        "--shell-file" "${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/examples/libs/emscripten/shell_minimal.html"
         "-sALLOW_MEMORY_GROWTH=1" "-sINITIAL_MEMORY=134217728"
         "-sSTACK_SIZE=5242880" "-sEXIT_RUNTIME=0" "-sASYNCIFY" "-g3"
     )
 else()
-# Shader Compilation (Desktop Only)
+    # Keep one native runtime tree, including with multi-config generators.
+    set(sdk_runtime_dir "$<1:${CMAKE_CURRENT_BINARY_DIR}/bin>")
+    set_target_properties(Spectra PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    set(engine_config "${sdk_runtime_dir}/conf/engine_settings.toml")
+    add_custom_command(
+        OUTPUT "${engine_config}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${sdk_runtime_dir}/conf"
+        COMMAND ${CMAKE_COMMAND} -E copy
+            "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml" "${engine_config}"
+        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml"
+        VERBATIM
+    )
+
     find_program(GLSLC_EXECUTABLE glslc REQUIRED)
-    file(MAKE_DIRECTORY "${CMAKE_SOURCE_DIR}/shaders")
     file(GLOB SHADER_FILES CONFIGURE_DEPENDS "src/shaders/*.vert" "src/shaders/*.frag" "src/shaders/*.comp")
     file(GLOB SHADER_HEADERS CONFIGURE_DEPENDS "src/shaders/*.glsl")
     foreach(SHADER ${SHADER_FILES})
         get_filename_component(SHADER_NAME ${SHADER} NAME)
-        set(SPV_FILE "${CMAKE_SOURCE_DIR}/shaders/${SHADER_NAME}.spv")
+        set(SPV_FILE "${sdk_runtime_dir}/shaders/${SHADER_NAME}.spv")
         add_custom_command(
-            OUTPUT ${SPV_FILE}
-            COMMAND ${GLSLC_EXECUTABLE} ${SHADER} -o ${SPV_FILE}
+            OUTPUT "${SPV_FILE}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${sdk_runtime_dir}/shaders"
+            COMMAND ${GLSLC_EXECUTABLE} "${SHADER}" -o "${SPV_FILE}"
             DEPENDS ${SHADER} ${SHADER_HEADERS}
             VERBATIM
         )
         list(APPEND SPECTRA_SHADERS ${SPV_FILE})
     endforeach()
-    add_custom_target(SpectraShaders DEPENDS ${SPECTRA_SHADERS})
-    add_dependencies(Spectra SpectraShaders)
+    add_custom_target(SpectraResources DEPENDS "${engine_config}" ${SPECTRA_SHADERS})
+    add_dependencies(Spectra SpectraResources)
 endif()
 # [ DESKTOP ONLY SDK TOOLS ]
 if (NOT EMSCRIPTEN)
@@ -234,12 +241,12 @@ if (NOT EMSCRIPTEN)
         deps/imgui/backends/imgui_impl_sdlrenderer2.cpp
     )
 
-    add_executable(Lemur src/tools/lemur/main.cpp ${LEMUR_IMGUI_SOURCES})
+    add_executable(Lemur src/tools/lemur/main.cpp src/IO/VirtualFileSystem.cpp ${LEMUR_IMGUI_SOURCES})
     target_include_directories(Lemur PRIVATE 
-        ${CMAKE_SOURCE_DIR}
-        ${CMAKE_SOURCE_DIR}/deps/imgui 
-        ${CMAKE_SOURCE_DIR}/deps/imgui/backends
-        ${CMAKE_SOURCE_DIR}/deps/json
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui 
+        ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/backends
+        ${CMAKE_CURRENT_SOURCE_DIR}/deps/json
         ${SDL2_INCLUDE_DIRS}
     )
     target_link_libraries(Lemur PRIVATE SDL2::SDL2)
@@ -247,4 +254,5 @@ if (NOT EMSCRIPTEN)
     # [ CRESCENDO PACKER - VFS COMPILER ]
     add_executable(CrescendoPacker src/tools/CrescendoPacker.cpp)
     target_link_libraries(CrescendoPacker PRIVATE CrescendoCore)
+    set_target_properties(Lemur CrescendoPacker PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
 endif()

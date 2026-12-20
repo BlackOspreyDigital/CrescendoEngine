@@ -93,10 +93,6 @@ namespace Crescendo {
         // CPU Buffers
         std::vector<Vertex2D> batchedVertices;
         std::vector<uint32_t> batchedIndices;
-        
-        // Internal Helpers
-        std::vector<char> readFile(const std::string& filename);
-        VkShaderModule createShaderModule(const std::vector<char>& code);
     };
 
 } // namespace Crescendo

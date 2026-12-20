@@ -65,7 +65,7 @@ Native Spectra generates mip chains for ordinary glTF/GLB material images and lo
 
 ### Packer texture recipes
 
-Run `./CrescendoPacker <project_root>` to write `maps/data.pak`. To cook textures, install the Khronos `ktx` CLI (`ktx create`, tested with KTX-Software 4.4) and add `texture-cook.json` at the project root:
+Run `./build/bin/CrescendoPacker <project_root>` to write `maps/data.pak`. To cook textures, install the Khronos `ktx` CLI (`ktx create`, tested with KTX-Software 4.4) and add `texture-cook.json` at the project root:
 
 ```json
 {
@@ -108,7 +108,7 @@ Applying copies the material values and texture bindings into the selected primi
 
 ### Starting Spectra
 
-Run `./Spectra` without arguments to open an empty editor with a procedural sky. To open a scene, choose **File → Load Project**, or pass `-project <project-directory>` to open the startup scene configured in `project.crescendo`. On desktop, `./Spectra -game <scene.json>` launches a scene in game-only mode. **File → Close Project** returns to the empty editor.
+Run `./build/bin/Spectra` without arguments to open an empty editor with a procedural sky. To open a scene, choose **File → Load Project**, or pass `-project <project-directory>` to open the startup scene configured in `project.crescendo`. On desktop, `./build/bin/Spectra -game <scene.json>` launches a scene in game-only mode. **File → Close Project** returns to the empty editor.
 
 ### Spectra road splines
 
@@ -219,6 +219,8 @@ Development is organized around a stable `main` branch and a separate experiment
 ## Building and documentation
 
 Initialize dependencies with `git submodule update --init --recursive`. For a native build, install a C++17 toolchain, CMake, SDL2 and SDL2_image, Vulkan development files and `glslc`, GLM, Lua 5.4, KTX-Software, and pkg-config. Run `./dev.sh` to build and start Spectra.
+
+Native executables go in the build directory's `bin/`. To run Spectra elsewhere, keep `shaders/` and `conf/` beside the executable, or set `CRESCENDO_ENGINE_ROOT` to the absolute directory that contains them. Engine resources never fall back to the working directory. On Linux, editor layouts and audio previews use `$XDG_CONFIG_HOME/crescendo` and `$XDG_CACHE_HOME/crescendo`, defaulting to `~/.config/crescendo` and `~/.cache/crescendo`.
 
 For an evidence-based overview of the present architecture, its strengths, limitations and migration priorities, see [the architecture audit](docs/ARCHITECTURE_AUDIT.md). Contributor and coding-agent guidance is maintained in [AGENTS.md](AGENTS.md).
 

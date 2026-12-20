@@ -4,10 +4,10 @@
 #include "backends/imgui_impl_vulkan.h"
 #include "scene/MaterialTextureBindings.hpp"
 #include "servers/rendering/RenderingServer.hpp"
+#include "servers/rendering/vulkan/VulkanUtils.hpp"
 
 #include <algorithm>
 #include <array>
-#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -43,32 +43,6 @@ namespace Crescendo {
         void check(VkResult result, const char* action) {
             if (result != VK_SUCCESS) throw std::runtime_error(std::string("Material textures: ") + action);
         }
-
-        struct ShaderModule {
-            VkDevice device;
-            VkShaderModule module = VK_NULL_HANDLE;
-
-            ShaderModule(VkDevice device, const char* path) : device(device) {
-                std::ifstream file(path, std::ios::ate | std::ios::binary);
-                const auto size = static_cast<std::streamoff>(file.tellg());
-                if (size <= 0 || size % sizeof(uint32_t) != 0) {
-                    throw std::runtime_error(std::string("Material textures: invalid shader ") + path);
-                }
-                std::vector<uint32_t> code(static_cast<std::size_t>(size) / sizeof(uint32_t));
-                file.seekg(0);
-                if (!file.read(reinterpret_cast<char*>(code.data()), static_cast<std::streamsize>(size))) {
-                    throw std::runtime_error(std::string("Material textures: could not read shader ") + path);
-                }
-                VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-                info.codeSize = static_cast<std::size_t>(size);
-                info.pCode = code.data();
-                check(vkCreateShaderModule(device, &info, nullptr, &module), path);
-            }
-
-            ~ShaderModule() { vkDestroyShaderModule(device, module, nullptr); }
-            ShaderModule(const ShaderModule&) = delete;
-            ShaderModule& operator=(const ShaderModule&) = delete;
-        };
 
         bool srgbPresentation(VkFormat format) {
             return format == VK_FORMAT_B8G8R8A8_SRGB || format == VK_FORMAT_R8G8B8A8_SRGB ||

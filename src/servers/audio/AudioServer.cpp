@@ -1,5 +1,6 @@
 #include "AudioServer.hpp"
 #include "SoundSynth.hpp"
+#include "IO/VirtualFileSystem.hpp"
 #include <iostream>
 #include <fstream>
 #include <vector>
@@ -11,6 +12,15 @@
 #include "deps/miniaudio.h" // Adjust this path to wherever you saved miniaudio.h
 
 namespace Crescendo {
+    namespace {
+        std::string previewFile(const std::string& name) {
+#ifdef __EMSCRIPTEN__
+            return "assets/audio/" + name;
+#else
+            return VirtualFileSystem::PrepareCacheFile("audio/" + name).string();
+#endif
+        }
+    }
 
     AudioServer* AudioServer::s_instance = nullptr;
 
@@ -49,9 +59,8 @@ namespace Crescendo {
 
     void AudioServer::PlayPcm(const std::vector<int16_t>& pcm, uint32_t sampleRate, float volume) {
         if (!m_engine || pcm.empty()) return;
-        std::string previewPath = "assets/audio/.preview_" + std::to_string(m_previewRingIndex % 4) + ".wav";
-        m_previewRingIndex++;
-        if (SoundSynth::WriteWavFile(previewPath, pcm, sampleRate)) {
+        const auto previewPath = previewFile(".preview_" + std::to_string(m_previewRingIndex++ % 4) + ".wav");
+        if (!previewPath.empty() && SoundSynth::WriteWavFile(previewPath, pcm, sampleRate)) {
             PlayOneShot(previewPath, volume);
         }
     }
@@ -69,8 +78,8 @@ namespace Crescendo {
 
         StopSequencer();
 
-        const std::string sequencePath = "assets/audio/.sequencer_preview.wav";
-        if (!SoundSynth::WriteWavFile(sequencePath, pcm, sampleRate)) return;
+        const auto sequencePath = previewFile(".sequencer_preview.wav");
+        if (sequencePath.empty() || !SoundSynth::WriteWavFile(sequencePath, pcm, sampleRate)) return;
 
         m_sequencerSound = new ma_sound;
         if (ma_sound_init_from_file(m_engine, sequencePath.c_str(), 0, nullptr, nullptr, m_sequencerSound) != MA_SUCCESS) {

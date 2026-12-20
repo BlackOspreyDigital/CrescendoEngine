@@ -34,20 +34,20 @@ namespace Crescendo {
             return false;
         }
 
-        // 3. SHADERS (Make sure these paths match!)
-        VkShaderModule vertShaderModule = CreateShaderModule(device, "shaders/billboard.vert.spv");
-        VkShaderModule fragShaderModule = CreateShaderModule(device, "shaders/billboard.frag.spv");
+        // 3. Shaders
+        const ShaderModule vertexShader(device, "shaders/billboard.vert.spv");
+        const ShaderModule fragmentShader(device, "shaders/billboard.frag.spv");
 
         VkPipelineShaderStageCreateInfo vertShaderStageInfo{};
         vertShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         vertShaderStageInfo.stage = VK_SHADER_STAGE_VERTEX_BIT;
-        vertShaderStageInfo.module = vertShaderModule;
+        vertShaderStageInfo.module = vertexShader.module;
         vertShaderStageInfo.pName = "main";
 
         VkPipelineShaderStageCreateInfo fragShaderStageInfo{};
         fragShaderStageInfo.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         fragShaderStageInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-        fragShaderStageInfo.module = fragShaderModule;
+        fragShaderStageInfo.module = fragmentShader.module;
         fragShaderStageInfo.pName = "main";
 
         VkPipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo, fragShaderStageInfo};
@@ -146,9 +146,6 @@ namespace Crescendo {
             std::cerr << "[SymbolServer] Failed to create graphics pipeline!" << std::endl;
             return false;
         }
-
-        vkDestroyShaderModule(device, fragShaderModule, nullptr);
-        vkDestroyShaderModule(device, vertShaderModule, nullptr);
 
         return true;
     }

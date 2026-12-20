@@ -1,6 +1,8 @@
 #pragma once
 
 #include <vulkan/vulkan.h>
+#include "IO/VirtualFileSystem.hpp"
+#include <cstdint>
 #include <fstream>
 #include <vector>
 #include <stdexcept>
@@ -8,40 +10,38 @@
 
 namespace Crescendo {
 
-    // Helper to read a compiled shader (.spv) into a binary byte array
-    inline std::vector<char> ReadFile(const std::string& filename) {
-        // Start reading at the end of the file (ate) in binary mode
-        std::ifstream file(filename, std::ios::ate | std::ios::binary);
-
-        if (!file.is_open()) {
-            throw std::runtime_error("[VulkanUtils] Failed to open file: " + filename);
-        }
-
-        size_t fileSize = (size_t)file.tellg();
-        std::vector<char> buffer(fileSize);
-
+    inline std::vector<uint32_t> ReadShaderCode(const std::string& filename) {
+        const auto path = VirtualFileSystem::ResolveEnginePath("engine://" + filename);
+        std::ifstream file(path, std::ios::ate | std::ios::binary);
+        const auto size = static_cast<std::streamoff>(file.tellg());
+        if (size <= 0 || size % sizeof(uint32_t) != 0)
+            throw std::runtime_error("Invalid or missing engine shader: " + filename + " (" + path.string() + ")");
+        std::vector<uint32_t> code(static_cast<size_t>(size) / sizeof(uint32_t));
         file.seekg(0);
-        file.read(buffer.data(), fileSize);
-        file.close();
-
-        return buffer;
+        if (!file.read(reinterpret_cast<char*>(code.data()), size))
+            throw std::runtime_error("Could not read engine shader: " + path.string());
+        return code;
     }
 
-    // Helper to turn that byte array into a Vulkan Shader Module
-    inline VkShaderModule CreateShaderModule(VkDevice device, const std::string& filename) {
-        std::vector<char> code = ReadFile(filename);
+    inline VkShaderModule CreateShaderModule(VkDevice device, const std::vector<uint32_t>& code) {
+        VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        info.codeSize = code.size() * sizeof(uint32_t);
+        info.pCode = code.data();
+        VkShaderModule module;
+        return vkCreateShaderModule(device, &info, nullptr, &module) == VK_SUCCESS ? module : VK_NULL_HANDLE;
+    }
 
-        VkShaderModuleCreateInfo createInfo{};
-        createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        createInfo.codeSize = code.size();
-        createInfo.pCode = reinterpret_cast<const uint32_t*>(code.data());
+    struct ShaderModule {
+        VkDevice device;
+        VkShaderModule module;
 
-        VkShaderModule shaderModule;
-        if (vkCreateShaderModule(device, &createInfo, nullptr, &shaderModule) != VK_SUCCESS) {
-            throw std::runtime_error("[VulkanUtils] Failed to create shader module from: " + filename);
+        ShaderModule(VkDevice device, const std::string& filename)
+            : device(device), module(CreateShaderModule(device, ReadShaderCode(filename))) {
+            if (module == VK_NULL_HANDLE) throw std::runtime_error("Could not create engine shader: " + filename);
         }
-
-        return shaderModule;
-    }
+        ~ShaderModule() { vkDestroyShaderModule(device, module, nullptr); }
+        ShaderModule(const ShaderModule&) = delete;
+        ShaderModule& operator=(const ShaderModule&) = delete;
+    };
 
 }

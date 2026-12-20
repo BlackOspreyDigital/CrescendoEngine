@@ -9,6 +9,7 @@
 #include "backends/imgui_impl_sdl2.h"
 #include "backends/imgui_impl_sdlrenderer2.h"
 #include "deps/json/json.hpp"
+#include "src/IO/VirtualFileSystem.hpp"
 
 namespace fs = std::filesystem;
 
@@ -171,6 +172,8 @@ int main(int argc, char* argv[]) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
+    const auto iniPath = VirtualFileSystem::PrepareUserFile("lemur/imgui.ini").string();
+    io.IniFilename = iniPath.empty() ? nullptr : iniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
     SetLemurStyle();

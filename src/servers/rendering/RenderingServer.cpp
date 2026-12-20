@@ -18,7 +18,6 @@
 #include "scene/components/RoadSplineComponent.hpp"
 #include "scene/components/TerrainComponent.hpp"
 #include <cstring>
-#include <fstream>
 #include <algorithm>
 #include <iostream>
 #include <iterator>
@@ -44,7 +43,7 @@
 #include "IO/VirtualFileSystem.hpp"
 #include "servers/rendering/IRenderer.hpp"
 #include "servers/interface/CanvasRenderer.hpp"
-#include "core/EnginePaths.hpp"
+#include "servers/rendering/vulkan/VulkanUtils.hpp"
 
 namespace Crescendo {
     namespace {
@@ -80,17 +79,6 @@ namespace Crescendo {
 
 
     
-    static std::vector<char> readFile(const std::string& filename) {
-        std::ifstream file(filename, std::ios::ate | std::ios::binary);
-        if (!file.is_open()) throw std::runtime_error("failed to open file: " + filename);
-        size_t fileSize = (size_t) file.tellg();
-        std::vector<char> buffer(fileSize);
-        file.seekg(0);
-        file.read(buffer.data(), fileSize);
-        file.close();
-        return buffer;
-    }
-
     RenderingServer::RenderingServer() {
         // Empty! 
     }
@@ -104,8 +92,8 @@ namespace Crescendo {
         this->display_ref = display;
         this->window = display->get_window(); 
 
-        // 1. Load configuration from the conf folder!
-        this->config = ConfigManager::loadConfig("conf/engine_settings.toml");
+        const auto configPath = VirtualFileSystem::ResolveEnginePath("engine://conf/engine_settings.toml");
+        this->config = ConfigManager::loadConfig(configPath.string());
         shadowSettings = ConfigManager::loadShadowSettings(renderProjectRoot, config.shadowDistance);
         shadowAtlasResolution = static_cast<uint32_t>(shadowSettings.atlasResolution);
 
@@ -1704,8 +1692,8 @@ namespace Crescendo {
     //===============================================
 
     bool RenderingServer::createGraphicsPipeline() {
-        auto vertShaderCode = readFile("shaders/shader.vert.spv");
-        auto fragShaderCode = readFile("shaders/shader.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/shader.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/shader.frag.spv");
 
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -1850,8 +1838,8 @@ namespace Crescendo {
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &graphicsPipeline) != VK_SUCCESS) return false;
 
-        auto skyVertCode = readFile("shaders/sky.vert.spv");
-        auto skyFragCode = readFile("shaders/sky.frag.spv");
+        auto skyVertCode = ReadShaderCode("shaders/sky.vert.spv");
+        auto skyFragCode = ReadShaderCode("shaders/sky.frag.spv");
         VkShaderModule skyVertShaderModule = createShaderModule(skyVertCode);
         VkShaderModule skyFragShaderModule = createShaderModule(skyFragCode);
         
@@ -1913,8 +1901,8 @@ namespace Crescendo {
         const auto createWeatherSpritePipeline = [&](const char* vert, const char* frag,
                                                       const VkPipelineVertexInputStateCreateInfo& input,
                                                       VkBlendFactor dst, VkPipeline& pipeline) {
-            skyShaderStages[0].module = createShaderModule(readFile(vert));
-            skyShaderStages[1].module = createShaderModule(readFile(frag));
+            skyShaderStages[0].module = createShaderModule(ReadShaderCode(vert));
+            skyShaderStages[1].module = createShaderModule(ReadShaderCode(frag));
             pipelineInfo.pVertexInputState = &input;
             colorBlendAttachments[0].dstColorBlendFactor = dst;
             const auto result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
@@ -1947,8 +1935,8 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createMaterialPipeline(bool translucent) {
-        auto vertShaderCode = readFile("shaders/shader.vert.spv");
-        auto fragShaderCode = readFile(translucent ? "shaders/material_transparent.frag.spv" : "shaders/material.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/shader.vert.spv");
+        auto fragShaderCode = ReadShaderCode(translucent ? "shaders/material_transparent.frag.spv" : "shaders/material.frag.spv");
         
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -2064,8 +2052,8 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createFoliagePipelines() {
-        auto vertShaderCode = readFile("shaders/foliage.vert.spv");
-        auto fragShaderCode = readFile("shaders/foliage.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/foliage.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/foliage.frag.spv");
 
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -2173,8 +2161,8 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createWaterPipeline() {
-        auto vertShaderCode = readFile("shaders/water.vert.spv");
-        auto fragShaderCode = readFile("shaders/water.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/water.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/water.frag.spv");
 
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -2290,8 +2278,8 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createCompositePipeline() {
-        auto vertShaderCode = readFile("shaders/fullscreen_vert.vert.spv");
-        auto fragShaderCode = readFile("shaders/bloom_composite.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/fullscreen_vert.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/bloom_composite.frag.spv");
         
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -2363,7 +2351,7 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createShadowPipeline() {
-        auto vertShaderCode = readFile("shaders/shadow.vert.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/shadow.vert.spv");
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         
         VkPipelineShaderStageCreateInfo vertShaderStageInfo{};
@@ -2478,7 +2466,7 @@ namespace Crescendo {
         };
         bool success = createShadowPair(shadowPipeline, areaShadowPipeline);
         if (success) {
-            auto fragShader = createShaderModule(readFile("shaders/shadow_mask.frag.spv"));
+            auto fragShader = createShaderModule(ReadShaderCode("shaders/shadow_mask.frag.spv"));
             shaderStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
             shaderStages[1].module = fragShader;
             shaderStages[1].pName = "main";
@@ -2491,8 +2479,8 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createFoliageShadowPipeline() {
-        auto vertShaderCode = readFile("shaders/shadow_foliage.vert.spv");
-        auto fragShaderCode = readFile("shaders/shadow_foliage.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/shadow_foliage.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/shadow_foliage.frag.spv");
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
 
@@ -2617,8 +2605,8 @@ namespace Crescendo {
             layoutInfo.pPushConstantRanges = &range;
             if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &ssrPipelineLayout) != VK_SUCCESS) return false;
         }
-        auto vertShaderCode = readFile("shaders/fullscreen_vert.vert.spv");
-        auto fragShaderCode = readFile(resolve ? "shaders/ssr_resolve.frag.spv" : "shaders/ssr.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/fullscreen_vert.vert.spv");
+        auto fragShaderCode = ReadShaderCode(resolve ? "shaders/ssr_resolve.frag.spv" : "shaders/ssr.frag.spv");
 
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -2684,8 +2672,8 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createBloomPipeline() {
-        auto vertShaderCode = readFile("shaders/fullscreen_vert.vert.spv");
-        auto fragShaderCode = readFile("shaders/bloom_bright.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/fullscreen_vert.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/bloom_bright.frag.spv");
 
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -2766,8 +2754,8 @@ namespace Crescendo {
 
     bool RenderingServer::createBakePipeline() {
         //1. Load the compiled SPIR-V shaders
-        auto vertShaderCode = readFile("shaders/bake.vert.spv");
-        auto fragShaderCode = readFile("shaders/bake.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/bake.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/bake.frag.spv");
 
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -2937,7 +2925,7 @@ namespace Crescendo {
         if (vkCreatePipelineLayout(device, &pipelineLayoutInfo, nullptr, &computePipelineLayout) != VK_SUCCESS) return false;
 
         // 3. Load the Shader & Build the Pipeline
-        auto compShaderCode = readFile("shaders/equirect2cube.comp.spv");
+        auto compShaderCode = ReadShaderCode("shaders/equirect2cube.comp.spv");
         VkShaderModule compShaderModule = createShaderModule(compShaderCode);
 
         VkComputePipelineCreateInfo pipelineInfo{};
@@ -2958,8 +2946,8 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createOutlinePipeline() {
-        auto vertShaderCode = readFile("shaders/shader.vert.spv"); 
-        auto fragShaderCode = readFile("shaders/outline.frag.spv"); 
+        auto vertShaderCode = ReadShaderCode("shaders/shader.vert.spv"); 
+        auto fragShaderCode = ReadShaderCode("shaders/outline.frag.spv"); 
         
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -3045,8 +3033,8 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createSkyPipeline() {
-        auto vertShaderCode = readFile("shaders/sky.vert.spv");
-        auto fragShaderCode = readFile("shaders/sky.frag.spv");
+        auto vertShaderCode = ReadShaderCode("shaders/sky.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/sky.frag.spv");
             
         // The Skybox MUST have an empty vertex input!
         VkPipelineVertexInputStateCreateInfo vertexInputInfo{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
@@ -5470,14 +5458,8 @@ namespace Crescendo {
         return actualExtent;
     }
 
-    VkShaderModule RenderingServer::createShaderModule(const std::vector<char>& code) {
-        VkShaderModuleCreateInfo createInfo{};
-        createInfo.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        createInfo.codeSize = code.size();
-        createInfo.pCode = reinterpret_cast<const uint32_t*>(code.data());
-        VkShaderModule shaderModule;
-        if (vkCreateShaderModule(device, &createInfo, nullptr, &shaderModule) != VK_SUCCESS) return VK_NULL_HANDLE;
-        return shaderModule;
+    VkShaderModule RenderingServer::createShaderModule(const std::vector<uint32_t>& code) {
+        return CreateShaderModule(device, code);
     }
 
     bool RenderingServer::createViewportResources(ViewRenderTargets& targets) {

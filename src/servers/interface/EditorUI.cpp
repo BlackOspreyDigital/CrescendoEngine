@@ -5,6 +5,7 @@
 
 #include "modules/gltf/AssetLoader.hpp"
 #include "core/ProjectSession.hpp"
+#include "IO/VirtualFileSystem.hpp"
 #include "servers/audio/AudioServer.hpp"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -333,6 +334,10 @@ namespace {
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
         ImGuiIO& io = ImGui::GetIO();
+#ifndef __EMSCRIPTEN__
+        iniPath = VirtualFileSystem::PrepareUserFile("spectra/imgui.ini").string();
+        io.IniFilename = iniPath.empty() ? nullptr : iniPath.c_str();
+#endif
         io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
         EditorThemeSystem::Apply();

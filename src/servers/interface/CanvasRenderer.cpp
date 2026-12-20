@@ -1,5 +1,5 @@
 #include "CanvasRenderer.hpp"
-#include <fstream>
+#include "servers/rendering/vulkan/VulkanUtils.hpp"
 #include <iostream>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -9,27 +9,9 @@ namespace Crescendo {
     CanvasRenderer::CanvasRenderer() {}
     CanvasRenderer::~CanvasRenderer() {}
 
-    std::vector<char> CanvasRenderer::readFile(const std::string& filename) {
-        std::ifstream file(filename, std::ios::ate | std::ios::binary);
-        if (!file.is_open()) throw std::runtime_error("failed to open file: " + filename);
-        size_t fileSize = (size_t) file.tellg();
-        std::vector<char> buffer(fileSize);
-        file.seekg(0);
-        file.read(buffer.data(), fileSize);
-        file.close();
-        return buffer;
-    }
-
-    VkShaderModule CanvasRenderer::createShaderModule(const std::vector<char>& code) {
-        VkShaderModuleCreateInfo createInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        createInfo.codeSize = code.size();
-        createInfo.pCode = reinterpret_cast<const uint32_t*>(code.data());
-        VkShaderModule shaderModule;
-        vkCreateShaderModule(device, &createInfo, nullptr, &shaderModule);
-        return shaderModule;
-    }
-
     void CanvasRenderer::Initialize(VkDevice logicalDevice, VmaAllocator vmaAllocator, VkRenderPass renderPass, VkDescriptorSetLayout descriptorLayout) {
+        const ShaderModule vertexShader(logicalDevice, "shaders/canvas.vert.spv");
+        const ShaderModule fragmentShader(logicalDevice, "shaders/canvas.frag.spv");
         this->device = logicalDevice;
         this->allocator = vmaAllocator;
 
@@ -58,15 +40,9 @@ namespace Crescendo {
         vkCreatePipelineLayout(device, &layoutInfo, nullptr, &pipelineLayout);
 
         // 3. Pipeline Setup 
-        auto vertCode = readFile("shaders/canvas.vert.spv");
-        auto fragCode = readFile("shaders/canvas.frag.spv");
-
-        VkShaderModule vertModule = createShaderModule(vertCode);
-        VkShaderModule fragModule = createShaderModule(fragCode);
-
         VkPipelineShaderStageCreateInfo stages[] = {
-            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertModule, "main", nullptr},
-            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragModule, "main", nullptr}
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertexShader.module, "main", nullptr},
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragmentShader.module, "main", nullptr}
         };
 
         auto bindingDesc = Vertex2D::getBindingDescription();
@@ -134,9 +110,6 @@ namespace Crescendo {
         pipelineInfo.renderPass = renderPass; 
 
         vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
-
-        vkDestroyShaderModule(device, fragModule, nullptr);
-        vkDestroyShaderModule(device, vertModule, nullptr);
     }
 
     void CanvasRenderer::Shutdown() {

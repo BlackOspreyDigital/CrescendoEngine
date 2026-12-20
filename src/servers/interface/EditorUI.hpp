@@ -257,6 +257,7 @@ namespace Crescendo {
 
         // Editor State
         Console gameConsole;
+        std::string iniPath;
         glm::vec2 lastViewportSize = {1280.0f, 720.0f};
 
         // Gizmo State
