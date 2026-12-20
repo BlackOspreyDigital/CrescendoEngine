@@ -151,8 +151,7 @@ namespace Crescendo {
         bool initialize(DisplayServer* displayServer) override;
         bool initialized = false;
         bool isInitialized() const override { return this->initialized; }
-        void render(Scene* scene, SceneManager* sceneManager, EngineState& state) override;
-        ChunkBakeResult buildChunkMesh(const TerrainComputePush& pushData, bool needsCollision) override { return {}; }
+        void render(Scene* scene, SceneManager* sceneManager, EngineState& state, const ProjectFrame&) override;
         void shutdown() override;
         // --- Unified Camera Access ---
         Crescendo::Camera mainCamera; // Ensure camera tracking exists
@@ -172,10 +171,16 @@ namespace Crescendo {
         int acquireMesh(const std::string& path, const std::string& name, 
                          const std::vector<Vertex>& vertices, 
                          const std::vector<uint32_t>& indices) override;
-        
+        int setProceduralMesh(int meshID, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) override;
+
         int acquireTexture(const std::string& texturePath) override;
 
     private:
+        // Reuse storage sized at allocation time so release does not allocate.
+        std::vector<int> freeProceduralMeshSlots;
+        size_t freeProceduralMeshCount = 0;
+
+        WebGPUMesh createMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
         void BuildPipeline(); 
 
         wgpu::Instance instance = nullptr;

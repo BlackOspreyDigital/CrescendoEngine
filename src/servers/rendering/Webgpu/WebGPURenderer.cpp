@@ -4,6 +4,7 @@
 #include "scene/Scene.hpp"
 #include "IO/SceneManager.hpp"
 #include <iostream>
+#include <utility>
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -582,36 +583,57 @@ namespace Crescendo {
 
     }
     
-    int WebGPURenderer::acquireMesh(const std::string& path, const std::string& name, 
-                                    const std::vector<Vertex>& vertices, 
-                                    const std::vector<uint32_t>& indices) {
-        // 1. Create and upload the Vertex Buffer
+    WebGPUMesh WebGPURenderer::createMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+        WebGPUMesh mesh;
         wgpu::BufferDescriptor vertDesc{};
         vertDesc.usage = wgpu::BufferUsage::Vertex | wgpu::BufferUsage::CopyDst;
         vertDesc.size = vertices.size() * sizeof(Vertex);
-        vertDesc.mappedAtCreation = false;
-                                    
-        wgpu::Buffer vBuffer = device.CreateBuffer(&vertDesc);
-        queue.WriteBuffer(vBuffer, 0, vertices.data(), vertDesc.size);
-                                    
-        // 2. Create and upload the Index Buffer
+        mesh.vertexBuffer = device.CreateBuffer(&vertDesc);
+        queue.WriteBuffer(mesh.vertexBuffer, 0, vertices.data(), vertDesc.size);
+
         wgpu::BufferDescriptor indDesc{};
         indDesc.usage = wgpu::BufferUsage::Index | wgpu::BufferUsage::CopyDst;
         indDesc.size = indices.size() * sizeof(uint32_t);
-        indDesc.mappedAtCreation = false;
-                                    
-        wgpu::Buffer iBuffer = device.CreateBuffer(&indDesc);
-        queue.WriteBuffer(iBuffer, 0, indices.data(), indDesc.size);
-                                    
-        // 3. Package into WebGPUMesh
-        WebGPUMesh newMesh;
-        newMesh.name = name;
-        newMesh.vertexBuffer = vBuffer;
-        newMesh.indexBuffer = iBuffer;
-        newMesh.indexCount = static_cast<uint32_t>(indices.size());
-                                    
-        // 4. Store and return the ID
-        meshes.push_back(newMesh);
+        mesh.indexBuffer = device.CreateBuffer(&indDesc);
+        queue.WriteBuffer(mesh.indexBuffer, 0, indices.data(), indDesc.size);
+
+        mesh.indexCount = static_cast<uint32_t>(indices.size());
+        return mesh;
+    }
+
+    int WebGPURenderer::acquireMesh(const std::string& path, const std::string& name,
+                                    const std::vector<Vertex>& vertices,
+                                    const std::vector<uint32_t>& indices) {
+        auto mesh = createMesh(vertices, indices);
+        mesh.name = name;
+        meshes.push_back(std::move(mesh));
+        return static_cast<int>(meshes.size() - 1);
+    }
+
+    int WebGPURenderer::setProceduralMesh(int meshID, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+        const bool release = vertices.empty() || indices.empty();
+        if (meshID != -1) {
+            if (meshID < 0 || static_cast<size_t>(meshID) >= meshes.size() || meshes[meshID].indexCount == 0) return -1;
+            if (release) {
+                // Drop the renderer's references; submitted commands retain their own.
+                meshes[meshID] = WebGPUMesh{};
+                freeProceduralMeshSlots[freeProceduralMeshCount++] = meshID;
+                return -1;
+            }
+            meshes[meshID] = createMesh(vertices, indices);
+            return meshID;
+        }
+        if (release) return -1;
+
+        auto mesh = createMesh(vertices, indices);
+        if (freeProceduralMeshCount != 0) {
+            meshID = freeProceduralMeshSlots[--freeProceduralMeshCount];
+            meshes[meshID] = std::move(mesh);
+            return meshID;
+        }
+
+        freeProceduralMeshSlots.emplace_back();
+        meshes.push_back(std::move(mesh));
         return static_cast<int>(meshes.size() - 1);
     }
 
@@ -621,7 +643,7 @@ namespace Crescendo {
         return 0; 
     }
 
-    void WebGPURenderer::render(Scene* scene, SceneManager* sceneManager, EngineState& state) {
+    void WebGPURenderer::render(Scene* scene, SceneManager* sceneManager, EngineState& state, const ProjectFrame&) {
         if (!device || !surface || !queue || !pipeline) return;
 
         int width = 800, height = 600;
@@ -798,6 +820,10 @@ namespace Crescendo {
 
     void WebGPURenderer::shutdown() {
         if (surface) surface.Unconfigure();
+        meshes.clear();
+        meshMap.clear();
+        freeProceduralMeshSlots.clear();
+        freeProceduralMeshCount = 0;
         pipeline = nullptr; depthView = nullptr; depthTexture = nullptr;
         uniformBuffer = nullptr; bindGroup = nullptr; bindGroupLayout = nullptr;
         queue = nullptr; device = nullptr; adapter = nullptr; surface = nullptr; instance = nullptr;

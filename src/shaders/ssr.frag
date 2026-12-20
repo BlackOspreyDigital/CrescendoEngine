@@ -3,12 +3,11 @@
 layout(location = 0) in vec2 fragUV;
 layout(location = 0) out vec4 outReflection;
 
-// Our G-Buffer and Screen Inputs
 layout(binding = 0) uniform sampler2D sceneColorTex;
 layout(binding = 1) uniform sampler2D normalRoughnessTex;
 layout(binding = 2) uniform sampler2D depthTex;
+layout(binding = 3) uniform sampler2D receiverResponseTex;
 
-// Updated Push Constants block with full 256 bytes
 layout(push_constant) uniform PushConsts {
     mat4 proj;
     mat4 view;
@@ -16,104 +15,78 @@ layout(push_constant) uniform PushConsts {
     mat4 invView;
 } params;
 
-// Use the pre-calculated inverse projection matrix
 vec3 reconstructViewPos(vec2 uv, float depth) {
-    vec4 clipSpace = vec4(uv * 2.0 - 1.0, depth, 1.0);
-    vec4 viewSpace = params.invProj * clipSpace;
+    vec4 viewSpace = params.invProj * vec4(uv * 2.0 - 1.0, depth, 1.0);
     return viewSpace.xyz / viewSpace.w;
 }
 
+float readDepth(vec2 uv) {
+    ivec2 size = textureSize(depthTex, 0);
+    return texelFetch(depthTex, clamp(ivec2(uv * vec2(size)), ivec2(0), size - 1), 0).r;
+}
+
+bool projectRay(vec3 position, out vec2 uv) {
+    vec4 clip = params.proj * vec4(position, 1.0);
+    if (clip.w <= 0.0) return false;
+    vec3 ndc = clip.xyz / clip.w;
+    uv = ndc.xy * 0.5 + 0.5;
+    return all(greaterThanEqual(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0))) && ndc.z >= 0.0 && ndc.z <= 1.0;
+}
+
+// Positive is behind the sampled surface: view Z decreases away from the camera.
+float penetration(vec3 position, vec2 uv) {
+    float depth = readDepth(uv);
+    return depth > 0.0 ? reconstructViewPos(uv, depth).z - position.z : -1.0;
+}
+
 void main() {
-    // 1. Sample G-Buffer
-    vec4 normRough = texture(normalRoughnessTex, fragUV);
-    vec3 worldNormal = normRough.xyz;
-    float roughness = normRough.a;
+    outReflection = vec4(0.0);
+    ivec2 size = textureSize(depthTex, 0);
+    ivec2 pixel = ivec2(fragUV * vec2(size));
+    vec3 response = texelFetch(receiverResponseTex, pixel, 0).rgb;
+    if (max(max(response.r, response.g), response.b) < 0.0001) return;
+    vec3 worldNormal = texelFetch(normalRoughnessTex, pixel, 0).xyz;
+    if (dot(worldNormal, worldNormal) < 0.01) return;
+    float depth = texelFetch(depthTex, pixel, 0).r;
+    if (depth == 0.0) return;
 
-    // If it's too rough, don't waste GPU cycles raymarching
-    if (roughness > 0.6 || length(worldNormal) < 0.1) {
-        outReflection = vec4(0.0);
-        return;
-    }
+    vec3 viewPos = reconstructViewPos((vec2(pixel) + 0.5) / vec2(size), depth);
+    vec3 normal = normalize(mat3(params.view) * worldNormal);
+    vec3 direction = reflect(normalize(viewPos), normal);
+    vec3 origin = viewPos + normal * 0.025;
+    float before = 0.0;
+    float distance = 0.025;
+    const float maxDistance = 15.0;
 
-    // NEW: Reversed-Z uses 0.0 for the infinite void!
-    float depth = texture(depthTex, fragUV).r;
-    if (depth == 0.0) { // Skybox (no reflection)
-        outReflection = vec4(0.0);
-        return;
-    }
-
-    // 2. Setup View Space Ray
-    vec3 viewPos = reconstructViewPos(fragUV, depth);
-    vec3 viewNormal = mat3(params.view) * worldNormal; // Convert World Normal to View Normal
-    
-    vec3 viewDir = normalize(viewPos);
-    vec3 reflectDir = normalize(reflect(viewDir, viewNormal));
-
-    // 3. Ray Marching Setup
-    float maxDistance = 20.0;
-    float resolution  = 0.3; // Step size
-    int   steps       = 50;  // Max linear steps
-    int   binarySteps = 10;  // Max refinement steps
-
-    vec3 rayPos = viewPos;
-    vec3 rayDir = reflectDir * resolution;
-    vec4 hitColor = vec4(0.0);
-    bool hit = false;
-
-    // 4. Linear Search (March forward until we go BEHIND an object)
-    for (int i = 0; i < steps; i++) {
-        rayPos += rayDir;
-        
-        // Project ray back to screen space to check depth
-        vec4 projPos = params.proj * vec4(rayPos, 1.0);
-        projPos.xyz /= projPos.w;
-        vec2 sampleUV = projPos.xy * 0.5 + 0.5;
-        
-        if (sampleUV.x < 0.0 || sampleUV.x > 1.0 || sampleUV.y < 0.0 || sampleUV.y > 1.0) break;
-        
-        float sampledDepth = texture(depthTex, sampleUV).r;
-        vec3 sampledViewPos = reconstructViewPos(sampleUV, sampledDepth);
-        
-        // Check if our ray is behind the geometry, but not TOO far behind (thickness check)
-        float depthDiff = rayPos.z - sampledViewPos.z;
-        if (depthDiff > 0.0 && depthDiff < 1.5) {
-            hit = true;
-            break;
-        }
-    }
-
-    // 5. Binary Search Refinement (Zoom in exactly on the hit point to prevent jagged edges)
-    if (hit) {
-        for (int i = 0; i < binarySteps; i++) {
-            rayDir *= 0.5;
-            vec4 projPos = params.proj * vec4(rayPos, 1.0);
-            projPos.xyz /= projPos.w;
-            vec2 sampleUV = projPos.xy * 0.5 + 0.5;
-            
-            float sampledDepth = texture(depthTex, sampleUV).r;
-            vec3 sampledViewPos = reconstructViewPos(sampleUV, sampledDepth);
-            
-            float depthDiff = rayPos.z - sampledViewPos.z;
-            if (depthDiff > 0.0) {
-                rayPos -= rayDir; // Too far, step back
-            } else {
-                rayPos += rayDir; // Not far enough, step forward
+    for (int i = 0; i < 64 && distance < maxDistance; ++i) {
+        vec3 position = origin + direction * distance;
+        vec2 uv;
+        if (!projectRay(position, uv)) return;
+        if (penetration(position, uv) >= 0.0) {
+            float after = distance;
+            for (int step = 0; step < 7; ++step) {
+                float mid = (before + after) * 0.5;
+                position = origin + direction * mid;
+                if (!projectRay(position, uv)) return;
+                if (penetration(position, uv) >= 0.0) after = mid;
+                else before = mid;
             }
+
+            position = origin + direction * after;
+            if (!projectRay(position, uv)) return;
+            float error = penetration(position, uv);
+            float thickness = clamp(-position.z * 0.0125, 0.02, 0.15);
+            if (error < 0.0 || error >= thickness) return;
+
+            vec2 border = min(uv, 1.0 - uv);
+            float edge = smoothstep(0.0, 0.1, min(border.x, border.y));
+            float agreement = 1.0 - smoothstep(0.0, thickness, error);
+            float confidence = edge * agreement * (1.0 - smoothstep(maxDistance * 0.7, maxDistance, after));
+            vec3 radiance = max(texture(sceneColorTex, uv).rgb, 0.0);
+            outReflection = vec4(radiance * confidence, confidence);
+            return;
         }
-
-        // 6. Final Screen Space Sample
-        vec4 projPos = params.proj * vec4(rayPos, 1.0);
-        projPos.xyz /= projPos.w;
-        vec2 finalUV = projPos.xy * 0.5 + 0.5;
-        
-        // Fade out at the edges of the screen
-        vec2 edgeFade = smoothstep(0.0, 0.1, finalUV) * smoothstep(1.0, 0.9, finalUV);
-        float totalFade = edgeFade.x * edgeFade.y;
-
-        // Fade based on roughness
-        float roughFade = 1.0 - (roughness / 0.6);
-        hitColor = vec4(texture(sceneColorTex, finalUV).rgb, totalFade * roughFade);
+        before = distance;
+        distance += min(0.025 + distance * 0.12, 0.3);
     }
-
-    outReflection = hitColor;
 }

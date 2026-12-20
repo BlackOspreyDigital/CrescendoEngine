@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "scene_uniforms.glsl"
+#include "cloud_lighting.glsl"
 
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec2 fragTexCoord;
@@ -10,33 +13,12 @@ layout(location = 6) in float fragSubsurface;
 
 layout(location = 0) out vec4 outColor;
 layout(location = 1) out vec4 outNormal;
+layout(location = 2) out vec4 outReflectionResponse;
+layout(location = 3) out vec4 outReplaceableEnvironment;
 
 layout(binding = 0) uniform sampler2D texSampler[100];
 layout(binding = 1) uniform samplerCube skyTexture;
 layout(binding = 4) uniform sampler2DArrayShadow shadowMap;
-
-struct PointLight {
-    vec4 positionAndRadius;
-    vec4 colorAndIntensity;
-};
-
-layout(set = 0, binding = 3) uniform GlobalUniforms {
-    mat4 viewProj;
-    mat4 view;
-    mat4 proj;
-    mat4 lightSpaceMatrices[4];
-    vec4 cascadeSplits;
-    vec4 cameraPos;
-    vec4 sunDirection;
-    vec4 sunColor;
-    vec4 params;
-    vec4 fogColor;
-    vec4 fogParams;
-    vec4 skyColor;
-    vec4 groundColor;
-    vec4 pointLightParams;
-    PointLight pointLights[64];
-} global;
 
 layout(push_constant) uniform FoliagePush {
     uint firstInstance;
@@ -77,7 +59,7 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
 
 float SamplePCF(vec3 coords, int cascadeIndex) {
     float shadow = 0.0;
-    vec2 texelSize = 1.0 / vec2(textureSize(shadowMap, 0).xy);
+    vec2 texelSize = global.groundColor.w / vec2(textureSize(shadowMap, 0).xy);
     for (int x = -1; x <= 1; ++x) {
         for (int y = -1; y <= 1; ++y) {
             shadow += texture(shadowMap, vec4(coords.xy + vec2(x, y) * texelSize, float(cascadeIndex), coords.z));
@@ -148,18 +130,18 @@ vec3 ApplyFog(vec3 rgb, float dist, vec3 posCamRel) {
         tau = fogDensity * exp(-fogFalloff * cz) * max(dist - fogStart, 0.0);
     }
 
-    float fowRadius = global.pointLightParams.w;
+    float fowRadius = global.fogOfWarParams.w;
     float visionClear = 0.0;
     if (fowRadius > 1.0) {
-        float distToBase = length(worldPos.xy - global.pointLightParams.yz);
+        float distToBase = length(worldPos.xy - global.fogOfWarParams.yz);
         visionClear = max(visionClear, smoothstep(fowRadius, fowRadius * 0.70, distToBase));
     }
 
-    int unitVisionCount = int(global.pointLightParams.x);
+    int unitVisionCount = int(global.fogOfWarParams.x);
     for (int i = 0; i < unitVisionCount && i < 64; ++i) {
-        float uRadius = global.pointLights[i].positionAndRadius.w;
+        float uRadius = global.fogClearSources[i].w;
         if (uRadius > 1.0) {
-            float distToUnit = length(worldPos - global.pointLights[i].positionAndRadius.xyz);
+            float distToUnit = length(worldPos - global.fogClearSources[i].xyz);
             if (distToUnit < uRadius) {
                 visionClear = max(visionClear, smoothstep(uRadius, uRadius * 0.65, distToUnit));
                 if (visionClear >= 0.999) break;
@@ -223,7 +205,7 @@ void main() {
         vec3 specular = (NDF * G * F) / denom;
         vec3 kD = vec3(1.0) - F;
 
-        vec3 radiance = global.sunColor.rgb * global.sunDirection.w;
+        vec3 radiance = global.sunColor.rgb * (global.sunDirection.w * cloudSunVisibility(fragPos, L));
         directLight = (kD * albedo / PI + specular) * radiance * NdotL * shadowFactor;
 
         // Foliage subsurface translucency + warm backlit wrap
@@ -234,4 +216,7 @@ void main() {
     vec3 finalOutput = ApplyFog(directLight + hemiAmbient, viewDist, fragPos);
     float outAlpha = (push.texID > 0) ? clamp((albedoSample.a - push.alphaCutoff) / max(1.0 - push.alphaCutoff, 0.001) + 0.5, 0.0, 1.0) : 1.0;
     outColor = vec4(finalOutput, outAlpha);
+    // Foliage has no replaceable environment lobe; it remains visible to SSR rays.
+    outReflectionResponse = vec4(0.0);
+    outReplaceableEnvironment = vec4(0.0);
 }

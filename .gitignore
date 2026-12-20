@@ -1,13 +1,15 @@
 # --- Build Artifacts ---
 build/
 build_web/
+/build-/
+/build-*/
+/cmake-build-*/
 bin/
 out/
 obj/
 _deps/
 .cache/
 compile_commands.json
-.clangd
 crescendo_engine
 /CrescendoPacker
 /Lemur
@@ -21,33 +23,44 @@ crescendo_engine
 # --- Compiled Shaders ---
 shaders/*.spv
 
-# --- System Symbos ---
-assets/
-
-# --- Dependencies (The Clutter Killers) ---
-# This stops Git from ever looking inside these folders
+# --- Dependencies ---
 deps/enet/
 deps/joltphysics/
 deps/JoltPhysics/
-_deps/
 
-# --- Editor & OS Trash ---
+# --- Editor & OS Files ---
+.clangd
 .vscode/
 .idea/
 .DS_Store
 imgui.ini
 Thumbs.db
+Lemur.desktop
+Spectra.desktop
 
-# --- CMake Junk ---
+# --- CMake Artifacts ---
 CMakeCache.txt
 CMakeFiles/
 Makefile
 cmake_install.cmake
 install_manifest.txt
 
-# --- Emulator & Personal Data ---
-data/bios/
-data/roms/
+# --- Local Regression Assets & Output ---
+/regression/
+/tmp/
+/temp/
+/test-output/
+/test-results/
+/captures/
+/screenshots/
+*.log
+*.tmp
+
+# --- Local Project Content ---
+/project.crescendo
+/tags/
+/data/
+/scenarios/
+/assets/
+/src/controllers/
 *.bin
-machinevision/
-Meridian_Crescendo_Edition/

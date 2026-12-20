@@ -1,0 +1,201 @@
+#include "AtmosphericClouds.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+#include "scene/Scene.hpp"
+
+namespace Crescendo {
+    namespace {
+        constexpr double cellMeters = 480.0;
+        constexpr int gridRadius = 4;
+        constexpr int gridSide = 2 * gridRadius + 1;
+        constexpr float fadeStart = 2.65f * static_cast<float>(cellMeters);
+        constexpr float fadeEnd = 4.25f * static_cast<float>(cellMeters);
+
+        struct Lobe {
+            glm::vec3 offset;
+            glm::vec2 size;
+            float shade;
+        };
+
+        constexpr std::array<Lobe, 5> lobes{{
+            {{ 0.00f,  0.00f, -0.30f}, {1.00f, 0.87f}, 0.85f},
+            {{-0.69f, -0.20f,  0.14f}, {0.75f, 0.82f}, 0.95f},
+            {{ 0.21f,  0.41f,  0.62f}, {0.83f, 1.00f}, 1.05f},
+            {{ 0.80f, -0.28f,  0.05f}, {0.66f, 0.68f}, 0.97f},
+            {{-0.21f,  0.74f, -0.23f}, {0.72f, 0.63f}, 0.91f},
+        }};
+        static_assert(gridSide * gridSide * lobes.size() == AtmosphericCloudField::maxSprites);
+
+        struct Style {
+            glm::vec3 spread;
+            glm::vec2 halfSize;
+            glm::vec3 tint;
+            float altitude;
+            float altitudeJitter;
+            float opacity;
+            float roll;
+            float coverage;
+            std::size_t lobeCount;
+            std::uint32_t lightingLayer;
+        };
+
+        // Broaden the lobe overlap without increasing vertical thickness or the sprite budget.
+        // Both the visible cards and the lighting atlas use these same extents.
+        constexpr Style cumulus {{168.0f, 136.0f, 60.0f}, {220.0f, 94.0f}, {0.92f, 0.94f, 0.99f},
+                                 310.0f, 60.0f, 0.83f, 0.16f, 0.73f, lobes.size(), 1};
+        constexpr Style stratus {{194.0f, 132.0f, 24.0f}, {325.0f, 60.0f}, {0.74f, 0.80f, 0.89f},
+                                 248.0f, 35.0f, 0.73f, 0.08f, 0.85f, 4, 0};
+        constexpr Style cirrus {{0.0f, 0.0f, 0.0f}, {360.0f, 82.0f}, {0.92f, 0.95f, 1.00f},
+                                640.0f, 20.0f, 0.58f, 0.20f, 0.83f, 1, 2};
+        constexpr Lobe cirrusSheet{{0.0f, 0.0f, 0.0f}, {1.0f, 1.0f}, 1.0f};
+        constexpr Style overcast {{235.0f, 185.0f, 38.0f}, {402.0f, 118.0f}, {0.49f, 0.55f, 0.64f},
+                                  275.0f, 34.0f, 0.86f, 0.10f, 1.00f, lobes.size(), 0};
+        constexpr Style storm {{215.0f, 175.0f, 67.0f}, {380.0f, 135.0f}, {0.23f, 0.28f, 0.37f},
+                               228.0f, 43.0f, 0.95f, 0.12f, 1.00f, lobes.size(), 0};
+
+        const Style& CloudStyle(SkyCloudType type, float variation) {
+            switch (type) {
+                case SkyCloudType::Cumulus: return cumulus;
+                case SkyCloudType::Stratus: return stratus;
+                case SkyCloudType::Cirrus: return cirrus;
+                case SkyCloudType::Overcast: return overcast;
+                case SkyCloudType::Storm: return storm;
+                case SkyCloudType::Mixed: break;
+            }
+            return variation < 0.66f ? cumulus : (variation < 0.88f ? stratus : cirrus);
+        }
+
+        std::uint32_t CellSeed(std::int64_t x, std::int64_t y) {
+            std::uint64_t bits = static_cast<std::uint64_t>(x) * 0x9e3779b97f4a7c15ULL
+                               + static_cast<std::uint64_t>(y) * 0x94d049bb133111ebULL
+                               + 0x632be59bd9b4e019ULL;
+            bits = (bits ^ (bits >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            bits = (bits ^ (bits >> 27)) * 0x94d049bb133111ebULL;
+            return static_cast<std::uint32_t>(bits ^ (bits >> 31)) | 1u;
+        }
+
+        float RandomUnit(std::uint32_t& state) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            return static_cast<float>(state >> 8) * (1.0f / 16777216.0f);
+        }
+
+        float RandomSigned(std::uint32_t& state) {
+            return 2.0f * RandomUnit(state) - 1.0f;
+        }
+
+        bool OutsideFrustum(const glm::vec3& center, float radius, const std::array<glm::vec4, 6>& planes) {
+            for (const auto& plane : planes) {
+                if (glm::dot(glm::vec3(plane), center) + plane.w < -radius)
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    std::uint32_t AtmosphericCloudField::Update(bool enabled, SkyCloudType type, float speed, const SkyCloudControls& controls,
+                                                double elapsedSeconds, const glm::dvec3& camera, const glm::vec3& direction,
+                                                const std::array<glm::vec4, 6>& planes) {
+        m_lightingCount = 0;
+        m_lightingMask = 0;
+        if (!enabled) {
+            m_lastElapsedSeconds.reset();
+            return 0;
+        }
+
+        // Integrate frame deltas, not absolute time times the current speed. A clock reset
+        // starts a new interval without resetting the position of the field.
+        const double delta = elapsedSeconds - m_lastElapsedSeconds.value_or(elapsedSeconds);
+        m_lastElapsedSeconds = elapsedSeconds;
+        if (delta > 0.0 && speed > 0.0f) {
+            const double heading = glm::radians(double(controls.windHeading == SkyCloudControls::fullTurn ? 0.0f : controls.windHeading));
+            m_windMeters += glm::dvec2(std::cos(heading), std::sin(heading)) * (static_cast<double>(speed) * delta);
+        }
+        if (controls.coverage == 0.0f || controls.opacity == 0.0f)
+            return 0;
+
+        // Address cells in the moving field's coordinate system, then form sprite positions
+        // relative to the camera before narrowing to float for the renderer.
+        const glm::dvec2 windSpace = glm::dvec2(camera) - m_windMeters;
+        const auto cellX = static_cast<std::int64_t>(std::floor(windSpace.x / cellMeters));
+        const auto cellY = static_cast<std::int64_t>(std::floor(windSpace.y / cellMeters));
+        const double withinX = windSpace.x - static_cast<double>(cellX) * cellMeters;
+        const double withinY = windSpace.y - static_cast<double>(cellY) * cellMeters;
+
+        std::uint32_t count = 0;
+        for (int y = -gridRadius; y <= gridRadius; ++y) {
+            for (int x = -gridRadius; x <= gridRadius; ++x) {
+                const glm::vec2 cellCenter{
+                    static_cast<float>((x + 0.5) * cellMeters - withinX),
+                    static_cast<float>((y + 0.5) * cellMeters - withinY),
+                };
+                // Fade by the unjittered cell center so all lobes have reached zero before
+                // a row or column can leave the window (at least 4.5 cells from the camera).
+                const float distanceSquared = glm::dot(cellCenter, cellCenter);
+                if (distanceSquared >= fadeEnd * fadeEnd)
+                    continue;
+                const float edgeFade = 1.0f - glm::smoothstep(fadeStart * fadeStart, fadeEnd * fadeEnd, distanceSquared);
+
+                std::uint32_t rng = CellSeed(cellX + x, cellY + y);
+                const Style& style = CloudStyle(type, RandomUnit(rng));
+                if (RandomUnit(rng) >= style.coverage * controls.coverage)
+                    continue;
+
+                const glm::vec3 clusterCenter{
+                    cellCenter.x + 80.0f * RandomSigned(rng),
+                    cellCenter.y + 80.0f * RandomSigned(rng),
+                    static_cast<float>(style.altitude + style.altitudeJitter * RandomSigned(rng) + controls.heightOffset - camera.z),
+                };
+                const float scale = (0.84f + 0.33f * RandomUnit(rng)) * controls.size;
+                const glm::vec3 spread = style.spread * glm::vec3(RandomUnit(rng) < 0.5f ? -scale : scale, scale, scale);
+                const float roll = style.roll * RandomSigned(rng);
+                const bool sheet = &style == &cirrus;
+                const float opacity = (sheet ? -style.opacity : style.opacity) * edgeFade * (0.82f + 0.18f * RandomUnit(rng)) * controls.opacity;
+                const glm::vec3 tint = style.tint * (0.90f + 0.12f * RandomUnit(rng));
+
+                m_lightingMask |= 1u << style.lightingLayer;
+                for (std::size_t i = 0; i < style.lobeCount; ++i) {
+                    const Lobe& lobe = sheet ? cirrusSheet : lobes[i];
+                    const float seed = RandomUnit(rng);
+                    const glm::vec3 center = clusterCenter + spread * lobe.offset;
+                    const glm::vec2 halfSize = style.halfSize * lobe.size * (scale * (0.88f + 0.24f * seed));
+                    const glm::vec4 centerAndRoll(center, roll + style.roll * (seed - 0.5f));
+                    const glm::vec3 lobeTint = tint * lobe.shade;
+                    m_lightingSprites[m_lightingCount++] = {
+                        centerAndRoll,
+                        glm::vec4(halfSize, seed, static_cast<float>(style.lightingLayer)),
+                        glm::vec4(lobeTint, opacity),
+                    };
+
+                    // Include the deeper horizontal card of a bank; a sheet already stores both XY extents.
+                    const float extent = sheet ? halfSize.y : std::max(halfSize.y, glm::mix(halfSize.x, halfSize.y, 0.25f));
+                    const float radius = glm::length(glm::vec2(halfSize.x, extent));
+                    const float depth = glm::dot(center, direction);
+                    if (depth < -radius || OutsideFrustum(center, radius, planes))
+                        continue;
+
+                    const float nearFade = glm::smoothstep(32.0f * 32.0f, 120.0f * 120.0f, glm::dot(center, center));
+                    if (nearFade == 0.0f)
+                        continue;
+
+                    m_sprites[count++] = {
+                        centerAndRoll,
+                        glm::vec4(halfSize, seed, depth),
+                        glm::vec4(lobeTint, opacity * nearFade),
+                    };
+                }
+            }
+        }
+
+        std::sort(m_sprites.begin(), m_sprites.begin() + count,
+                  [](const AtmosphericCloudSprite& a, const AtmosphericCloudSprite& b) {
+                      if (a.halfSizeSeedDepth.w != b.halfSizeSeedDepth.w)
+                          return a.halfSizeSeedDepth.w > b.halfSizeSeedDepth.w;
+                      return a.halfSizeSeedDepth.z < b.halfSizeSeedDepth.z;
+                  });
+        return count;
+    }
+}

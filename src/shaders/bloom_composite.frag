@@ -5,7 +5,6 @@ layout(location = 0) out vec4 outColor;
 
 layout(binding = 0) uniform sampler2D sceneTex;
 layout(binding = 1) uniform sampler2D bloomTex;
-layout(binding = 2) uniform sampler2D ssrTex; // <-- ADD THIS
 
 // Make sure your push constants match the C++ struct!
 layout(push_constant) uniform Params {
@@ -15,8 +14,18 @@ layout(push_constant) uniform Params {
     float bloomThreshold;
     float blurRadius;
     float ssaoUVScale; 
-    float ssrUVScale; 
+    uint retroEffects;
 } params;
+
+vec3 toSrgb(vec3 color) {
+    return mix(12.92 * color, 1.055 * pow(color, vec3(1.0 / 2.4)) - 0.055,
+        greaterThan(color, vec3(0.0031308)));
+}
+
+vec3 toLinear(vec3 color) {
+    return mix(color / 12.92, pow((color + 0.055) / 1.055, vec3(2.4)),
+        greaterThan(color, vec3(0.04045)));
+}
 
 void main() {
     vec3 color = texture(sceneTex, fragUV).rgb;
@@ -35,18 +44,26 @@ void main() {
         }
     }
     
-    // Sample SSR using the UV scale (in case you have Half-Res turned on)
-    vec4 ssr = texture(ssrTex, fragUV * params.ssrUVScale);
-
-    // Mix the Reflection into the scene based on its alpha (hit mask)
-    color += ssr.rgb * ssr.a;
-
     // Mix the Bloom
     color += bloom * params.bloomStrength;
 
     // Basic Tone Mapping & Gamma Correction
-    color = vec3(1.0) - exp(-color * params.exposure);
+    color = vec3(1.0) - exp(-max(color, 0.0) * params.exposure);
     color = pow(color, vec3(1.0 / params.gamma));
+
+    if (params.retroEffects != 0u) {
+        vec3 displayColor = toSrgb(clamp(color, 0.0, 1.0));
+        if ((params.retroEffects & 1u) != 0u) {
+            const float bayer[16] = float[](0, 8, 2, 10, 12, 4, 14, 6,
+                                           3, 11, 1, 9, 15, 7, 13, 5);
+            ivec2 pixel = ivec2(gl_FragCoord.xy) % 4;
+            displayColor += ((bayer[pixel.y * 4 + pixel.x] + 0.5) / 16.0 - 0.5) / 31.0;
+        }
+        displayColor = clamp(displayColor, 0.0, 1.0);
+        if ((params.retroEffects & 2u) != 0u) displayColor = floor(displayColor * 31.0 + 0.5) / 31.0;
+        // The final attachment encodes sRGB on write.
+        color = toLinear(displayColor);
+    }
 
     outColor = vec4(color, 1.0);
 }

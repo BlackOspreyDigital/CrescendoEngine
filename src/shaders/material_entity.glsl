@@ -1,8 +1,8 @@
 struct EntityData {
-    vec4 pos;
+    vec4 pos;   // w: road asphalt or terrain dirt tile size in meters.
     vec4 rot;
-    vec4 scale;
-    vec4 sphereBounds;
+    vec4 scale; // Road: w is signed course length for painted timing gates.
+    vec4 sphereBounds; // xyz: terrain grass/dirt texture IDs and grass tile size. w: planet radius.
     vec4 albedoTint;
     vec4 pbrParams;
     vec4 volumeParams;
@@ -11,6 +11,7 @@ struct EntityData {
     vec4 extendedPbr;
     vec4 alphaParams;
     vec4 volumeTextures;
+    vec4 emissive;
 };
 
 layout(std430, set = 0, binding = 2) readonly buffer ObjectBuffer {
@@ -21,6 +22,23 @@ layout(std430, set = 0, binding = 2) readonly buffer ObjectBuffer {
 const int ALPHA_LEGACY = 0;
 const int ALPHA_MASK = 2;
 const int ALPHA_BLEND = 3;
+const int ALPHA_DEPTH_BLEND = 4;
+// Treat nearly opaque mip samples as solid, allowing for block-compression rounding.
+const float SOLID_ALPHA = 0.98;
+
+#ifndef MATERIAL_TEXTURE_COUNT
+#define MATERIAL_TEXTURE_COUNT 100
+#endif
+
+vec3 materialEmission(EntityData ent, sampler2D textures[MATERIAL_TEXTURE_COUNT], vec2 uv0, vec2 uv1) {
+    vec3 radiance = ent.emissive.rgb;
+    int textureID = int(ent.emissive.w);
+    if (textureID > 0 && any(greaterThan(radiance, vec3(0.0)))) {
+        vec2 uv = (int(ent.alphaParams.w) & 64) != 0 ? uv1 : uv0;
+        radiance *= texture(textures[textureID], uv).rgb;
+    }
+    return radiance;
+}
 
 mat3 entityRotation(vec3 r) {
     vec3 c = cos(r);

@@ -18,22 +18,43 @@ namespace Crescendo {
 
     class AssetLoader {
     public:
-        // <-- 2. Swap RenderingServer* for IRenderer*
-        static void loadModel(IRenderer* renderer, const std::string& filePath, Scene* scene);
+        enum class GltfOrientation { ZUp, AsAuthored };
+        static void loadModel(IRenderer* renderer, const std::string& filePath, Scene* scene,
+            GltfOrientation orientation = GltfOrientation::ZUp);
+
+        // Bind saved primitives to existing entities, without instantiating the source scene.
+        static bool restoreModel(IRenderer* renderer, const std::string& filePath, Scene* scene,
+            const std::vector<CBaseEntity*>& entities);
+
+        using TextureIDs = MaterialTextureSource::TextureIDs;
+        static std::optional<TextureIDs> loadMaterialTextures(IRenderer* renderer, const MaterialTextureSource& source);
 
     private:
         struct MaterialTextures {
             int baseColor = 0;
+            int normal = 0;
+            int metallicRoughness = 0;
+            int occlusion = 0;
             int transmission = 0;
             int thickness = 0;
+            int emissive = 0;
         };
 
-        // <-- 3. Swap RenderingServer* for IRenderer*
-        static void loadGLTF(IRenderer* renderer, const std::string& filePath, Scene* scene);
+        struct MaterialRequest {
+            const MaterialTextureSource& source;
+            TextureIDs ids{};
+        };
+
+        static bool loadGLTF(IRenderer* renderer, const std::string& filePath, Scene* scene,
+            GltfOrientation orientation, const std::vector<CBaseEntity*>* restoreEntities = nullptr,
+            MaterialRequest* materialOnly = nullptr);
+        static bool bindGLTFPrimitive(IRenderer* renderer, const tinygltf::Model& model,
+            CBaseEntity& entity, const std::string& baseDir, const std::string& filePath, const std::string& modelKey, Scene* scene,
+            const RawMeshMap& rawMeshes, const std::vector<MaterialTextures>& textures);
         
         // <-- 4. Swap RenderingServer* for IRenderer*
         static void processGLTFNode(IRenderer* renderer, tinygltf::Model& model, tinygltf::Node& node,
-            CBaseEntity* parent, const std::string& baseDir, const std::string& filePath, Scene* scene,
+            CBaseEntity* parent, const std::string& baseDir, const std::string& filePath, const std::string& modelKey, Scene* scene,
             glm::mat4 parentMatrix, RawMeshMap& rawMeshes, const std::vector<MaterialTextures>& textures);
     };
 }

@@ -4,18 +4,21 @@
 #include "IO/SceneSerializer.hpp"
 
 #include "modules/gltf/AssetLoader.hpp"
-#include "controllers/RTSController.hpp"
-#include "core/Engine.hpp"
+#include "core/ProjectSession.hpp"
 #include "servers/audio/AudioServer.hpp"
 #include "imgui.h"
+#include "imgui_internal.h"
 #include "scene/BaseEntity.hpp"
 #include "scene/components/PointLightComponent.hpp"
 #include "scene/components/TransformComponent.hpp"    
 #include "scene/components/MeshRendererComponent.hpp" 
+#include "scene/components/RoadSplineComponent.hpp"
+#include "scene/components/TerrainComponent.hpp"
 #include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "modules/voxel/VoxelGenerator.hpp"
 #include "servers/rendering/RenderingServer.hpp"
 #include "servers/networking/NetworkingServer.hpp"
+#include "servers/physics/PhysicsServer.hpp"
 #include "scene/Scene.hpp"
 #include "src/IO/SceneManager.hpp"
 #include "servers/camera/Camera.hpp"
@@ -24,6 +27,9 @@
 #include "include/portable-file-dialogs.h" 
 #include "IO/SceneSerializer.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <streambuf>
 #include <filesystem>
@@ -44,6 +50,120 @@ namespace {
         return ImGui::ColorConvertFloat4ToU32(color);
     }
 
+    const char* HierarchyLabel(const CBaseEntity& entity) {
+        if (!entity.targetName.empty()) return entity.targetName.c_str();
+        if (entity.className == "prop_submesh") return "Mesh surface";
+        return entity.className.c_str();
+    }
+
+    void DrawHierarchyIcon(const CBaseEntity& entity, ImVec2 center) {
+        auto* draw = ImGui::GetWindowDrawList();
+        const float r = ImGui::GetFontSize() * 0.41f;
+        const auto pt = [&](float x, float y) { return ImVec2(center.x + r * x, center.y + r * y); };
+        const auto& type = entity.className;
+        const ImU32 accent = ImGui::GetColorU32(ImGuiCol_CheckMark);
+        const ImU32 neutral = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+        if (type == "road_spline") {
+            draw->AddLine(pt(-.85f, .8f), pt(0, -.55f), accent, 1.5f);
+            draw->AddLine(pt(0, -.55f), pt(.85f, -.2f), accent, 1.5f);
+            draw->AddCircleFilled(pt(-.85f, .8f), 1.9f, accent);
+            draw->AddCircleFilled(pt(.85f, -.2f), 1.9f, accent);
+        } else if (type == "landscape_terrain" || entity.roadTerrain) {
+            draw->AddTriangle(pt(-1, .65f), pt(-.1f, -.8f), pt(1, .65f), accent);
+        } else if (type == "light_probe") {
+            draw->AddQuad(pt(0, -1), pt(1, 0), pt(0, 1), pt(-1, 0), accent);
+            draw->AddCircleFilled(center, 1.35f, accent);
+        } else if (type.compare(0, 6, "light_") == 0 || type == "env_sky") {
+            draw->AddCircle(center, r * .46f, accent);
+            for (const auto& ray : {ImVec2(1, 0), ImVec2(0, 1), ImVec2(-1, 0), ImVec2(0, -1)})
+                draw->AddLine(pt(ray.x * .67f, ray.y * .67f), pt(ray.x, ray.y), accent);
+        } else if (entity.modelIndex >= 0) {
+            draw->AddRect(pt(-.83f, -.75f), pt(.83f, .75f), neutral, 1.0f);
+            draw->AddLine(pt(-.8f, .38f), pt(.43f, -.74f), neutral);
+        } else {
+            draw->AddCircle(center, r * .7f, neutral);
+            draw->AddCircleFilled(center, 1.2f, neutral);
+        }
+    }
+
+    void DrawLightGuide(const CBaseEntity& light, const Camera& camera, const glm::mat4& view,
+                        ImVec2 pos, ImVec2 size, ImVec4 color) {
+        const glm::vec3 origin(light.origin - camera.Position);
+        const glm::quat orientation = light.Rotation();
+        const glm::vec3 right = orientation * glm::vec3(1, 0, 0);
+        const glm::vec3 up = orientation * glm::vec3(0, 1, 0);
+        const glm::vec3 axis = orientation * glm::vec3(0, 0, -1);
+        const glm::mat4 viewProj = camera.GetProjectionMatrix(size.x / size.y) * view;
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+
+        const auto project = [&](const glm::vec4& clip) {
+            return ImVec2(pos.x + (0.5f + 0.5f * clip.x / clip.w) * size.x,
+                          pos.y + (0.5f - 0.5f * clip.y / clip.w) * size.y);
+        };
+        const auto line = [&](glm::vec4 a, glm::vec4 b, ImU32 tint) {
+            if (a.w < camera.nearClip && b.w < camera.nearClip) return;
+            if (a.w < camera.nearClip) a = glm::mix(a, b, (camera.nearClip - a.w) / (b.w - a.w));
+            if (b.w < camera.nearClip) b = glm::mix(b, a, (camera.nearClip - b.w) / (a.w - b.w));
+            draw->AddLine(project(a), project(b), tint);
+        };
+
+        constexpr int segments = 24;
+        const glm::vec4 apex = viewProj * glm::vec4(origin, 1.0f);
+        const auto ring = [&](float degrees, ImU32 tint, bool spokes) {
+            const float halfAngle = glm::radians(degrees);
+            const float radius = light.spotLight.range * glm::sin(halfAngle);
+            const glm::vec3 center = origin + axis * (light.spotLight.range * glm::cos(halfAngle));
+            glm::vec4 previous = viewProj * glm::vec4(center + radius * right, 1.0f);
+            for (int i = 1; i <= segments; ++i) {
+                const float angle = glm::two_pi<float>() * i / segments;
+                const glm::vec3 point = center + radius * (right * glm::cos(angle) + up * glm::sin(angle));
+                const glm::vec4 next = viewProj * glm::vec4(point, 1.0f);
+                line(previous, next, tint);
+                if (spokes && i % (segments / 4) == 0) line(apex, next, tint);
+                previous = next;
+            }
+        };
+
+        draw->PushClipRect(pos, ImVec2(pos.x + size.x, pos.y + size.y), true);
+        if (light.className == "light_probe") {
+            const glm::vec3 halfSize = glm::abs(light.scale) * 0.5f;
+            const auto box = [&](glm::vec3 extent, ImU32 tint) {
+                glm::vec4 corners[8];
+                for (int i = 0; i < 8; ++i) {
+                    const glm::vec3 offset(i & 1 ? extent.x : -extent.x,
+                                           i & 2 ? extent.y : -extent.y,
+                                           i & 4 ? extent.z : -extent.z);
+                    corners[i] = viewProj * glm::vec4(origin + orientation * offset, 1.0f);
+                }
+                for (int i = 0; i < 8; ++i) {
+                    for (int mask : {1, 2, 4}) {
+                        if (!(i & mask)) line(corners[i], corners[i | mask], tint);
+                    }
+                }
+            };
+            box(halfSize, ToImU32(color, light.ambientProbe.enabled ? 0.8f : 0.3f));
+            const float blend = light.ambientProbe.blendDistance;
+            if (light.ambientProbe.enabled && blend > 0.0f && glm::all(glm::greaterThan(halfSize, glm::vec3(blend)))) {
+                box(halfSize - glm::vec3(blend), ToImU32(color, 0.45f));
+            }
+        } else if (light.className == "light_area_rect") {
+            const auto x = right * (light.scale.x * 0.5f);
+            const auto y = up * (light.scale.y * 0.5f);
+            const glm::vec3 corners[] = {origin - x - y, origin + x - y, origin + x + y, origin - x + y};
+            const auto tint = ToImU32(color, 0.8f);
+            for (int i = 0; i < 4; ++i) {
+                line(viewProj * glm::vec4(corners[i], 1), viewProj * glm::vec4(corners[(i + 1) % 4], 1), tint);
+            }
+            line(apex, viewProj * glm::vec4(origin + axis, 1), tint);
+        } else {
+            ring(light.spotLight.outerCone, ToImU32(color, 0.8f), true);
+            if (light.spotLight.innerCone > 0.0f && light.spotLight.innerCone < light.spotLight.outerCone) {
+                ring(light.spotLight.innerCone, ToImU32(color, 0.45f), false);
+            }
+        }
+        draw->PopClipRect();
+    }
+
 }
 
 
@@ -62,7 +182,7 @@ namespace {
             if (c != traits_type::eof()) {
                 char ch = static_cast<char>(c);
                 if (ch == '\n') {
-                    AddLog(buffer, ImVec4(0.8f, 0.8f, 0.8f, 1.0f));
+                    AddLog(buffer, EditorThemeSystem::GetPalette().secondaryText);
                     buffer.clear();
                 } else {
                     buffer += ch;
@@ -215,8 +335,7 @@ namespace {
         ImGuiIO& io = ImGui::GetIO();
         io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 
-        EditorThemeSystem::Apply(activeTheme);
-        themeNeedsApply = false;
+        EditorThemeSystem::Apply();
 
         ImGui_ImplSDL2_InitForVulkan(window);
         
@@ -245,6 +364,8 @@ namespace {
     }
 
     void EditorUI::Shutdown(VkDevice device) {
+        ResetEditHistory();
+        historyScene = nullptr;
         vkDeviceWaitIdle(device);
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplSDL2_Shutdown(); 
@@ -263,15 +384,103 @@ namespace {
         }
     }
     
-    void EditorUI::Prepare(Scene* scene, SceneManager* sceneManager, Camera& camera, VkDescriptorSet viewportDescriptor, EngineState& engineState) {
-
-        // 1. Get the active scene from the manager
-        if (!sceneManager) return;
-        if (!scene) return;
-        if (themeNeedsApply) {
-            EditorThemeSystem::Apply(activeTheme);
-            themeNeedsApply = false;
+    void EditorUI::DrawMaterialSphere(const CBaseEntity& material) {
+        const float size = std::clamp(ImGui::GetContentRegionAvail().x, 1.0f, 256.0f);
+        if (!ImGui::IsRectVisible(ImVec2(size, size))) {
+            ImGui::Dummy(ImVec2(size, size));
+            return;
         }
+        ImGui::InvisibleButton("##MaterialOrbit", ImVec2(size, size));
+        if (ImGui::IsItemHovered() || ImGui::IsItemActive()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f)) {
+            const auto delta = ImGui::GetIO().MouseDelta;
+            materialYaw = std::remainder(materialYaw - delta.x * .012f, glm::two_pi<float>());
+            materialPitch = std::clamp(materialPitch + delta.y * .012f, -1.4f, 1.4f);
+        }
+        const auto image = rendererRef->requestMaterialSphere(material, materialYaw, materialPitch);
+        if (image) {
+            ImGui::GetWindowDrawList()->AddImage((ImTextureID)image, ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+        } else {
+            ImGui::GetWindowDrawList()->AddText(ImGui::GetItemRectMin(), ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                                               "Preview unavailable");
+        }
+        ImGui::SetItemTooltip("Drag to orbit the studio preview.");
+    }
+
+    void EditorUI::DrawChildMaterials(const CBaseEntity& entity) {
+        const auto* parent = entity.moveParent;
+        // Once a primitive is selected, keep its siblings accessible without selecting the parent again.
+        const auto& group = parent && (parent->modelPath.empty() || parent->modelPath == entity.modelPath)
+            ? *parent : entity;
+        if (group.children.empty()) return;
+        ImGui::SetNextItemWidth(-1.0f);
+        if (!ImGui::BeginCombo("##ChildMaterials", "Child Materials")) return;
+        const auto visitDraws = [&](auto&& visit, const CBaseEntity& owner) -> void {
+            for (const auto* child : owner.children) {
+                if (child->modelIndex >= 0) {
+                    ImGui::PushID(child->index);
+                    const auto& name = child->targetName.empty() ? owner.targetName : child->targetName;
+                    auto label = name.empty() ? child->className : name;
+                    if (child->modelMesh >= 0) {
+                        label += " - mesh " + std::to_string(child->modelMesh)
+                            + " / primitive " + std::to_string(child->modelPrimitive);
+                    }
+                    if (ImGui::Selectable(label.c_str(), child == &entity)) selectedObjectIndex = child->index;
+                    ImGui::PopID();
+                }
+                visit(visit, *child);
+            }
+        };
+        visitDraws(visitDraws, group);
+        ImGui::EndCombo();
+    }
+
+    void EditorUI::SetProjectRoot(const std::string& root) {
+        ResetEditHistory();
+        projectRoot = root;
+        assetRoot = root.empty() ? std::filesystem::path{} : std::filesystem::path(root) / "assets";
+        currentAssetDirectory = assetRoot;
+        treeAssetPath[0] = '\0';
+        activeTagPath.clear();
+        activeTagData.clear();
+        materialPresetPreviews.clear();
+        materialPresets.clear();
+        selectedMaterialPreset = -1;
+        materialPresetName[0] = '\0';
+        materialLibraryStatus.clear();
+        retroSettingsError = shadowSettingsError = false;
+        pendingRetroHeight = 0;
+        textureFilteringError = nullptr;
+    }
+
+    void EditorUI::ResetEditHistory() {
+        editHistory.Clear();
+        SelectRoad(nullptr);
+        SelectTerrain(nullptr);
+        terrainHistoryTargets.clear();
+        gradeTarget = nullptr;
+        selectedObjectIndex = -1;
+    }
+
+    void EditorUI::ApplyEditHistory(EditorCommandHistory::Direction direction) {
+        CancelTerrainStroke();
+        if (direction == EditorCommandHistory::Direction::Undo) {
+            if (editHistory.CanUndo() && !editHistory.Undo())
+                AddLog("Could not undo the last edit.");
+        } else {
+            if (editHistory.CanRedo() && !editHistory.Redo())
+                AddLog("Could not redo the next edit.");
+        }
+    }
+
+    void EditorUI::Prepare(Scene* scene, SceneManager* sceneManager, Camera& camera, VkDescriptorSet viewportDescriptor,
+                           EngineState& engineState, const ProjectFrame& projectFrame) {
+        if (!sceneManager) scene = nullptr;
+        if (historyScene != scene) {
+            ResetEditHistory();
+            historyScene = scene;
+        }
+        if (!scene) return;
 
         
         ImGui_ImplVulkan_NewFrame();
@@ -281,17 +490,52 @@ namespace {
         ImGuizmo::BeginFrame();
 
         ImGuiIO& io = ImGui::GetIO();
-        const EditorThemePalette& themePalette = EditorThemeSystem::GetPalette(activeTheme);
+        const EditorThemePalette& themePalette = EditorThemeSystem::GetPalette();
 
+        auto* project = projectFrame.project;
+        const auto* policy = projectFrame.policy;
+        auto* session = engineState == EngineState::Editor || !policy ? nullptr : project;
+        const bool projectFullscreen = session && policy->fullscreen;
+        const auto leavePlay = [&] {
+            if (runtimeOnly) {
+                SDL_Event event{};
+                event.type = SDL_QUIT;
+                SDL_PushEvent(&event);
+            } else {
+                engineState = EngineState::Editor;
+            }
+        };
 
-        // --- LOCK IMGUI MOUSE WHEN PLAYING ---
-        if (engineState == EngineState::Playing && !Crescendo::rtsModeGlobal) {
-            io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
-        } else {
+        if (projectFullscreen || runtimeOnly) {
             io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+            selectedObjectIndex = -1;
+            SelectRoad(nullptr);
+            SelectTerrain(nullptr);
+            const auto* viewport = ImGui::GetMainViewport();
+            const glm::vec2 position(viewport->Pos.x, viewport->Pos.y);
+            const glm::vec2 size(viewport->Size.x, viewport->Size.y);
+            ImGui::SetNextWindowPos(viewport->Pos);
+            ImGui::SetNextWindowSize(viewport->Size);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+            ImGui::Begin("##RuntimeView", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
+                                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs);
+            lastViewportSize = size;
+            ImGui::Image((ImTextureID)viewportDescriptor, viewport->Size);
+            if (session) session->DrawViewportOverlay(position, size, *ImGui::GetWindowDrawList());
+            ImGui::End();
+            ImGui::PopStyleVar();
+
+            if (!projectFullscreen && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) leavePlay();
+            if (session && session->DrawInterface(*scene, projectRoot, position, size, runtimeOnly)) leavePlay();
+            ImGui::Render();
+            return;
         }
 
-        
+        if (engineState == EngineState::Playing && session && policy->captureMouse)
+            io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+        else
+            io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+
         // --- HOTKEYS & STATE MANAGEMENT ---
         
 
@@ -306,6 +550,9 @@ namespace {
 
         // Toggle Pause Menu with 'ESC'
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            CancelTerrainStroke();
+            terrainSampling = false;
+            if (terrainTool == TerrainTool::Extend) terrainTool = TerrainTool::Sculpt;
             if (engineState == EngineState::Playing) {
                 engineState = EngineState::Paused;
                 showPauseMenu = true;
@@ -343,15 +590,43 @@ namespace {
             }
         }
 
+        const bool canUseHistory = engineState == EngineState::Editor && !io.WantTextInput;
+        using EditDirection = EditorCommandHistory::Direction;
+        if (engineState == EngineState::Editor) {
+            constexpr auto route = ImGuiInputFlags_RouteGlobal;
+            const bool undo = ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Z, route);
+            const bool redo = ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_Y, route);
+            const bool redoAlt = ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_Z, route);
+            if (canUseHistory) {
+                if (undo) ApplyEditHistory(EditDirection::Undo);
+                else if (redo || redoAlt) ApplyEditHistory(EditDirection::Redo);
+            }
+        }
+
         // CTRL + A Add Menu
-        if (ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && ImGui::IsKeyPressed(ImGuiKey_A)) {
+        if (!io.WantTextInput && ImGui::IsKeyDown(ImGuiKey_LeftCtrl) && ImGui::IsKeyPressed(ImGuiKey_A)) {
             ImGui::OpenPopup("AddEntityPopup");
         }
 
         if (ImGui::BeginPopup("AddEntityPopup")) {
             ImGui::TextDisabled("Add Entity...");
             ImGui::Separator();
-            
+
+            if (ImGui::MenuItem("Road Spline", nullptr, false, engineState == EngineState::Editor)) {
+                auto* ent = scene->CreateEntity("road_spline");
+                ent->targetName = "Road Spline";
+                ent->roughness = 1.0f;
+                ent->specularWeight = 0.2f;
+                ent->albedoColor = glm::vec3(0.65f);
+                ent->alphaMode = CBaseEntity::AlphaMode::Opaque;
+                selectedObjectIndex = ent->index;
+                SelectRoad(ent->AddComponent<RoadSplineComponent>(*rendererRef, *scene));
+                roadTool = RoadTool::Place;
+            }
+            if (ImGui::MenuItem("Landscape Terrain", nullptr, false, engineState == EngineState::Editor)) {
+                AddLandscapeTerrain(*scene, camera);
+            }
+
             if (ImGui::MenuItem("Empty Prop")) {
                 CBaseEntity* ent = scene->CreateEntity("prop_dynamic");
                 ent->targetName = "New Prop";
@@ -396,6 +671,34 @@ namespace {
                 selectedObjectIndex = scene->entities.size() - 1;
             }
             
+            if (ImGui::MenuItem("Spot Light")) {
+                CBaseEntity* spot = scene->CreateEntity("light_spot");
+                spot->targetName = "Spot Light";
+                spot->origin = camera.Position + glm::dvec3(camera.Front * 5.0f);
+                spot->emission = 12.0f;
+                selectedObjectIndex = spot->index;
+                mCurrentGizmoOperation = ImGuizmo::ROTATE;
+            }
+
+            if (ImGui::MenuItem("Rectangular Area Light")) {
+                auto* light = scene->CreateEntity("light_area_rect");
+                light->targetName = "Rectangular Area Light";
+                light->origin = camera.Position + glm::dvec3(camera.Front * 5.0f);
+                light->scale = glm::vec3(4.0f, 0.35f, 1.0f);
+                light->emission = 8.0f;
+                selectedObjectIndex = light->index;
+                mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
+            }
+
+            if (ImGui::MenuItem("Ambient Light Probe")) {
+                auto* probe = scene->CreateEntity("light_probe");
+                probe->targetName = "Ambient Light Probe";
+                probe->origin = camera.Position + glm::dvec3(camera.Front * 5.0f);
+                probe->scale = glm::vec3(6.0f, 6.0f, 4.0f);
+                selectedObjectIndex = probe->index;
+                mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
+            }
+
             if (ImGui::MenuItem("Directional Light (Sun)")) {
                 CBaseEntity* sun = scene->CreateEntity("light_directional");
                 sun->targetName = "Sun Light";
@@ -426,6 +729,11 @@ namespace {
                 }
             }
 
+            if (project && engineState == EngineState::Editor) {
+                if (auto* entity = project->DrawAddEntityMenu(*scene, *rendererRef))
+                    selectedObjectIndex = entity->index;
+            }
+
             if (ImGui::MenuItem("Network Manager")) {
                 CBaseEntity* netNode = scene->CreateEntity("node_network");
                 netNode->targetName = "Network Manager";
@@ -442,8 +750,27 @@ namespace {
         }
 
         // 2. DOCKSPACE & MENU
-        ImGuiID dockSpaceId = ImGui::GetID("MainDockSpace");
-        ImGui::DockSpaceOverViewport(dockSpaceId, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
+        const ImGuiID dockSpaceId = ImGui::GetID("MainDockSpace");
+        const auto* mainViewport = ImGui::GetMainViewport();
+        if (!ImGui::DockBuilderGetNode(dockSpaceId)) {
+            ImGui::DockBuilderAddNode(dockSpaceId, ImGuiDockNodeFlags_DockSpace);
+            ImGui::DockBuilderSetNodeSize(dockSpaceId, mainViewport->WorkSize);
+            ImGuiID center = dockSpaceId;
+            ImGuiID inspector = ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.26f, nullptr, &center);
+            const ImGuiID hierarchy = ImGui::DockBuilderSplitNode(inspector, ImGuiDir_Up, 0.42f, nullptr, &inspector);
+            const ImGuiID assets = ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.22f, nullptr, &center);
+            ImGui::DockBuilderDockWindow("Viewport", center);
+            ImGui::DockBuilderDockWindow("Scene Hierarchy", hierarchy);
+            ImGui::DockBuilderDockWindow("Inspector", inspector);
+            ImGui::DockBuilderDockWindow("Project", assets);
+            ImGui::DockBuilderFinish(dockSpaceId);
+        }
+        ImGui::DockSpaceOverViewport(dockSpaceId, mainViewport, ImGuiDockNodeFlags_PassthruCentralNode);
+
+        const auto loadSky = [&]() {
+            auto selection = pfd::open_file("Load Sky", ".", {"HDR Files", "*.hdr"}).result();
+            if (!selection.empty()) rendererRef->loadSkybox(selection[0], scene);
+        };
 
         if (ImGui::BeginMainMenuBar()) {
             if (ImGui::BeginMenu("File")) {
@@ -455,6 +782,8 @@ namespace {
                         Crescendo::AssetLoader::loadModel(rendererRef, path, scene);
                     }
                 }
+
+                if (ImGui::MenuItem("Load Sky...", nullptr, false, rendererRef && scene)) loadSky();
 
                 // Save Project
                 if (ImGui::MenuItem("Save Project", "Ctrl+S")) {
@@ -471,22 +800,28 @@ namespace {
                 }
 
                 // Load Project
-                if (ImGui::MenuItem("Load Project", "Ctrl+O")) {
+                if (ImGui::MenuItem("Load Project", "Ctrl+O", false, engineState == EngineState::Editor)) {
                     auto selection = pfd::open_file("Load Project", ".", std::vector<std::string>{ "JSON Map Files", "*.json" }).result();
                     if (!selection.empty()) {
-                        SceneSerializer serializer(scene, rendererRef);
-                        serializer.Deserialize(selection[0]);
+                        projectFrame.request = {ProjectRequest::Action::Open, std::move(selection[0])};
                     }
                 }
 
                 ImGui::Separator();
 
                 // Clear Scene
-                if (ImGui::MenuItem("Clear Scene")) {
-                    if (scene) scene->Clear();
+                if (ImGui::MenuItem("Clear Scene", nullptr, false, engineState == EngineState::Editor)) {
+                    ResetEditHistory();
+                    if (scene->physics) scene->physics->ClearEntityBodies();
+                    scene->Clear();
                 }
 
                 ImGui::Separator();
+
+                if (ImGui::MenuItem("Close Project", nullptr, false,
+                                    engineState == EngineState::Editor && !projectRoot.empty())) {
+                    projectFrame.request = {ProjectRequest::Action::Close, {}};
+                }
 
                 if (ImGui::MenuItem("Exit", "Alt+F4")) {
                     SDL_Event quit_event; quit_event.type = SDL_QUIT; SDL_PushEvent(&quit_event);
@@ -494,6 +829,12 @@ namespace {
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Edit")) {
+                if (ImGui::MenuItem("Undo", "Ctrl+Z", false, canUseHistory && editHistory.CanUndo()))
+                    ApplyEditHistory(EditDirection::Undo);
+                if (ImGui::MenuItem("Redo", "Ctrl+Y / Ctrl+Shift+Z", false, canUseHistory && editHistory.CanRedo()))
+                    ApplyEditHistory(EditDirection::Redo);
+                ImGui::Separator();
+                ImGui::MenuItem("Project Settings", nullptr, &showProjectSettingsWindow);
                 if (ImGui::MenuItem("Deselect All", "Esc")) { selectedObjectIndex = -1; }
                 ImGui::EndMenu();
             }
@@ -501,17 +842,6 @@ namespace {
                 ImGui::MenuItem("Engine Settings", nullptr, &showSettingsWindow);
                 ImGui::MenuItem("Console", nullptr, &showConsole);
                 ImGui::MenuItem("Audio Synthesizer", nullptr, &showAudioSynthWindow);
-                if (ImGui::BeginMenu("Theme")) {
-                    if (ImGui::MenuItem("Classic", nullptr, activeTheme == EditorTheme::Classic)) {
-                        activeTheme = EditorTheme::Classic;
-                        themeNeedsApply = true;
-                    }
-                    if (ImGui::MenuItem("Phosphor", nullptr, activeTheme == EditorTheme::Phosphor)) {
-                        activeTheme = EditorTheme::Phosphor;
-                        themeNeedsApply = true;
-                    }
-                    ImGui::EndMenu();
-                }
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Help")) {
@@ -580,9 +910,11 @@ namespace {
         ImGui::SameLine();
 
         if (isPaused) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
+        ImGui::BeginDisabled(isStopped);
         if (ImGui::Button("Pause")) {
             engineState = EngineState::Paused;
         }
+        ImGui::EndDisabled();
         if (isPaused) ImGui::PopStyleColor();
         ImGui::SameLine();
 
@@ -609,7 +941,8 @@ namespace {
             ImGui::Image((ImTextureID)viewportDescriptor, viewportSize);
         }
 
-        // Scene manager access
+        // Keep the rendered scene alive through this frame if its tab closes.
+        std::shared_ptr<Scene> closingRenderedScene;
         if (ImGui::BeginTabBar("SceneTabs", ImGuiTabBarFlags_Reorderable | ImGuiTabBarFlags_AutoSelectNewTabs)) {
 
             // Loop through all currently open scenes
@@ -622,12 +955,15 @@ namespace {
                 if (ImGui::BeginTabItem(openScene->name.c_str(), &isOpen, flags)) {
                     if (sceneManager->GetActiveScene() != openScene) {
                         sceneManager->SetActiveScene(openScene);
-                        selectedObjectIndex = -1;
+                        ResetEditHistory();
                     }
                     ImGui::EndTabItem();
                 }
             
                 if (!isOpen) {
+                    if (openScene.get() == scene) closingRenderedScene = openScene;
+                    if (sceneManager->GetActiveScene() == openScene || closingRenderedScene == openScene)
+                        ResetEditHistory();
                     sceneManager->CloseScene(openScene);
                 }
             }
@@ -636,6 +972,7 @@ namespace {
             if (ImGui::TabItemButton("+", ImGuiTabItemFlags_Trailing | ImGuiTabItemFlags_NoTooltip)) {
                 auto newTab = sceneManager->CreateScene("New Prefab");
                 sceneManager->SetActiveScene(newTab);
+                ResetEditHistory();
             }
         
             ImGui::EndTabBar();
@@ -693,8 +1030,27 @@ namespace {
         */
 
         // --- GIZMOS ---
-        // Hide the gizmo entirely if we are playtesting
-        if (engineState == EngineState::Editor && viewportSize.x > 0 && viewportSize.y > 0 && scene) {
+        // Hide authoring handles entirely if we are playtesting.
+        const auto selectedEntity = [&]() -> CBaseEntity* {
+            if (engineState != EngineState::Editor || selectedObjectIndex < 0 ||
+                selectedObjectIndex >= static_cast<int>(scene->entities.size())) return nullptr;
+            return scene->entities[selectedObjectIndex];
+        };
+        const auto syncTerrainSelection = [&]() {
+            auto* entity = selectedEntity();
+            SelectTerrain(entity ? entity->GetComponent<TerrainComponent>() : nullptr);
+        };
+        auto* viewportEntity = selectedEntity();
+        SelectTerrain(viewportEntity ? viewportEntity->GetComponent<TerrainComponent>() : nullptr);
+        auto* viewportRoad = viewportEntity ? viewportEntity->GetComponent<RoadSplineComponent>() : nullptr;
+        SelectRoad(viewportRoad);
+        if (viewportSize.x <= 0 || viewportSize.y <= 0) {
+            CancelTerrainStroke();
+        } else if (viewportRoad) {
+            DrawRoadViewport(*viewportRoad, *scene, camera, viewportPos, viewportSize);
+        } else if (selectedTerrain) {
+            DrawTerrainViewport(*scene, *selectedTerrain, camera, viewportPos, viewportSize);
+        } else if (engineState == EngineState::Editor) {
             ImGuizmo::SetOrthographic(false);
             ImGuizmo::SetDrawlist(ImGui::GetWindowDrawList());
             ImGuizmo::SetRect(viewportPos.x, viewportPos.y, viewportSize.x, viewportSize.y);
@@ -710,9 +1066,8 @@ namespace {
                 CBaseEntity* ent = scene->entities[selectedObjectIndex];
                 
                 // 3. Hide the physical gizmo for global entities that don't need a transform
-                bool isGlobalEntity = (ent->className == "env_sky" || ent->className == "node_network");
-
-                if (ent && !isGlobalEntity) {
+                if (ent && ent->className != "env_sky" && ent->className != "node_network") {
+                    const bool isSpot = ent->className == "light_spot";
                     
                     // 4. Calculate 64-bit camera-relative position before downcasting
                     glm::vec3 relativePos = glm::vec3(ent->origin - camera.Position);
@@ -722,21 +1077,24 @@ namespace {
                     model = glm::rotate(model, glm::radians(ent->angles.z), glm::vec3(0, 0, 1));
                     model = glm::rotate(model, glm::radians(ent->angles.y), glm::vec3(0, 1, 0));
                     model = glm::rotate(model, glm::radians(ent->angles.x), glm::vec3(1, 0, 0));
-                    model = glm::scale(model, ent->scale);
+                    if (!isSpot) model = glm::scale(model, ent->scale);
 
-                    ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(gizmoProj), 
-                                         mCurrentGizmoOperation, mCurrentGizmoMode, glm::value_ptr(model));
-
-                    if (ImGuizmo::IsUsing()) {
+                    if ((!isSpot || mCurrentGizmoOperation != ImGuizmo::SCALE) &&
+                        ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(gizmoProj),
+                                            mCurrentGizmoOperation, mCurrentGizmoMode, glm::value_ptr(model))) {
                         float newTranslation[3], newRotation[3], newScale[3];
                         ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(model), newTranslation, newRotation, newScale);
 
                         // 5. Promote the 32-bit camera-relative translation back up to 64-bit absolute world space
                         ent->origin = camera.Position + glm::dvec3(newTranslation[0], newTranslation[1], newTranslation[2]);
                         ent->angles = glm::make_vec3(newRotation);
-                        ent->scale  = glm::make_vec3(newScale);
+                        if (!isSpot) ent->scale = glm::make_vec3(newScale);
                     }
-                } 
+                    const bool isArea = ent->className == "light_area_rect";
+                    if (isSpot || isArea || ent->className == "light_probe") {
+                        DrawLightGuide(*ent, camera, view, viewportPos, viewportSize, themePalette.selected);
+                    }
+                }
             } 
         }
 
@@ -751,76 +1109,110 @@ namespace {
                     Crescendo::AssetLoader::loadModel(rendererRef, path, scene);
 
                     if (scene->entities.size() > priorCount) {
-                        selectedObjectIndex = scene->entities.size() - 1;
-                        // Place it in front of the camera
-                        scene->entities[selectedObjectIndex]->origin = camera.Position + glm::dvec3(camera.Front * 5.0f);
+                        selectedObjectIndex = priorCount;
+                        // Move the whole import, including lights, by the same offset.
+                        const glm::dvec3 offset = camera.Position + glm::dvec3(camera.Front * 5.0f)
+                            - scene->entities[priorCount]->origin;
+                        for (size_t i = priorCount; i < scene->entities.size(); ++i) {
+                            auto* imported = scene->entities[i];
+                            imported->origin += offset;
+                            if (scene->physics) {
+                                scene->physics->ResetBody(imported->index, imported->origin, imported->angles);
+                            }
+                        }
                     }
                 }
             }
             ImGui::EndDragDropTarget();
         }
-        if ((engineState == EngineState::Playing || engineState == EngineState::Paused) && Crescendo::activeRTSControllerGlobal) {
-            Crescendo::activeRTSControllerGlobal->DrawViewportOverlays(viewportPos, viewportSize, ImGui::GetWindowDrawList());
-        }
+        const glm::vec2 position(viewportPos.x, viewportPos.y);
+        const glm::vec2 size(viewportSize.x, viewportSize.y);
+        if (session && engineState != EngineState::Editor)
+            session->DrawViewportOverlay(position, size, *ImGui::GetWindowDrawList());
 
         ImGui::End(); // Closes "Viewport"
         ImGui::PopStyleVar();
         ImGui::PopStyleColor();
-        if ((engineState == EngineState::Playing || engineState == EngineState::Paused) && Crescendo::activeRTSControllerGlobal) {
-            Crescendo::activeRTSControllerGlobal->DrawHUD(viewportPos, viewportSize);
-        }
+        if (session && engineState != EngineState::Editor &&
+            session->DrawInterface(*scene, projectRoot, position, size, runtimeOnly)) leavePlay();
 
         // --- 4. HIERARCHY & INSPECTOR ---
         
-        ImGui::Begin("Scene Hierarchy");
-
-        if (scene) {
-            struct EntityGroup {
-                std::string name;
-                std::vector<size_t> indices;
-            };
-
-            std::vector<EntityGroup> groups;
-            std::unordered_map<std::string, size_t> groupMap;
-
-            for (size_t i = 0; i < scene->entities.size(); i++) {
-                CBaseEntity* ent = scene->entities[i];
-                if (!ent) continue;
-                std::string key = ent->targetName.empty() ? ("Entity (" + ent->className + ")") : ent->targetName;
-                if (groupMap.find(key) == groupMap.end()) {
-                    groupMap[key] = groups.size();
-                    groups.push_back({ key, { i } });
-                } else {
-                    groups[groupMap[key]].indices.push_back(i);
-                }
+        if (ImGui::Begin("Scene Hierarchy")) {
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::InputTextWithHint("##HierarchySearch", "Search objects...", hierarchyFilter.InputBuf,
+                                         IM_ARRAYSIZE(hierarchyFilter.InputBuf),
+                                         ImGuiInputTextFlags_EscapeClearsAll)) {
+                hierarchyFilter.Build();
             }
-
-            auto DrawEntityItem = [&](size_t i, const std::string& displayLabel) {
-                CBaseEntity* ent = scene->entities[i];
-                if (!ent) return;
-                ImGui::PushID((int)i);
-                if (ImGui::Selectable(displayLabel.c_str(), selectedObjectIndex == (int)i)) {
-                    selectedObjectIndex = (int)i;
+            ImGui::Separator();
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(6, 1));
+            const bool showRows = ImGui::BeginChild("Hierarchy Rows");
+            if (scene && showRows) {
+            const bool searching = hierarchyFilter.IsActive();
+            const size_t entityCount = scene->entities.size();
+            std::vector<bool> matches;
+            if (searching) {
+                matches.resize(entityCount);
+                for (auto* entity : scene->entities) {
+                    if (!entity || !hierarchyFilter.PassFilter(HierarchyLabel(*entity))) continue;
+                    for (auto* ancestor = entity; ancestor && !matches[ancestor->index]; ancestor = ancestor->moveParent)
+                        matches[ancestor->index] = true;
                 }
+                // Opening search results must not overwrite the ordinary tree's expansion state.
+                ImGui::PushID("Search results");
+            }
+            const auto visible = [&](const CBaseEntity* entity) { return !searching || matches[entity->index]; };
+            int deleteIndex = -1;
+            const auto drawEntity = [&](const auto& self, CBaseEntity* ent) -> void {
+                const int i = ent->index;
+                const char* displayLabel = HierarchyLabel(*ent);
+                ImGui::PushID(ent);
+                const bool branch = std::any_of(ent->children.begin(), ent->children.end(), visible);
+                constexpr auto rowFlags = ImGuiTreeNodeFlags_SpanFullWidth | ImGuiTreeNodeFlags_OpenOnArrow |
+                    ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_FramePadding;
+                auto flags = rowFlags | (branch ? 0 : ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_NoTreePushOnOpen);
+                if (selectedObjectIndex == i) flags |= ImGuiTreeNodeFlags_Selected;
+                if (searching && branch) ImGui::SetNextItemOpen(true, ImGuiCond_Always);
+                const ImVec2 start = ImGui::GetCursorScreenPos();
+                const bool open = ImGui::TreeNodeEx("Object", flags, "   %s", displayLabel);
+                const auto padding = ImGui::GetStyle().FramePadding;
+                const float font = ImGui::GetFontSize();
+                const float iconSpace = ImGui::CalcTextSize("   ").x;
+                DrawHierarchyIcon(*ent, {start.x + font + 2 * padding.x + iconSpace * .4f,
+                                         start.y + padding.y + font * .5f});
+                if ((ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) ||
+                    (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Enter, false)))
+                    selectedObjectIndex = i;
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                    ImGui::SetTooltip("%s\n%s  #%d", displayLabel, ent->className.c_str(), i);
 
                 // --- RIGHT-CLICK CONTEXT MENU ---
                 if (ImGui::BeginPopupContextItem()) {
                     selectedObjectIndex = (int)i;
-                    ImGui::TextDisabled("%s", displayLabel.c_str());
+                    ImGui::TextDisabled("%s", displayLabel);
                     ImGui::Separator();
 
-                    if (ImGui::MenuItem("Duplicate", "Ctrl+D")) {
+                    if (ImGui::MenuItem("Duplicate", "Ctrl+D", false,
+                                        ent->className != "road_spline" && !ent->HasComponent<TerrainComponent>())) {
                         CBaseEntity* orig = scene->entities[i];
                         CBaseEntity* clone = scene->CreateEntity(orig->className);
                         clone->targetName = orig->targetName + " (Copy)";
                         clone->modelIndex = orig->modelIndex;
+                        clone->modelPath = orig->modelPath;
+                        clone->modelMesh = orig->modelMesh;
+                        clone->modelPrimitive = orig->modelPrimitive;
                         clone->textureID  = orig->textureID;
+                        clone->materialTextureOverrides = orig->materialTextureOverrides;
+                        clone->materialTextureSource = orig->materialTextureSource;
                         clone->assetPath  = orig->assetPath;
                         clone->origin = orig->origin;
                         clone->angles = orig->angles;
                         clone->scale  = orig->scale;
                         clone->albedoColor = orig->albedoColor;
                         clone->emission    = orig->emission;
+                        clone->spotLight = orig->spotLight;
+                        clone->ambientProbe = orig->ambientProbe;
                         clone->roughness   = orig->roughness;
                         clone->metallic    = orig->metallic;
                         clone->alpha       = orig->alpha;
@@ -831,7 +1223,10 @@ namespace {
                         clone->materialUV1 = orig->materialUV1;
                         clone->transmissionTextureID = orig->transmissionTextureID;
                         clone->thicknessTextureID = orig->thicknessTextureID;
+                        clone->emissiveRadiance = orig->emissiveRadiance;
+                        clone->emissiveTextureID = orig->emissiveTextureID;
                         clone->transmission = orig->transmission;
+                        clone->fastGlass = orig->fastGlass;
                         clone->thickness = orig->thickness;
                         clone->ior         = orig->ior;
                         clone->attenuationColor = orig->attenuationColor;
@@ -839,6 +1234,8 @@ namespace {
                         clone->normalStrength = orig->normalStrength;
                         clone->normalTextureID = orig->normalTextureID;
                         clone->ormTextureID = orig->ormTextureID;
+                        clone->occlusionTextureID = orig->occlusionTextureID;
+                        clone->occlusionStrength = orig->occlusionStrength;
                         clone->clearcoat = orig->clearcoat;
                         clone->clearcoatRoughness = orig->clearcoatRoughness;
                         clone->sheen = orig->sheen;
@@ -853,42 +1250,67 @@ namespace {
                     }
                     
                     ImGui::PushStyleColor(ImGuiCol_Text, themePalette.warning);
-                    if (ImGui::MenuItem("Delete", "Del")) {
-                        scene->DeleteEntity(i);
-                        selectedObjectIndex = -1;
-                    }
+                    if (ImGui::MenuItem("Delete", nullptr)) deleteIndex = static_cast<int>(i);
                     ImGui::PopStyleColor();
 
                     ImGui::EndPopup();
                 }
 
+                if (open && branch) {
+                    for (auto* child : ent->children) {
+                        if (visible(child)) self(self, child);
+                    }
+                    ImGui::TreePop();
+                }
                 ImGui::PopID();
             };
 
-            for (const auto& grp : groups) {
-                if (grp.indices.size() == 1) {
-                    DrawEntityItem(grp.indices[0], grp.name);
-                } else {
-                    std::string header = grp.name + " (" + std::to_string(grp.indices.size()) + ")";
-                    if (ImGui::TreeNode(header.c_str())) {
-                        for (size_t idx = 0; idx < grp.indices.size(); ++idx) {
-                            size_t entIdx = grp.indices[idx];
-                            std::string subLabel = grp.name + " [" + std::to_string(idx) + "]";
-                            DrawEntityItem(entIdx, subLabel);
-                        }
-                        ImGui::TreePop();
-                    }
-                }
+            bool any = false;
+            for (size_t i = 0; i < entityCount; ++i) {
+                auto* ent = scene->entities[i];
+                if (!ent || ent->moveParent || !visible(ent)) continue;
+                drawEntity(drawEntity, ent);
+                any = true;
             }
+            if (!any) ImGui::TextDisabled("%s", searching ? "No matching objects" : "No scene objects");
+            if (searching) ImGui::PopID();
+
+            // Deleting compacts entity indices, so wait until the tree has been drawn.
+            if (deleteIndex >= 0) {
+                SelectRoad(nullptr);
+                SelectTerrain(nullptr);
+                auto* target = scene->entities[deleteIndex];
+                if (gradeTarget == target) gradeTarget = nullptr;
+                if (auto* terrain = target->GetComponent<TerrainComponent>()) {
+                    DeleteTerrainTile(*scene, *terrain, true);
+                } else {
+                    editHistory.ForgetTarget(target);
+                    scene->DeleteEntity(deleteIndex);
+                }
+                selectedObjectIndex = -1;
+            }
+            }
+            ImGui::EndChild();
+            ImGui::PopStyleVar();
         }
         ImGui::End();
 
         // --- THE NEW COMPONENT-STYLE INSPECTOR ---
         ImGui::Begin("Inspector");
-        
+        syncTerrainSelection();
+        FinishTerrainStroke();
+
         if (selectedObjectIndex >= 0 && scene && selectedObjectIndex < (int)scene->entities.size()) {
             CBaseEntity* ent = scene->entities[selectedObjectIndex];
-            if (ent) {
+            auto* road = ent ? ent->GetComponent<RoadSplineComponent>() : nullptr;
+            auto* terrain = ent ? ent->GetComponent<TerrainComponent>() : nullptr;
+            if (terrain) {
+                if (engineState == EngineState::Editor)
+                    DrawTerrainInspector(*terrain, camera);
+            } else if (road && engineState == EngineState::Editor) {
+                SelectRoad(road);
+                DrawRoadInspector(*road, *scene, camera);
+            } else if (ent && !road) {
                 // --- 1. ENTITY HEADER ---
                 bool active = true; 
                 ImGui::Checkbox("##Active", &active);
@@ -904,6 +1326,7 @@ namespace {
                 }
                 ImGui::PopItemWidth();
 
+                DrawChildMaterials(*ent);
                 ImGui::Separator();
                 ImGui::Spacing();
 
@@ -965,22 +1388,124 @@ namespace {
                         ImGui::TextDisabled("Note: Network ID must match on both clients.");
                     }
                 }
+                if (engineState == EngineState::Editor && scene->physics && ent->modelIndex >= 0) {
+                    const auto body = scene->physics->entityBodyMap.find(ent->index);
+                    if (body != scene->physics->entityBodyMap.end() &&
+                        scene->physics->bodyInterface->GetMotionType(body->second) == JPH::EMotionType::Static) {
+                        ImGui::Checkbox("Road Terrain", &ent->roadTerrain);
+                        ImGui::SetItemTooltip("Allow road placement and Fit to Terrain to sample this static mesh.");
+                        if (ent->roadTerrain) DrawFlatGroundConversion(*ent, *scene);
+                    }
+                }
                 // --- TRANSFORM (Fallback if no TransformComponent attached) ---
-                if (!ent->HasComponent<TransformComponent>()) {
+                if (!ent->HasComponent<TransformComponent>() && !ent->HasComponent<TerrainComponent>()) {
                     if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
                         glm::vec3 tempOrigin = glm::vec3(ent->origin);
                         if (ImGui::DragFloat3("Position", glm::value_ptr(tempOrigin), 0.1f)) {
                             ent->origin = glm::dvec3(tempOrigin);
                         }
                         ImGui::DragFloat3("Rotation", glm::value_ptr(ent->angles), 1.0f);
-                        ImGui::DragFloat3("Scale",    glm::value_ptr(ent->scale), 0.1f);
+                        if (ent->className != "light_spot" && ent->className != "light_area_rect" &&
+                            ent->className != "light_probe") {
+                            ImGui::DragFloat3("Scale", glm::value_ptr(ent->scale), 0.1f);
+                        }
                         ImGui::Spacing();
                     }
                 }
 
-                // --- MATERIAL & BSDF PROPERTIES (Fallback if no MeshRendererComponent attached) ---
-                if (!ent->HasComponent<MeshRendererComponent>()) {
+                // Sky settings belong to the atmosphere inspector, not the mesh BSDF.
+                if (ent->className == "light_spot") {
+                    if (ImGui::CollapsingHeader("Spot Light", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
+                        auto& spot = ent->spotLight;
+                        ImGui::ColorEdit3("Color", glm::value_ptr(ent->albedoColor));
+                        ImGui::DragFloat("Intensity", &ent->emission, 0.1f, 0.0f, FLT_MAX, "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::DragFloat("Range", &spot.range, 0.1f, SpotLightSettings::minRange, FLT_MAX,
+                                         "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::SliderFloat("Inner Cone", &spot.innerCone, 0.0f, spot.outerCone,
+                                           "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::SliderFloat("Outer Cone", &spot.outerCone,
+                                           std::max(spot.innerCone, SpotLightSettings::minOuterCone),
+                                           SpotLightSettings::maxOuterCone, "%.1f deg", ImGuiSliderFlags_AlwaysClamp);
+                    }
+                } else if (ent->className == "light_area_rect") {
+                    if (ImGui::CollapsingHeader("Rectangular Area Light",
+                                              ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
+                        ImGui::ColorEdit3("Color", glm::value_ptr(ent->albedoColor));
+                        ImGui::DragFloat("Intensity", &ent->emission, 0.1f, 0.0f, FLT_MAX,
+                                         "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::DragFloat("Width", &ent->scale.x, 0.02f, 0.01f, FLT_MAX,
+                                         "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::DragFloat("Height", &ent->scale.y, 0.02f, 0.01f, FLT_MAX,
+                                         "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::Checkbox("Cast Shadows", &ent->areaLightCastsShadow);
+                        ImGui::SetItemTooltip("Uses visibility from this emitter's center.");
+                        if (ImGui::Button("Enable Shadows on All Rectangles")) {
+                            for (auto* other : scene->entities) {
+                                if (other && other->className == "light_area_rect") other->areaLightCastsShadow = true;
+                            }
+                        }
+                    }
+                } else if (ent->className == "light_probe") {
+                    if (ImGui::CollapsingHeader("Ambient Light Probe",
+                                              ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
+                        auto& probe = ent->ambientProbe;
+                        ImGui::Checkbox("Enabled", &probe.enabled);
+#ifndef __EMSCRIPTEN__
+                        ImGui::Checkbox("Shelter from Weather", &probe.weatherShelter);
+                        ImGui::SetItemTooltip("Blocks rain and keeps surfaces dry inside this box, independent of ambient lighting.");
+#endif
+                        ImGui::ColorEdit3("Diffuse Tint", glm::value_ptr(ent->albedoColor));
+                        ImGui::DragFloat("Diffuse Intensity", &probe.intensity, 0.01f, 0.0f, 4.0f,
+                                         "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::DragFloat("Sky Reflection", &probe.skyReflection, 0.01f, 0.0f, 2.0f,
+                                         "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::SetItemTooltip("1 keeps the sky reflection unchanged. Direct lights are unaffected.");
+                        ImGui::DragFloat3("Box Size", glm::value_ptr(ent->scale), 0.1f, 0.01f, FLT_MAX,
+                                          "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        const glm::vec3 halfSize = glm::abs(ent->scale) * 0.5f;
+                        const float maxBlend = std::min({halfSize.x, halfSize.y, halfSize.z});
+                        float blend = std::min(probe.blendDistance, maxBlend);
+                        ImGui::BeginDisabled(maxBlend == 0.0f);
+                        if (ImGui::DragFloat("Edge Fade", &blend, 0.05f, 0.0f, maxBlend,
+                                             "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+                            probe.blendDistance = blend;
+                        }
+                        ImGui::EndDisabled();
+                        ImGui::SetItemTooltip("Distance to fade inward from each face. Zero makes a hard edge.");
+                        int active = 0;
+#ifndef __EMSCRIPTEN__
+                        int shelters = 0;
+#endif
+                        for (const auto* other : scene->entities) {
+                            if (!other || other->className != "light_probe" ||
+                                !glm::all(glm::greaterThan(glm::abs(other->scale), glm::vec3(0.0f)))) continue;
+                            active += other->ambientProbe.enabled;
+#ifndef __EMSCRIPTEN__
+                            shelters += other->ambientProbe.weatherShelter;
+#endif
+                            if (other != ent) continue;
+                            if (probe.enabled && active > AmbientProbeSettings::maxActive)
+                                ImGui::TextUnformatted("Ambient probe limit reached; this probe does not affect lighting.");
+#ifndef __EMSCRIPTEN__
+                            if (probe.weatherShelter && shelters > AmbientProbeSettings::maxShelters)
+                                ImGui::TextUnformatted("Weather shelter limit reached; this box does not block weather.");
+#endif
+                            break;
+                        }
+                        ImGui::TextDisabled("Uses the current sky; no cubemap bake.");
+                    }
+                } else if (ent->className != "env_sky" &&
+                           (ent->modelIndex >= 0 || ent->HasComponent<Crescendo::Voxel::VoxelPlanetComponent>())) {
                     if (ImGui::CollapsingHeader("Material (BSDF & PBR)", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
+                        if (ent->modelMesh >= 0) {
+                            ImGui::TextDisabled("Mesh %d / primitive %d", ent->modelMesh, ent->modelPrimitive);
+                            ImGui::SetItemTooltip("Edits this draw only. Surfaces baked into the same primitive share these values.");
+                        }
+                        if (ent->modelIndex >= 0) {
+                            if (ent->modelMesh >= 0) DrawMaterialLibrary(*ent);
+                            DrawMaterialSphere(*ent);
+                        }
+                        DrawMaterialTextures(*ent);
                         MeshRendererComponent::DrawMaterialInspector(*ent);
                         ImGui::Spacing();
                     }
@@ -988,7 +1513,8 @@ namespace {
 
                 // --- 3. DYNAMIC COMPONENTS ---
                 for (auto& comp : ent->components) {
-                    if (comp->GetName() == "Procedural Planet") continue;
+                    if (comp->GetName() == "Procedural Planet" ||
+                        dynamic_cast<const MeshRendererComponent*>(comp.get())) continue;
                     
                     ImGui::PushID(comp.get());
                     
@@ -1004,24 +1530,59 @@ namespace {
                 // Atmosphere & Skybox
                 if (ent->className == "env_sky") {
                     if (ImGui::CollapsingHeader("Atmosphere (Skybox)", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
-                        // ... (SkyType Combo Box) ...
+                        const char* skyTypes[] = {"Solid Color", "Procedural", "HDR Map"};
+                        int skyType = static_cast<int>(scene->environment.skyType);
+                        if (ImGui::Combo("Sky Type", &skyType, skyTypes, IM_ARRAYSIZE(skyTypes))) {
+                            if (skyType == static_cast<int>(SkyType::HDRMap)) {
+                                if (rendererRef) loadSky();
+                            } else {
+                                scene->environment.skyType = static_cast<SkyType>(skyType);
+                            }
+                        }
 
                         if (scene->environment.skyType == SkyType::SolidColor) {
                             ImGui::ColorEdit3("Background Color", glm::value_ptr(ent->albedoColor));
                         }
                         else if (scene->environment.skyType == SkyType::Procedural) {
+                            auto& env = scene->environment;
                             ImGui::ColorEdit3("Zenith Color", glm::value_ptr(ent->albedoColor));
                             ImGui::ColorEdit3("Horizon Color", glm::value_ptr(ent->attenuationColor));
-                            ImGui::SliderFloat("Sun Intensity", &ent->emission, 0.0f, 10.0f);
-                        }
-                        else if (scene->environment.skyType == SkyType::HDRMap) {
-                            if (ImGui::Button("Load New HDR...")) {
-                                auto selection = pfd::open_file("Select HDR", ".", std::vector<std::string>{"HDR Files", "*.hdr"}).result();
-                                if (!selection.empty()) {
-                                    rendererRef->loadSkybox(selection[0], scene);
+                            ImGui::SliderFloat("Sun Intensity", &env.sunIntensity, 0.0f, 10.0f);
+#ifndef __EMSCRIPTEN__
+                            ImGui::Checkbox("Time of Day Lighting", &env.enableTimeOfDay);
+                            if (env.enableTimeOfDay) {
+                                ImGui::SliderFloat("Time of Day", &env.timeOfDayHours, 0.0f, 24.0f, "%.2f h");
+                                ImGui::TextDisabled("Sunset near 18 h");
+                            }
+                            ImGui::Checkbox("Scrolling Clouds", &env.enableSkyClouds);
+                            ImGui::SetItemTooltip("World-space cloud layers for the procedural sky.");
+                            if (env.enableSkyClouds) {
+                                const char* types[] = {"Mixed", "Cumulus", "Stratus", "Cirrus", "Overcast", "Storm"};
+                                int type = static_cast<int>(env.skyCloudType);
+                                if (ImGui::Combo("Cloud Type", &type, types, IM_ARRAYSIZE(types)))
+                                    env.skyCloudType = static_cast<SkyCloudType>(type);
+                                auto& clouds = env.skyCloudControls;
+                                constexpr auto clampSlider = ImGuiSliderFlags_AlwaysClamp;
+                                ImGui::SliderFloat("Cloud Coverage", &clouds.coverage, 0.0f, SkyCloudControls::maxCoverage, "%.2fx", clampSlider);
+                                ImGui::SetItemTooltip("Controls how much of the sky is occupied relative to the preset.");
+                                ImGui::SliderFloat("Cloud Opacity", &clouds.opacity, 0.0f, 1.0f, "%.2f", clampSlider);
+                                ImGui::SetItemTooltip("Fades clouds and their shadows and reflections without changing rain intensity.");
+                                ImGui::SliderFloat("Cloud Size", &clouds.size, SkyCloudControls::minSize, SkyCloudControls::maxSize, "%.2fx", clampSlider);
+                                ImGui::SliderFloat("Cloud Height Offset", &clouds.heightOffset,
+                                    SkyCloudControls::minHeightOffset, SkyCloudControls::maxHeightOffset, "%.0f m", clampSlider);
+                                ImGui::SliderFloat("Cloud Speed", &env.skyCloudSpeed, 0.0f, 40.0f, "%.1f m/s");
+                                ImGui::SliderFloat("Cloud Wind Direction", &clouds.windHeading, 0.0f, SkyCloudControls::fullTurn, "%.0f deg", clampSlider);
+                                ImGui::SetItemTooltip("Direction the clouds move: 0 degrees is +X, 90 degrees is +Y.");
+                                if (ImGui::SmallButton("Reset Cloud Adjustments"))
+                                    clouds = {};
+                                if (env.skyCloudType == SkyCloudType::Storm) {
+                                    ImGui::SliderFloat("Rain Intensity", &env.rainIntensity, 0.0f, 1.0f, "%.2f");
+                                    ImGui::SetItemTooltip("Wets exposed roads and terrain. 0 keeps the ground dry.");
                                 }
                             }
+#endif
                         }
+                        if (rendererRef && ImGui::Button("Load Sky...")) loadSky();
                         
                         ImGui::Separator();
                         
@@ -1081,7 +1642,7 @@ namespace {
                 ImGui::Spacing();
 
                 // --- 5. ADD COMPONENT MENU ---
-                if (ImGui::Button("Add Component", ImVec2(-1, 30))) {
+                if (!ent->HasComponent<TerrainComponent>() && ImGui::Button("Add Component", ImVec2(-1, 30))) {
                     ImGui::OpenPopup("AddComponentPopup");
                 }
 
@@ -1100,7 +1661,7 @@ namespace {
                     if (ImGui::MenuItem("Audio Source", nullptr, false, ent->className != "env_sound")) {
                         ent->className = "env_sound";
                         ent->emission = 1.0f;
-                        ent->assetPath = "assets/audio/default.wav";
+                        ent->assetPath.clear();
                     }
 
                     ImGui::EndPopup();
@@ -1129,6 +1690,7 @@ namespace {
         }
 
         ImGui::End(); // Close Inspector
+        syncTerrainSelection();
 
         //-----------------------------
         //     ASSET BROWSER DRAWER 
@@ -1137,13 +1699,14 @@ namespace {
         ImGui::Begin("Project");
 
         // Top bar for navigation
-        if (currentAssetDirectory != std::filesystem::path("assets")) {
+        if (currentAssetDirectory != assetRoot) {
             if (ImGui::Button("Back")) {
                 currentAssetDirectory = currentAssetDirectory.parent_path();
             }
             ImGui::SameLine();
         }
-        ImGui::Text("%s", currentAssetDirectory.string().c_str());
+        if (projectRoot.empty()) ImGui::TextDisabled("No project open");
+        else ImGui::TextUnformatted(currentAssetDirectory.string().c_str());
         ImGui::Separator();
 
         // Calculate a responsive grid
@@ -1155,8 +1718,10 @@ namespace {
         int columnCount = (int)(panelWidth / cellSize);
         if (columnCount < 1) columnCount = 1;
 
-        if (ImGui::BeginTable("AssetBrowserGrid", columnCount)) {
-            for (auto& directoryEntry : std::filesystem::directory_iterator(currentAssetDirectory)) {
+        std::error_code assetError;
+        if (!currentAssetDirectory.empty() && ImGui::BeginTable("AssetBrowserGrid", columnCount)) {
+            auto entries = std::filesystem::directory_iterator(currentAssetDirectory, assetError);
+            for (const auto& directoryEntry : entries) {
                 ImGui::TableNextColumn();
                 
                 const auto& path = directoryEntry.path();
@@ -1239,7 +1804,86 @@ namespace {
             ImGui::EndTable();
         }
 
+        if (assetError) ImGui::TextDisabled("No assets directory available");
         ImGui::End(); // Close Project Browser
+
+        if (showProjectSettingsWindow) {
+            ImGui::SetNextWindowSize(ImVec2(450, 465), ImGuiCond_FirstUseEver);
+            if (ImGui::Begin("Project Settings", &showProjectSettingsWindow) &&
+                ImGui::CollapsingHeader("Rendering", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (projectRoot.empty()) ImGui::TextDisabled("No project open");
+                ImGui::BeginDisabled(projectRoot.empty());
+                ImGui::SeparatorText("Texture Filtering");
+
+                const auto filtering = rendererRef->GetMaterialTextureFiltering();
+                const char* options[] = {"Linear", "Nearest"};
+                int texture = static_cast<int>(filtering.texture);
+                int mip = static_cast<int>(filtering.mip);
+                const bool textureChanged = ImGui::Combo("Texture Filter", &texture, options, IM_ARRAYSIZE(options));
+                const bool mipChanged = ImGui::Combo("Mip Filter", &mip, options, IM_ARRAYSIZE(options));
+                if (textureChanged || mipChanged) {
+                    const TextureFiltering next{static_cast<TextureFilter>(texture), static_cast<TextureFilter>(mip)};
+                    if (!rendererRef->SetMaterialTextureFiltering(next)) {
+                        textureFilteringError = "Could not apply texture filtering.";
+                    } else if (!ConfigManager::saveTextureFiltering(projectRoot, next)) {
+                        textureFilteringError = "Applied, but could not save to project.crescendo.";
+                    } else {
+                        textureFilteringError = nullptr;
+                    }
+                }
+                if (textureFilteringError) ImGui::TextWrapped("%s", textureFilteringError);
+
+                ImGui::SeparatorText("Shadows");
+                auto shadows = rendererRef->GetShadowSettings();
+                int resolution = shadows.atlasResolution == 4096 ? 2 : shadows.atlasResolution == 1024 ? 0 : 1;
+                const char* shadowSizes[] = {"512 rectangle / 1024 sun", "1024 rectangle / 2048 sun",
+                                             "2048 rectangle / 4096 sun"};
+                const bool resolutionChanged = ImGui::Combo("Resolution", &resolution, shadowSizes, IM_ARRAYSIZE(shadowSizes));
+                if (resolutionChanged) shadows.atlasResolution = 1024 << resolution;
+                ImGui::SetItemTooltip("Resolution per rectangle or sun cascade. Takes effect after restarting Spectra.");
+                const bool distanceChanged = ImGui::DragFloat("Rectangle Distance", &shadows.rectangleDistance, 1.0f,
+                    1.0f, 1000.0f, "%.0f m", ImGuiSliderFlags_AlwaysClamp);
+                const bool distanceEdited = ImGui::IsItemDeactivatedAfterEdit();
+                ImGui::SetItemTooltip("Far bound of the rectangle's shadow projection. Beyond it, the light is unshadowed.");
+                const bool blendChanged = ImGui::SliderFloat("Rectangle Edge Blend", &shadows.rectangleEdgeBlend,
+                    0.0f, 0.5f, "%.2f texels", ImGuiSliderFlags_AlwaysClamp);
+                const bool blendEdited = ImGui::IsItemDeactivatedAfterEdit();
+                ImGui::SetItemTooltip("Smooths the outside of the shadow footprint without reopening wall contacts.");
+                if (resolutionChanged || distanceChanged || blendChanged) rendererRef->SetShadowSettings(shadows);
+                if (resolutionChanged || distanceEdited || blendEdited) {
+                    shadowSettingsError = !ConfigManager::saveShadowSettings(projectRoot, shadows);
+                }
+                if (rendererRef->GetActiveShadowAtlasResolution() != rendererRef->GetShadowSettings().atlasResolution) {
+                    ImGui::TextDisabled("Restart Spectra to apply the new resolution.");
+                }
+                if (shadowSettingsError) ImGui::TextWrapped("Applied, but could not save shadow settings to project.crescendo.");
+
+                ImGui::SeparatorText("Retro Rendering");
+                auto retro = rendererRef->GetRetroRendering();
+                const bool toggled = ImGui::Checkbox("Enable PSX Profile", &retro.enabled);
+                ImGui::BeginDisabled(!retro.enabled);
+                int height = pendingRetroHeight > 0 ? pendingRetroHeight : retro.renderHeight;
+                if (ImGui::SliderInt("Internal Height", &height, 120, 1080, "%d px", ImGuiSliderFlags_AlwaysClamp)) {
+                    pendingRetroHeight = height;
+                }
+                const bool resized = ImGui::IsItemDeactivatedAfterEdit();
+                if (resized) {
+                    retro.renderHeight = height;
+                    pendingRetroHeight = 0;
+                }
+                const bool nearest = ImGui::Checkbox("Nearest Upscaling", &retro.nearestUpscaling);
+                const bool dither = ImGui::Checkbox("Ordered Dithering", &retro.orderedDither);
+                const bool quantize = ImGui::Checkbox("5-bit Color", &retro.quantize5Bit);
+                ImGui::EndDisabled();
+                if (toggled || resized || nearest || dither || quantize) {
+                    rendererRef->SetRetroRendering(retro);
+                    retroSettingsError = !ConfigManager::saveRetroRendering(projectRoot, retro);
+                }
+                if (retroSettingsError) ImGui::TextWrapped("Applied, but could not save retro settings to project.crescendo.");
+                ImGui::EndDisabled();
+            }
+            ImGui::End();
+        }
 
         // --- ENGINE GRAPHICS SETTINGS ---
         if (showSettingsWindow) {
@@ -1326,7 +1970,7 @@ namespace {
                     std::string tag = msg.text.substr(0, endBracket + 1);
                     std::string rest = msg.text.substr(endBracket + 1);
 
-                    ImGui::TextColored(themePalette.warning, "%s", tag.c_str());
+                    ImGui::TextColored(themePalette.selected, "%s", tag.c_str());
                     
                     // Tell ImGui to stay on the same line (0 pixel offset)
                     ImGui::SameLine(0.0f, 0.0f);
@@ -1353,8 +1997,7 @@ namespace {
             if (ImGui::InputText("##Input", inputBuf, IM_ARRAYSIZE(inputBuf), ImGuiInputTextFlags_EnterReturnsTrue)) {
                 std::string command = inputBuf;
                 if (!command.empty()) {
-                    // Echo the command in white
-                    AddLog("] " + command, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                    AddLog("] " + command, themePalette.primaryText);
 
                     // --- COMMAND PARSING LOGIC ---
                     size_t spacePos = command.find(" ");
@@ -1368,12 +2011,12 @@ namespace {
                             try {
                                 float newVal = std::stof(cmdArg);
                                 *floatConVars[cmdName] = newVal; // Update the actual game variable
-                                AddLog(cmdName + " set to " + std::to_string(newVal), ImVec4(0.2f, 1.0f, 0.2f, 1.0f));
+                                AddLog(cmdName + " set to " + std::to_string(newVal), themePalette.success);
                             } catch (...) {
-                                AddLog("Usage: " + cmdName + " <float>", ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
+                                AddLog("Usage: " + cmdName + " <float>", themePalette.warning);
                             }
                         } else {
-                            AddLog("Unknown command: " + cmdName, ImVec4(0.6f, 0.6f, 0.6f, 1.0f));
+                            AddLog("Unknown command: " + cmdName, themePalette.warning);
                         }
                     } else {
                         // No space, meaning they are checking a value or running a single command
@@ -1381,9 +2024,9 @@ namespace {
                             consoleLog.clear();
                         } else if (floatConVars.find(command) != floatConVars.end()) {
                             // Print current value
-                            AddLog(command + " = " + std::to_string(*floatConVars[command]), ImVec4(0.8f, 0.8f, 0.8f, 1.0f));
+                            AddLog(command + " = " + std::to_string(*floatConVars[command]), themePalette.secondaryText);
                         } else {
-                            AddLog("Unknown command: " + command, ImVec4(0.6f, 0.6f, 0.6f, 1.0f));
+                            AddLog("Unknown command: " + command, themePalette.warning);
                         }
                     }
 
@@ -1412,6 +2055,10 @@ namespace {
     }
 
     void EditorUI::HandleInput(SDL_Event& event) {
+        if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            CancelTerrainStroke();
+            terrainSampling = false;
+        }
         ImGui_ImplSDL2_ProcessEvent(&event);
     }
 
@@ -1424,7 +2071,7 @@ namespace {
             ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(880, 680), ImGuiCond_FirstUseEver);
 
-        const EditorThemePalette& audioPalette = EditorThemeSystem::GetPalette(activeTheme);
+        const EditorThemePalette& audioPalette = EditorThemeSystem::GetPalette();
         if (!ImGui::Begin("Audio Synthesizer & Sound Lab", &showAudioSynthWindow)) {
             ImGui::End();
             return;

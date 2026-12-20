@@ -2,17 +2,17 @@
 #include "core/ScriptSystem.hpp"
 #include <iostream>
 #include <algorithm>
+#include <filesystem>
+#include <utility>
 
 #include <Jolt/Core/IssueReporting.h>
 #include "core/Input.hpp"
+#include "servers/camera/Camera.hpp"
 #include "scene/BaseEntity.hpp"
 #include "servers/networking/NetworkingServer.hpp"
 #include "IO/SceneManager.hpp"
+#include "IO/SceneSerializer.hpp"
 #include "IO/VirtualFileSystem.hpp"
-
-#ifndef __EMSCRIPTEN__
-#include "modules/gltf/AssetLoader.hpp"
-#endif
 
 // --- THE RHI SWITCH ---
 #ifdef __EMSCRIPTEN__
@@ -24,10 +24,7 @@
 
 namespace Crescendo {
 
-    RTSController* activeRTSControllerGlobal = nullptr;
-    bool rtsModeGlobal = true; // Default to Rude RTS gamemode!
-
-    Engine::Engine() : isRunning(false) {}
+    Engine::Engine(ProjectSessionFactory projectFactory) : projectFactory(projectFactory) {}
     Engine::~Engine() {
         Shutdown();
     }
@@ -54,28 +51,74 @@ namespace Crescendo {
             renderer = std::make_unique<RenderingServer>();
         #endif
 
+        renderer->SetTagEditorConfig(this->isTagEditorMode, projectPath);
         if (!renderer->initialize(&displayServer)) return false;
 
         sceneManager = std::make_unique<SceneManager>(renderer.get());
-        renderer->SetTagEditorConfig(this->isTagEditorMode, projectPath);
 
         physicsServer.Initialize();
         scene.physics = &physicsServer;
         audioServer.Initialize();
 
         if (!isTagEditorMode) {
-            audioServer.LoadAmbientSound("assets/audio/wind.mp3", 0.5f);
-
-            CBaseEntity* skyEnt = scene.CreateEntity("env_sky");
-            skyEnt->targetName = "Procedural Sky";
-            skyEnt->angles = glm::vec3(45.0f, -30.0f, 0.0f);
-            skyEnt->albedoColor = glm::vec3(0.5f, 0.7f, 1.0f);      
-            skyEnt->attenuationColor = glm::vec3(0.0f, 0.0f, 0.0f); 
+            CreateEditorEnvironment();
         } else {
             std::cout << "[Engine] Tag Editor Mode Active. Scene bypassed." << std::endl;
         }
-    
+
         return true;
+    }
+
+    void Engine::CreateEditorEnvironment() {
+        if (auto* camera = renderer->GetMainCamera()) {
+            *camera = Camera(glm::dvec3(0.0, -10.0, 5.0), glm::vec3(0, 0, 1), 90.0f);
+        }
+        scene.environment.sunColor = glm::vec3(1.0f);
+        auto* sky = scene.CreateEntity("env_sky");
+        sky->targetName = "Procedural Sky";
+        sky->albedoColor = scene.environment.skyColor;
+        sky->attenuationColor = scene.environment.groundColor;
+        scene.RefreshCaches();
+    }
+
+    void Engine::ResetProject(const std::string& projectRoot) {
+        if (playActive) StopPlay();
+        currentState = previousState = EngineState::Editor;
+        project.reset();
+        audioServer.ClearAmbientSound();
+        audioServer.ClearSpatialEmitters();
+
+        // The editor invalidates its selections and undo history before entity destruction.
+        renderer->SetProjectConfig(projectRoot);
+        sceneManager->Clear();
+        physicsServer.ClearEntityBodies();
+        scene.Clear();
+        scene.name = "Untitled Scene";
+        scene.environment = {};
+        currentProjectRoot = projectRoot;
+        VirtualFileSystem::Get().SetProjectRoot(projectRoot);
+
+#ifndef __EMSCRIPTEN__
+        static_cast<RenderingServer&>(*renderer).SetRuntimeOnly(false);
+#endif
+    }
+
+    bool Engine::OpenProject(const std::string& scenePath, const std::string& projectRoot) {
+        const auto absoluteScene = std::filesystem::absolute(scenePath);
+        ResetProject(projectRoot.empty() ? absoluteScene.parent_path().string() : projectRoot);
+        SceneSerializer serializer(&scene, renderer.get());
+        if (!serializer.Deserialize(absoluteScene.string())) {
+            std::cerr << "[Engine] Could not open project scene; returning to the empty editor.\n";
+            CloseProject();
+            return false;
+        }
+        if (projectFactory) project = projectFactory(scene);
+        return true;
+    }
+
+    void Engine::CloseProject() {
+        ResetProject({});
+        CreateEditorEnvironment();
     }
 
     #ifdef __EMSCRIPTEN__
@@ -86,6 +129,15 @@ namespace Crescendo {
         engine->Render();
     }
     #endif
+
+#ifndef __EMSCRIPTEN__
+    bool Engine::StartGame(const std::string& scenePath) {
+        if (!OpenProject(scenePath, currentProjectRoot)) return false;
+        static_cast<RenderingServer&>(*renderer).SetRuntimeOnly(true);
+        currentState = EngineState::Playing;
+        return true;
+    }
+#endif
 
     void Engine::Run() {
         #ifdef __EMSCRIPTEN__
@@ -103,126 +155,112 @@ namespace Crescendo {
         displayServer.poll_events(isRunning);
     }
 
+    void Engine::RestorePlayScene() {
+        while (scene.entities.size() > playModeStartEntityCount) {
+            scene.DeleteEntity(static_cast<int>(scene.entities.size() - 1));
+        }
+        for (auto* ent : scene.entities) {
+            if (!ent) continue;
+            ent->origin = ent->savedOrigin;
+            ent->angles = ent->savedAngles;
+            ent->scale = ent->savedScale;
+            physicsServer.ResetBody(ent->index, ent->origin, ent->angles);
+        }
+    }
+
+    void Engine::StopPlay() {
+        const bool ownsSimulation = playPolicy.ownsSimulation;
+        if (project) project->Shutdown();
+        playActive = false;
+        playPolicy = {};
+        currentState = previousState = EngineState::Editor;
+        if (ownsSimulation) return;
+
+        RestorePlayScene();
+        Input::UnlockMouse();
+        audioServer.StopAmbientSound();
+        audioServer.StopSpatialEmitters();
+    }
+
     void Engine::Update() {
-        float dt = 1.0f / 60.0f; 
+        constexpr float dt = 1.0f / 60.0f;
         const auto now = std::chrono::steady_clock::now();
-        const float rtsDelta = std::clamp(std::chrono::duration<float>(now - m_lastUpdate).count(), 0.0f, 0.1f);
+        const float frameDelta = std::clamp(std::chrono::duration<float>(now - m_lastUpdate).count(), 0.0f, 0.1f);
         m_lastUpdate = now;
         Input::Update();
 
-        if (isTagEditorMode) return; 
-
+        if (isTagEditorMode) return;
+        const auto request = std::exchange(projectRequest, {});
+        switch (request.action) {
+            case ProjectRequest::Action::Open: OpenProject(request.scenePath); break;
+            case ProjectRequest::Action::Close: CloseProject(); break;
+            case ProjectRequest::Action::None: break;
+        }
         Camera* cam = renderer ? renderer->GetMainCamera() : nullptr;
         if (!cam) return;
 
-        static size_t playModeStartEntityCount = 0;
-        if (currentState == EngineState::Playing && previousState == EngineState::Editor) {
-            std::cout << "[Engine] Play Mode: Initializing gamemode..." << std::endl;
-            playModeStartEntityCount = scene.entities.size();
-            audioServer.ClearSpatialEmitters(); 
-            glm::vec3 spawnLocation = cam->GetPosition(); 
-            
-            for (auto* ent : scene.entities) {
-                if (ent) {
+        if (currentState == EngineState::Editor && playActive) {
+            const bool ownsSimulation = playPolicy.ownsSimulation;
+            StopPlay();
+            if (ownsSimulation) return;
+        }
+        if (!playActive && currentState == EngineState::Paused) currentState = EngineState::Editor;
+
+        const ProjectSessionContext context{scene, *cam, physicsServer, *renderer, audioServer};
+        if (currentState == EngineState::Playing && !playActive) {
+            playPolicy = project ? project->PolicyFor(scene) : ProjectSessionPolicy{};
+            glm::vec3 spawn = cam->GetPosition();
+            if (!playPolicy.ownsSimulation) {
+                playModeStartEntityCount = scene.entities.size();
+                audioServer.ClearSpatialEmitters();
+                for (auto* ent : scene.entities) {
+                    if (!ent) continue;
                     ent->savedOrigin = ent->origin;
-                    ent->savedAngles = ent->savedAngles;
-                    ent->savedScale = ent->scale; 
-                    
-                    if (ent->className == "env_sound") {
+                    ent->savedAngles = ent->angles;
+                    ent->savedScale = ent->scale;
+                    if (ent->className == "env_sound" && !ent->assetPath.empty()) {
                         audioServer.LoadSpatialEmitter(ent->assetPath, ent->origin, ent->emission);
                     }
-
                     if (ent->targetName == "SpawnPoint") {
-                        spawnLocation = ent->origin + glm::dvec3(0.0, 0.0, 1.0);
-                        ent->scale = glm::vec3(0.0f); 
+                        spawn = ent->origin + glm::dvec3(0.0, 0.0, 1.0);
+                        ent->scale = glm::vec3(0.0f);
                     }
                 }
             }
-            
-            if (rtsModeGlobal) {
-                activeRTSControllerGlobal = new RTSController();
-                activeRTSControllerGlobal->Initialize(&scene, &physicsServer, renderer.get(), spawnLocation);
-            } else {
-                activePlayer = new FPSController();
-                activePlayer->Initialize(&physicsServer, spawnLocation);
+            if (project && !project->Initialize(context, spawn)) {
+                if (!playPolicy.ownsSimulation) RestorePlayScene();
+                playPolicy = {};
+                currentState = previousState = EngineState::Editor;
+                return;
             }
-
-            size_t priorCount = scene.entities.size();
-            if (scene.entities.size() > priorCount) {
-                localPlayerModel = scene.entities[priorCount];
-                localPlayerModel->targetName = "LocalPlayer";
-                localPlayerModel->syncTransform = true;
-                localPlayerModel->networkID = 1;
+            playActive = true;
+            if (playPolicy.ownsSimulation) {
+                previousState = currentState;
+                return;
             }
         }
 
-        else if (currentState == EngineState::Editor && previousState != EngineState::Editor) {
-            std::cout << "[Engine] Editor Mode: Restoring scene..." << std::endl;
-            if (activeRTSControllerGlobal) { delete activeRTSControllerGlobal; activeRTSControllerGlobal = nullptr; }
-            if (activePlayer) { delete activePlayer; activePlayer = nullptr; }
-            if (localPlayerModel) { scene.DeleteEntity(localPlayerModel->index); localPlayerModel = nullptr; }
-
-            // Delete all entities spawned during Play Mode so editor hierarchy is restored to original state
-            while (scene.entities.size() > playModeStartEntityCount) {
-                scene.DeleteEntity((int)(scene.entities.size() - 1));
-            }
-
-            for (auto* ent : scene.entities) {
-                if (ent) {
-                    ent->origin = ent->savedOrigin;
-                    ent->angles = ent->savedAngles;
-                    ent->scale = ent->savedScale; 
-                    physicsServer.ResetBody(ent->index, ent->origin, ent->angles);
-                }
-            }
-        }
-        
-        if (currentState != previousState) {
+        if (currentState != previousState && !playPolicy.ownsSimulation) {
             if (currentState == EngineState::Playing) {
-                if (!rtsModeGlobal) Input::LockMouse();
+                if (playPolicy.captureMouse) Input::LockMouse();
                 else Input::UnlockMouse();
                 audioServer.PlayAmbientSound();
-                audioServer.PlaySpatialEmitters(); 
+                audioServer.PlaySpatialEmitters();
             } else {
                 Input::UnlockMouse();
-                audioServer.StopAmbientSound();    
-                audioServer.StopSpatialEmitters(); 
+                audioServer.StopAmbientSound();
+                audioServer.StopSpatialEmitters();
             }
         }
-        
         previousState = currentState;
 
         if (currentState == EngineState::Playing) {
-            if (activeRTSControllerGlobal) {
-                activeRTSControllerGlobal->Update(rtsDelta,
-                    &scene, &physicsServer, &audioServer, cam, renderer.get());
-            } else if (activePlayer) {
-                glm::vec3 forward = glm::vec3(cam->Front.x, cam->Front.y, 0.0f);
-                if (glm::length(forward) > 0.001f) forward = glm::normalize(forward);
-                
-                glm::vec3 right = glm::vec3(cam->Right.x, cam->Right.y, 0.0f);
-                if (glm::length(right) > 0.001f) right = glm::normalize(right);
-
-                glm::vec3 inputDir(0.0f);
-                if (Input::IsKeyDown(SDL_SCANCODE_W)) inputDir += forward;
-                if (Input::IsKeyDown(SDL_SCANCODE_S)) inputDir -= forward;
-                if (Input::IsKeyDown(SDL_SCANCODE_D)) inputDir += right;
-                if (Input::IsKeyDown(SDL_SCANCODE_A)) inputDir -= right;
-
-                bool jump = Input::IsKeyDown(SDL_SCANCODE_SPACE);
-
-                activePlayer->Update(dt, &physicsServer, &audioServer, inputDir, jump);
-                cam->SetPosition(activePlayer->GetPosition());
-
-                if (localPlayerModel) {
-                    localPlayerModel->origin = activePlayer->GetPosition() - glm::vec3(0.0f, 0.0f, 1.0f);
-                    localPlayerModel->angles = glm::vec3(90.0f, 0.0f, cam->Yaw);
-                }
+            if (project) {
+                project->HandleInput(context);
+                project->Update(context, dt, frameDelta);
             }
+            if (playPolicy.ownsSimulation) return;
 
-            if (!activeRTSControllerGlobal) {
-                cam->Rotate((float)-Input::mouseRelX, (float)-Input::mouseRelY);
-            }
             physicsServer.Update(dt, scene.entities);
 
             NetworkingServer* activeServer = nullptr;
@@ -243,25 +281,27 @@ namespace Crescendo {
             }
         }
 
-        audioServer.UpdateListener(glm::vec3(cam->Position), cam->Front, cam->Up);
+        if (!playPolicy.ownsSimulation) audioServer.UpdateListener(glm::vec3(cam->Position), cam->Front, cam->Up);
     }
 
     void Engine::Render() {
-        renderer->render(&scene, sceneManager.get(), currentState);
+        const ProjectFrame frame{project.get(), playActive ? &playPolicy : nullptr, projectRequest};
+        renderer->render(&scene, sceneManager.get(), currentState, frame);
     }
 
     void Engine::Shutdown() {
-        static bool hasShutdown = false;
         if (hasShutdown) return;
         hasShutdown = true;
-        
+        isRunning = false;
+
         std::cout << "[Engine] Commencing Shutdown..." << std::endl;
         Input::UnlockMouse();
 
-        if (activeRTSControllerGlobal) { delete activeRTSControllerGlobal; activeRTSControllerGlobal = nullptr; }
-        if (activePlayer) { delete activePlayer; activePlayer = nullptr; }
+        if (playActive && project) project->Shutdown();
+        playActive = false;
+        project.reset();
         if (sceneManager) { sceneManager.reset(); }
-        scene.Clear(); 
+        scene.Clear();
 
         physicsServer.Cleanup(); 
 

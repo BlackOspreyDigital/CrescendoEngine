@@ -1,4 +1,7 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "spot_cone.glsl"
+#include "material_entity.glsl"
 
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec2 fragTexCoord;
@@ -16,25 +19,6 @@ layout(binding = 1) uniform samplerCube skyTexture;
 layout(binding = 4) uniform sampler2DArrayShadow shadowMap;
 layout(binding = 5) uniform sampler2D refractionTexture;
 
-
-struct EntityData {
-    vec4 pos;
-    vec4 rot;
-    vec4 scale;
-    vec4 sphereBounds;
-    vec4 albedoTint;
-    vec4 pbrParams;
-    vec4 volumeParams;
-    vec4 volumeColor;
-    vec4 advancedPbr;  
-    vec4 extendedPbr;
-    vec4 padding1;
-    vec4 padding2;
-};
-
-layout(std430, set = 0, binding = 2) readonly buffer ObjectBuffer { 
-    EntityData entities[];
-};
 
 struct PointLight {
     vec4 positionAndRadius;
@@ -59,6 +43,9 @@ layout(set = 0, binding = 3) uniform GlobalUniforms {
     // --- POINT LIGHTS ---
     vec4 pointLightParams; // x = count (No stray 'int' variables here!)
     PointLight pointLights[64];
+    vec4 fogOfWarParams;
+    vec4 fogClearSources[64];
+    SpotCone spotCones[64];
 } global;
 
 // Exponential Height Fog MATH
@@ -173,7 +160,7 @@ vec3 fresnelSchlick(float cosTheta, vec3 F0) {
 // --- PCF HELPER ---
 float SamplePCF(vec3 coords, int cascadeIndex) {
     float shadow = 0.0;
-    vec2 texelSize = 1.0 / vec2(textureSize(shadowMap, 0).xy);
+    vec2 texelSize = global.groundColor.w / vec2(textureSize(shadowMap, 0).xy);
     
     for(int x = -1; x <= 1; ++x) {
         for(int y = -1; y <= 1; ++y) {
@@ -375,12 +362,15 @@ void main() {
         if (intensity <= 0.0001) continue;
 
         vec3 L_pt = lightPos - fragPos;
-        float dist_pt = length(L_pt);
+        float distanceSquared = dot(L_pt, L_pt);
+        if (distanceSquared == 0.0 || distanceSquared >= radius * radius) continue;
         L_pt = normalize(L_pt);
+        float cone = spotConeAttenuation(global.spotCones[i], -L_pt);
+        if (cone == 0.0) continue;
         vec3 H_pt = normalize(V + L_pt);
 
-        float attenuation = clamp(1.0 - (dist_pt * dist_pt) / (radius * radius), 0.0, 1.0);
-        attenuation *= attenuation; 
+        float attenuation = 1.0 - distanceSquared / (radius * radius);
+        attenuation *= attenuation * cone;
 
         float NdotL_pt = max(dot(N, L_pt), 0.0);
         float NdotV_pt = max(dot(N, V), 0.0);
@@ -424,7 +414,7 @@ void main() {
     }
 
     // --- 3. COMBINE ALL LIGHTING ---
-    vec3 emissive = albedo * emission;
+    vec3 emissive = albedo * emission + materialEmission(ent, texSampler, fragTexCoord, fragTexCoord1);
     vec3 finalColor = directLight + pointLightAccum + hemiAmbient + emissive;
 
     // --- SKYBOX REFLECTION ---

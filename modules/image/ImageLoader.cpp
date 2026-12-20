@@ -1,5 +1,6 @@
 #include "ImageLoader.hpp"
 #include <iostream>
+#include <limits>
 #include <glm/gtc/constants.hpp>
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
@@ -17,6 +18,15 @@ namespace Crescendo {
         
         if (!data.pixels) {
             std::cerr << "[ImageLoader] Failed to load texture: " << path << std::endl;
+        }
+        return data;
+    }
+
+    RawImageData ImageLoader::decodeStandardTexture(const void* bytes, std::size_t size) {
+        RawImageData data;
+        if (size > 0 && size <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            data.pixels = stbi_load_from_memory(static_cast<const stbi_uc*>(bytes), static_cast<int>(size),
+                &data.width, &data.height, &data.channels, STBI_rgb_alpha);
         }
         return data;
     }

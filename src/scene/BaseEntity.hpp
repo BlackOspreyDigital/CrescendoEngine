@@ -2,7 +2,10 @@
 #include <string>
 #include <vector>
 #include <memory>
+#include <array>
+#include <optional>
 #include "Component.hpp"
+#include "MaterialTextureSource.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
 #include "servers/camera/Camera.hpp"
@@ -12,6 +15,26 @@ namespace Crescendo {
 class NetworkingServer;
 
 class CBaseEntity;
+
+struct SpotLightSettings {
+    static constexpr float minRange = 0.1f;
+    static constexpr float minOuterCone = 1.0f;
+    static constexpr float maxOuterCone = 89.0f;
+
+    float range = 15.0f;
+    float innerCone = 20.0f; // Half-angles in degrees.
+    float outerCone = 35.0f;
+};
+
+struct AmbientProbeSettings {
+    static constexpr int maxActive = 8;
+    static constexpr int maxShelters = 8;
+    bool enabled = true;
+    bool weatherShelter = false;
+    float intensity = 1.0f;
+    float skyReflection = 1.0f;
+    float blendDistance = 1.5f;
+};
 
 class CBaseEntity {
 public:
@@ -59,9 +82,14 @@ public:
     int modelIndex = -1;
     int textureID = 0;
     int normalTextureID = 0;
-    int ormTextureID = 0;    
+    int ormTextureID = 0; // Legacy packed ORM, or glTF metallic (B) / roughness (G)
+    int occlusionTextureID = 0;
+    float occlusionStrength = 1.0f;
     bool visible = true;
+    bool roadTerrain = false;
     std::string modelPath = "";
+    int modelMesh = -1;      // Source glTF mesh, not a renderer handle.
+    int modelPrimitive = -1;
     std::string assetPath = "";
 
     // [BSDF DEFAULTS]
@@ -69,7 +97,7 @@ public:
     float metallic = 0.0f;
     float emission = 0.0f;
     float normalStrength = 0.0f;                                // default to 0 to assume no normal map
-    enum class AlphaMode { Legacy = 0, Opaque = 1, Mask = 2, Blend = 3 };
+    enum class AlphaMode { Legacy = 0, Opaque = 1, Mask = 2, Blend = 3, DepthBlend = 4 };
     AlphaMode alphaMode = AlphaMode::Legacy;
     float alpha = 1.0f;
     float alphaCutoff = 0.5f;
@@ -77,13 +105,29 @@ public:
     bool gltfOptics = false; // Base-color transmission tint and mesh-space thickness
     int transmissionTextureID = 0;
     int thicknessTextureID = 0;
-    unsigned materialUV1 = 0; // Bits for base color, transmission, and thickness, respectively
+    glm::vec3 emissiveRadiance{0.0f};
+    int emissiveTextureID = 0;
+    unsigned materialUV1 = 0; // Base color, transmission, thickness, normal, metallic/roughness, occlusion
+    static constexpr size_t materialTextureSlotCount = MaterialTextureSource::slotCount;
+    std::array<std::string, materialTextureSlotCount> materialTextureOverrides;
+    // Unset inherits the draw's imported bindings; an empty model path explicitly clears them.
+    std::optional<MaterialTextureSource> materialTextureSource;
     float transmission = 0.0f;                                  // 0.0 = Opaque, 1.0 = glass
+    bool fastGlass = false; // Blended tint and reflection without a refraction snapshot.
     float thickness = 0.0f;                                     // average thickness
     float attenuationDistance = 1.0f;                           // World-space distance; zero means no absorption
     float ior = 1.5f;
     glm::vec3 attenuationColor = {1.0f, 1.0f, 1.0f};     // The color of the glass
     glm::vec3 albedoColor = {1.0f, 1.0f, 1.0f};   
+    SpotLightSettings spotLight;
+    AmbientProbeSettings ambientProbe;
+    bool areaLightCastsShadow = false;
+
+    glm::quat Rotation() const { return glm::quat(glm::radians(angles)); }
+
+    glm::vec3 SpotDirection() const {
+        return Rotation() * glm::vec3(0.0f, 0.0f, -1.0f);
+    }
     float clearcoat = 0.0f;                                     // advanced pbr sheedn and clearcoat ORM
     float clearcoatRoughness = 0.03f;
     float sheen = 0.0f;
@@ -94,7 +138,7 @@ public:
 
     static constexpr float SECTOR_SIZE = 1024.0f;
 
-    virtual ~CBaseEntity() {}
+    virtual ~CBaseEntity();
     
     // think system
 

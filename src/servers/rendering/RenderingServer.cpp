@@ -15,13 +15,17 @@
 #include <chrono>
 #include <set>
 #include "scene/Scene.hpp"
+#include "scene/components/RoadSplineComponent.hpp"
+#include "scene/components/TerrainComponent.hpp"
 #include <cstring>
 #include <fstream>
 #include <algorithm>
 #include <iostream>
+#include <iterator>
 #include <string>
 #include <vector>
 #include "modules/image/ImageLoader.hpp"
+#include "modules/image/MaterialMipFilter.hpp"
 #include "modules/ktx/KtxLoader.hpp"
 #include <SDL2/SDL_vulkan.h>
 #include <glm/common.hpp>
@@ -34,6 +38,7 @@
 #include <vulkan/vulkan_core.h>  
 #include "servers/display/DisplayServer.hpp"
 #include "servers/rendering/RenderingServer.hpp"
+#include "servers/rendering/MaterialSphere.hpp"
 #include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "IO/ConfigManager.hpp"
 #include "IO/VirtualFileSystem.hpp"
@@ -46,20 +51,29 @@ namespace Crescendo {
         constexpr VkFormat SCENE_COLOR_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
         constexpr VkFormat SCENE_NORMAL_FORMAT = VK_FORMAT_R16G16B16A16_SFLOAT;
         constexpr VkFormat SCENE_DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
+        constexpr VkFormat CLOUD_ATLAS_FORMAT = VK_FORMAT_R8G8B8A8_UNORM;
+        // Three horizontal altitude bands. Stop the mip chain before tiles become narrower than 16 texels.
+        constexpr uint32_t CLOUD_ATLAS_TILE = 256;
+        constexpr VkExtent2D CLOUD_ATLAS_EXTENT{3 * CLOUD_ATLAS_TILE, CLOUD_ATLAS_TILE};
+        constexpr uint32_t CLOUD_ATLAS_MIPS = 5;
+        constexpr unsigned PAINTED_TERRAIN = 256u; // Matches material.frag.
+        constexpr unsigned WEATHER_GROUND = 512u;
         constexpr VkPipelineStageFlags DEPTH_TEST_STAGES =
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
         constexpr VkAccessFlags DEPTH_TEST_ACCESS =
             VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-        constexpr std::array<VkFormat, 2> SCENE_COLOR_FORMATS = {
-            SCENE_COLOR_FORMAT,
-            SCENE_NORMAL_FORMAT
+        constexpr uint32_t FORWARD_COLOR_COUNT = 2;
+        constexpr uint32_t OPAQUE_COLOR_COUNT = 4;
+        constexpr std::array<VkFormat, OPAQUE_COLOR_COUNT> SCENE_COLOR_FORMATS = {
+            SCENE_COLOR_FORMAT, SCENE_NORMAL_FORMAT, SCENE_COLOR_FORMAT, SCENE_COLOR_FORMAT
         };
 
-        VkPipelineRenderingCreateInfo makeScenePipelineRenderingInfo() {
+        VkPipelineRenderingCreateInfo makeScenePipelineRenderingInfo(
+            uint32_t colorCount = FORWARD_COLOR_COUNT, bool depth = true) {
             VkPipelineRenderingCreateInfo renderingInfo{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
-            renderingInfo.colorAttachmentCount = static_cast<uint32_t>(SCENE_COLOR_FORMATS.size());
+            renderingInfo.colorAttachmentCount = colorCount;
             renderingInfo.pColorAttachmentFormats = SCENE_COLOR_FORMATS.data();
-            renderingInfo.depthAttachmentFormat = SCENE_DEPTH_FORMAT;
+            renderingInfo.depthAttachmentFormat = depth ? SCENE_DEPTH_FORMAT : VK_FORMAT_UNDEFINED;
             return renderingInfo;
         }
     }
@@ -92,6 +106,8 @@ namespace Crescendo {
 
         // 1. Load configuration from the conf folder!
         this->config = ConfigManager::loadConfig("conf/engine_settings.toml");
+        shadowSettings = ConfigManager::loadShadowSettings(renderProjectRoot, config.shadowDistance);
+        shadowAtlasResolution = static_cast<uint32_t>(shadowSettings.atlasResolution);
 
         // 2. Apply it to your existing states
         this->renderSettings.enableSSAO = this->config.enableSSAO;
@@ -143,8 +159,7 @@ namespace Crescendo {
         if (!createDescriptorSetLayout()) return false;
         if (!createDescriptorPool()) return false;
         if (!createShadowResources()) return false; 
-        if (!createTextureImage()) return false; 
-        createTextureImage("assets/textures/speakersymbol.png", speakerTexture);
+        if (!createDefaultTexture() || !createSpeakerTexture()) return false;
         // ---------------------------------------------------------
         // 1. MOVING TO MODULES ( VOXELS & TERRAIN )
         // ---------------------------------------------------------
@@ -172,8 +187,8 @@ namespace Crescendo {
         ViewRenderTargets& targets = renderView.targets;
         ViewFrameResources& frameResources = renderView.frames;
         Camera& camera = renderView.camera;
-        targets.extent = swapChainExtent;
-        if (!createViewportResources(targets)) return false;
+        targets.extent = viewportRenderExtent(retroSettings);
+        if (!createViewportResources(targets) || !createCloudLightingResources()) return false;
         if (!createViewFrameResources(frameResources, targets)) return false;
         if (!createAuxiliaryDescriptorSets(targets)) return false;
         
@@ -183,10 +198,8 @@ namespace Crescendo {
 
         if (!createBloomResources(targets)) return false;
         if (!createSSRResources(targets)) return false;
-        targets.imguiDescriptorSet = ImGui_ImplVulkan_AddTexture(
-            targets.sampler,
-            targets.finalColor.view,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        registerViewportTextures(targets);
+        std::cout << "[Rendering] 3D target: " << targets.extent.width << "x" << targets.extent.height << '\n';
 
         // --- Graphics Pipelines ---
         if (!symbolServer.Initialize(
@@ -207,7 +220,7 @@ namespace Crescendo {
         if (!createCompositePipeline()) return false;
         if (!createShadowPipeline()) return false;
         if (!createFoliageShadowPipeline()) return false;
-        if (!createSSRPipeline()) return false;
+        if (!createSSRPipeline(false) || !createSSRPipeline(true)) return false;
         if (!createComputePipelines()) return false;
 
         // --- Bakerline ---
@@ -373,8 +386,7 @@ namespace Crescendo {
         compositeDependency.srcAccessMask = 0;
         compositeDependency.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
 
-        if (!createColorRenderPass(SCENE_COLOR_FORMAT, ssrRenderPass, nullptr) ||
-            !createColorRenderPass(VK_FORMAT_R8G8B8A8_SRGB, bloomRenderPass, nullptr) ||
+        if (!createColorRenderPass(VK_FORMAT_R8G8B8A8_SRGB, bloomRenderPass, nullptr) ||
             !createColorRenderPass(
                 VK_FORMAT_R8G8B8A8_SRGB,
                 compositeRenderPass,
@@ -394,10 +406,6 @@ namespace Crescendo {
             vkDestroyRenderPass(device, bloomRenderPass, nullptr);
             bloomRenderPass = VK_NULL_HANDLE;
         }
-        if (ssrRenderPass != VK_NULL_HANDLE) {
-            vkDestroyRenderPass(device, ssrRenderPass, nullptr);
-            ssrRenderPass = VK_NULL_HANDLE;
-        }
     }
 
     bool RenderingServer::createSSRResources(ViewRenderTargets& targets) {
@@ -414,16 +422,7 @@ namespace Crescendo {
             VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
-        // The render pass is shared; only the framebuffer belongs to this view.
-        VkFramebufferCreateInfo fbInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        fbInfo.renderPass = ssrRenderPass;
-        fbInfo.attachmentCount = 1;
-        fbInfo.pAttachments = &targets.ssr.view;
-        fbInfo.width = width;
-        fbInfo.height = height;
-        fbInfo.layers = 1;
-
-        return vkCreateFramebuffer(device, &fbInfo, nullptr, &targets.ssrFramebuffer) == VK_SUCCESS;
+        return true;
     }
 
     void RenderingServer::cmdTransitionImageLayout(VkCommandBuffer cmdbuffer, VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout) {
@@ -483,15 +482,16 @@ namespace Crescendo {
     }
 
     bool RenderingServer::createShadowResources() {
-        // 1. Create Depth Image Array (4 Layers)
+        // Four area shadow tiles per layer after the directional cascades.
+        const uint32_t layerCount = SHADOW_CASCADES + (GlobalUniforms::maxAreaLights + 3) / 4;
         VkImageCreateInfo imageInfo{};
         imageInfo.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         imageInfo.imageType = VK_IMAGE_TYPE_2D;
-        imageInfo.extent.width = SHADOW_DIM;
-        imageInfo.extent.height = SHADOW_DIM;
+        imageInfo.extent.width = shadowAtlasResolution;
+        imageInfo.extent.height = shadowAtlasResolution;
         imageInfo.extent.depth = 1;
         imageInfo.mipLevels = 1;
-        imageInfo.arrayLayers = SHADOW_CASCADES; // [CRITICAL] 4 Layers
+        imageInfo.arrayLayers = layerCount;
         imageInfo.format = VK_FORMAT_D32_SFLOAT;
         imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
         imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
@@ -521,18 +521,18 @@ namespace Crescendo {
         viewInfo.subresourceRange.baseMipLevel = 0;
         viewInfo.subresourceRange.levelCount = 1;
         viewInfo.subresourceRange.baseArrayLayer = 0;
-        viewInfo.subresourceRange.layerCount = SHADOW_CASCADES;
+        viewInfo.subresourceRange.layerCount = layerCount;
 
         if (vkCreateImageView(device, &viewInfo, nullptr, &shadowImageView) != VK_SUCCESS) return false;
 
         // 3. Create Individual Framebuffer Views
-        shadowCascadeViews.resize(SHADOW_CASCADES);
-        for (uint32_t i = 0; i < SHADOW_CASCADES; i++) {
+        shadowCascadeViews.resize(layerCount);
+        for (uint32_t i = 0; i < layerCount; i++) {
             VkImageViewCreateInfo layerInfo = viewInfo;
             layerInfo.viewType = VK_IMAGE_VIEW_TYPE_2D;
             layerInfo.subresourceRange.baseArrayLayer = i;
             layerInfo.subresourceRange.layerCount = 1;
-            vkCreateImageView(device, &layerInfo, nullptr, &shadowCascadeViews[i]);
+            if (vkCreateImageView(device, &layerInfo, nullptr, &shadowCascadeViews[i]) != VK_SUCCESS) return false;
         }
 
         // 4. Create Shadow Sampler (PCF Ready)
@@ -549,7 +549,7 @@ namespace Crescendo {
         samplerInfo.compareEnable = VK_TRUE; 
         samplerInfo.compareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
         
-        vkCreateSampler(device, &samplerInfo, nullptr, &shadowSampler);
+        if (vkCreateSampler(device, &samplerInfo, nullptr, &shadowSampler) != VK_SUCCESS) return false;
 
         // 5. Create Render Pass (Depth Only)
         VkAttachmentDescription attachment{};
@@ -559,7 +559,7 @@ namespace Crescendo {
         attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-        attachment.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        attachment.initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
         attachment.finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
 
         VkAttachmentReference depthRef = { 0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
@@ -594,27 +594,44 @@ namespace Crescendo {
         renderPassInfo.dependencyCount = static_cast<uint32_t>(dependencies.size());
         renderPassInfo.pDependencies = dependencies.data();
 
-        vkCreateRenderPass(device, &renderPassInfo, nullptr, &shadowRenderPass);
+        if (vkCreateRenderPass(device, &renderPassInfo, nullptr, &shadowRenderPass) != VK_SUCCESS) return false;
 
-        // 6. Create Framebuffers (One per Cascade)
-        shadowFramebuffers.resize(SHADOW_CASCADES);
-        for (size_t i = 0; i < SHADOW_CASCADES; i++) {
+        // 6. Create one framebuffer per layer.
+        shadowFramebuffers.resize(layerCount);
+        for (uint32_t i = 0; i < layerCount; i++) {
             VkFramebufferCreateInfo fbInfo{};
             fbInfo.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
             fbInfo.renderPass = shadowRenderPass;
             fbInfo.attachmentCount = 1;
             fbInfo.pAttachments = &shadowCascadeViews[i];
-            fbInfo.width = SHADOW_DIM;
-            fbInfo.height = SHADOW_DIM;
+            fbInfo.width = shadowAtlasResolution;
+            fbInfo.height = shadowAtlasResolution;
             fbInfo.layers = 1;
 
-            vkCreateFramebuffer(device, &fbInfo, nullptr, &shadowFramebuffers[i]);
-        }
-        
-        return true;
+            if (vkCreateFramebuffer(device, &fbInfo, nullptr, &shadowFramebuffers[i]) != VK_SUCCESS) return false;
         }
 
-    void RenderingServer::calculateCascades(Scene* scene, Camera& camera, float aspectRatio, GlobalUniforms& globalData) {
+        // The sampled view spans every layer, including the area layer in frames
+        // without an opted-in light. Initialize their layouts before binding it.
+        VkCommandBuffer cmd = beginSingleTimeCommands();
+        VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+        barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        barrier.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        barrier.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.image = shadowImage.handle;
+        barrier.subresourceRange = viewInfo.subresourceRange;
+        VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+        dependency.imageMemoryBarrierCount = 1;
+        dependency.pImageMemoryBarriers = &barrier;
+        vkCmdPipelineBarrier2(cmd, &dependency);
+        endSingleTimeCommands(cmd);
+        return true;
+    }
+
+    void RenderingServer::calculateCascades(Camera& camera, float aspectRatio, GlobalUniforms& globalData) {
         
 
         // 1. Read the exact distances from our TOML Config
@@ -636,7 +653,7 @@ namespace Crescendo {
         // Pass splits to GPU (for shader selection)
         globalData.cascadeSplits = glm::vec4(cascadeLevels[1], cascadeLevels[2], cascadeLevels[3], cascadeLevels[4]);
 
-        glm::vec3 lightDir = glm::normalize(glm::vec3(scene->environment.sunDirection));
+        const glm::vec3 lightDir(globalData.sunDirection);
 
         for (uint32_t i = 0; i < 4; i++) {
             float nearPlane = cascadeLevels[i];
@@ -693,7 +710,7 @@ namespace Crescendo {
             float maxZ =  sphereRadius;
 
             // 6. Texel snapping
-            float worldUnitsPerTexel = (sphereRadius * 2.0f) / (float)SHADOW_DIM;
+            float worldUnitsPerTexel = (sphereRadius * 2.0f) / (float)shadowAtlasResolution;
 
             // Continue with existing matrix construction...
             // 1. Generate the standard projection
@@ -703,14 +720,14 @@ namespace Crescendo {
             // --- Sub-Texel CSM Snapping ---
             // 1. Find the exact sub-texel offset of the projection in screen space
             glm::vec4 shadowOrigin = shadowMatrix * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
-            shadowOrigin = shadowOrigin * ((float)SHADOW_DIM / 2.0f); 
+            shadowOrigin = shadowOrigin * ((float)shadowAtlasResolution / 2.0f); 
 
             // 2. Calculate the difference between the floating position and the snapped pixel
             glm::vec4 roundedOrigin = glm::round(shadowOrigin);
             glm::vec4 roundOffset = roundedOrigin - shadowOrigin;
             
             // 3. Convert that pixel offset back into clip space
-            roundOffset = roundOffset * (2.0f / (float)SHADOW_DIM); 
+            roundOffset = roundOffset * (2.0f / (float)shadowAtlasResolution); 
 
             // 4. Shift the projection matrix by the exact offset to lock the texels
             lightProj[2][2] = -lightProj[2][2];
@@ -728,6 +745,44 @@ namespace Crescendo {
             width, height, format, &region, 1);
     }
 
+    VulkanImage RenderingServer::uploadMaterialTexture(const uint8_t* pixels, uint32_t width, uint32_t height,
+        MaterialTextureRole role) {
+        const VkFormat format = role == MaterialTextureRole::Color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+        std::array<VkBufferImageCopy, 32> regions{};
+        VkDeviceSize size = 0;
+        uint32_t count = 0;
+        for (uint32_t w = width, h = height;; w = std::max(1u, w / 2), h = std::max(1u, h / 2)) {
+            auto& region = regions[count];
+            region.bufferOffset = size;
+            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, count, 0, 1};
+            region.imageExtent = {w, h, 1};
+            size += VkDeviceSize(w) * h * 4;
+            ++count;
+            if (w == 1 && h == 1) break;
+        }
+        if (count == 1) return uploadTextureLevels(pixels, size, width, height, format, regions.data(), count);
+
+        VulkanBuffer staging(allocator, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                   VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+        const auto baseSize = regions[1].bufferOffset;
+        {
+            // Generate the tail in CPU memory; reading from upload memory can be uncached.
+            const std::unique_ptr<uint8_t[]> tail(new uint8_t[size - baseSize]);
+            const uint8_t* source = pixels;
+            for (uint32_t i = 1; i < count; ++i) {
+                const auto extent = regions[i - 1].imageExtent;
+                auto* next = tail.get() + (regions[i].bufferOffset - baseSize);
+                filterMaterialMip(source, extent.width, extent.height, next, role);
+                source = next;
+            }
+            if (vmaCopyMemoryToAllocation(allocator, pixels, staging.allocation, 0, baseSize) != VK_SUCCESS ||
+                vmaCopyMemoryToAllocation(allocator, tail.get(), staging.allocation, baseSize, size - baseSize) != VK_SUCCESS) {
+                throw std::runtime_error("Failed to fill material mip staging buffer");
+            }
+        }
+        return uploadStagedTexture(staging.handle, width, height, format, regions.data(), count);
+    }
+
     VulkanImage RenderingServer::uploadTextureLevels(const void* pixels, VkDeviceSize size,
         uint32_t width, uint32_t height, VkFormat format, const VkBufferImageCopy* regions,
         uint32_t mipLevels) {
@@ -736,58 +791,64 @@ namespace Crescendo {
         if (vmaCopyMemoryToAllocation(allocator, pixels, stagingBuffer.allocation, 0, size) != VK_SUCCESS) {
             throw std::runtime_error("Failed to fill texture staging buffer");
         }
+        return uploadStagedTexture(stagingBuffer.handle, width, height, format, regions, mipLevels);
+    }
 
+    VulkanImage RenderingServer::uploadStagedTexture(VkBuffer staging, uint32_t width, uint32_t height,
+        VkFormat format, const VkBufferImageCopy* regions, uint32_t mipLevels) {
         VulkanImage image(allocator, device, width, height, format,
             VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT, VK_SAMPLE_COUNT_1_BIT, mipLevels);
         VkCommandBuffer cmd = beginSingleTimeCommands();
         transitionImageLayout(cmd, image.handle, format, VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mipLevels, 1);
-        vkCmdCopyBufferToImage(cmd, stagingBuffer.handle, image.handle,
-            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mipLevels, regions);
+        vkCmdCopyBufferToImage(cmd, staging, image.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, mipLevels, regions);
         transitionImageLayout(cmd, image.handle, format, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, mipLevels, 1);
         endSingleTimeCommands(cmd);
         return image;
     }
     
-    bool RenderingServer::createTextureImage() {
-        RawImageData imgData = ImageLoader::loadStandardTexture("assets/textures/default.png");
-        
-        // Fallback if file missing
-        unsigned char fallback[4] = { 255, 0, 255, 255 }; // Magenta
-        bool usedFallback = false;
-
-        if (!imgData.pixels) {
-            std::cout << "[Warning] Default texture missing. Using fallback." << std::endl;
-            imgData.width = 1; 
-            imgData.height = 1; 
-            imgData.pixels = fallback;
-            usedFallback = true;
-        }
-
-        // Send to VRAM!
-        textureImage = UploadTexture(imgData.pixels, imgData.width, imgData.height, VK_FORMAT_R8G8B8A8_SRGB);
-
-        // Only free if we actually allocated memory
-        if (!usedFallback) imgData.free();
-
-        // [CRITICAL] Resize the Bank!
-        if (textureBank.size() < MAX_TEXTURES) {
-            textureBank.resize(MAX_TEXTURES);
-        }
-
+    bool RenderingServer::createDefaultTexture() {
+        uint8_t pixel[] = {255, 255, 255, 255};
+        textureImage = UploadTexture(pixel, 1, 1, VK_FORMAT_R8G8B8A8_SRGB);
+        if (textureImage.view == VK_NULL_HANDLE) return false;
+        textureBank.resize(MAX_TEXTURES);
         return true;
     }
 
-    bool RenderingServer::createTextureImage(const std::string& path, VulkanImage& outImage) {
-        RawImageData imgData = ImageLoader::loadStandardTexture(path);
-        if (!imgData.pixels) return false;
-
-        outImage = UploadTexture(imgData.pixels, imgData.width, imgData.height, VK_FORMAT_R8G8B8A8_UNORM);
-        
-        imgData.free();
-        return true;
+    bool RenderingServer::createSpeakerTexture() {
+        constexpr char mask[][17] = {
+            "................",
+            "................",
+            "........#.......",
+            ".......##....#..",
+            "......###.....#.",
+            "..#######..#...#",
+            "..#######...#..#",
+            "..#######...#..#",
+            "..#######...#..#",
+            "..#######..#...#",
+            "..#######.....#.",
+            "......###....#..",
+            ".......##.......",
+            "........#.......",
+            "................",
+            "................",
+        };
+        constexpr uint32_t width = sizeof(mask[0]) - 1;
+        constexpr uint32_t height = sizeof(mask) / sizeof(mask[0]);
+        uint8_t pixels[width * height * 4];
+        for (uint32_t y = 0, i = 0; y < height; ++y) {
+            for (uint32_t x = 0; x < width; ++x) {
+                pixels[i++] = 255;
+                pixels[i++] = 255;
+                pixels[i++] = 255;
+                pixels[i++] = mask[y][x] == '#' ? 255 : 0;
+            }
+        }
+        speakerTexture = UploadTexture(pixels, width, height, VK_FORMAT_R8G8B8A8_UNORM);
+        return speakerTexture.view != VK_NULL_HANDLE;
     }
 
     bool RenderingServer::createHDRImage(const std::string& path, VulkanImage& outImage) {
@@ -803,6 +864,7 @@ namespace Crescendo {
         void* mappedData;
         vmaMapMemory(allocator, staging.allocation, &mappedData);
         memcpy(mappedData, imgData.hdrPixels, static_cast<size_t>(imageSize));
+        vmaFlushAllocation(allocator, staging.allocation, 0, imageSize);
         vmaUnmapMemory(allocator, staging.allocation);
 
         // Tell the module to free the CPU RAM
@@ -813,10 +875,20 @@ namespace Crescendo {
                                VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, 
                                VK_IMAGE_ASPECT_COLOR_BIT);
 
-        // 3. Copy
-        transitionImageLayout(outImage.handle, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-        copyBufferToImage(staging.handle, outImage.handle, imgData.width, imgData.height);
-        transitionImageLayout(outImage.handle, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        // Upload for the equirectangular-to-cubemap compute dispatch.
+        VkCommandBuffer cmd = beginSingleTimeCommands();
+        transitionSceneImage(cmd, outImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            VK_PIPELINE_STAGE_2_NONE, 0, VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {static_cast<uint32_t>(imgData.width), static_cast<uint32_t>(imgData.height), 1};
+        vkCmdCopyBufferToImage(cmd, staging.handle, outImage.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        transitionSceneImage(cmd, outImage.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        endSingleTimeCommands(cmd);
         
         return true;
     }
@@ -848,14 +920,21 @@ namespace Crescendo {
                 skyWrite.descriptorCount = 1;
                 skyWrite.pImageInfo = &skyInfo;
 
-                vkUpdateDescriptorSets(device, 1, &skyWrite, 0, nullptr);
+                VkDescriptorImageInfo reflectionInfo = skyInfo;
+                reflectionInfo.sampler = textureSampler;
+                VkWriteDescriptorSet reflectionWrite = skyWrite;
+                reflectionWrite.dstBinding = 7;
+                reflectionWrite.pImageInfo = &reflectionInfo;
+                const VkWriteDescriptorSet writes[] = {skyWrite, reflectionWrite};
+                vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
             }
            
             
             std::cout << "[Engine] Successfully generated and loaded new HDR Cubemap: " << path << std::endl;
 
-            // --- CPU SUN EXTRACTION ---
+            // Activate image-based lighting only after the cubemap was replaced successfully.
             if (scene) {
+                scene->environment.skyType = SkyType::HDRMap;
                 glm::vec3 sunDir, sunColor;
                 float sunInt;
                 
@@ -883,7 +962,7 @@ namespace Crescendo {
         }
     }
     
-    bool RenderingServer::createTextureSampler() {
+    VkSamplerCreateInfo RenderingServer::textureSamplerInfo() const {
         VkSamplerCreateInfo samplerInfo{};
         samplerInfo.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
         samplerInfo.magFilter = VK_FILTER_LINEAR;
@@ -906,29 +985,77 @@ namespace Crescendo {
         samplerInfo.mipLodBias = 0.0f;
         samplerInfo.minLod = 0.0f;
         samplerInfo.maxLod = VK_LOD_CLAMP_NONE;
+        return samplerInfo;
+    }
 
+    bool RenderingServer::createTextureSampler() {
+        auto samplerInfo = textureSamplerInfo();
         if (vkCreateSampler(device, &samplerInfo, nullptr, &textureSampler) != VK_SUCCESS) {
             return false;
         }
 
         samplerInfo.maxLod = 0.0f;
-        return vkCreateSampler(device, &samplerInfo, nullptr, &skySampler) == VK_SUCCESS;
+        VkSamplerCreateInfo nearest{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        nearest.magFilter = VK_FILTER_NEAREST;
+        nearest.minFilter = VK_FILTER_NEAREST;
+        nearest.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        nearest.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        nearest.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        nearest.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        return vkCreateSampler(device, &samplerInfo, nullptr, &skySampler) == VK_SUCCESS
+            && vkCreateSampler(device, &nearest, nullptr, &nearestPresentationSampler) == VK_SUCCESS
+            && createMaterialSampler(materialTextureFiltering, materialSampler);
+    }
+
+    bool RenderingServer::createMaterialSampler(TextureFiltering filtering, VkSampler& sampler) const {
+        auto samplerInfo = textureSamplerInfo();
+        if (filtering.texture == TextureFilter::Nearest) {
+            samplerInfo.minFilter = VK_FILTER_NEAREST;
+            samplerInfo.magFilter = VK_FILTER_NEAREST;
+        }
+        if (filtering.mip == TextureFilter::Nearest) {
+            samplerInfo.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        }
+        // Keep legacy anisotropy for Linear/Linear. Otherwise it can override the requested nearest filter.
+        samplerInfo.anisotropyEnable = filtering.texture == TextureFilter::Linear
+            && filtering.mip == TextureFilter::Linear;
+        return vkCreateSampler(device, &samplerInfo, nullptr, &sampler) == VK_SUCCESS;
+    }
+
+    bool RenderingServer::SetMaterialTextureFiltering(TextureFiltering filtering) {
+        if (filtering.texture == materialTextureFiltering.texture && filtering.mip == materialTextureFiltering.mip) {
+            return true;
+        }
+        if (device != VK_NULL_HANDLE) {
+            VkSampler replacement = VK_NULL_HANDLE;
+            if (!createMaterialSampler(filtering, replacement)) return false;
+
+            // Called during editor preparation, before recording. Both frame sets may still be in use.
+            std::lock_guard<std::mutex> lock(queueMutex);
+            if (vkDeviceWaitIdle(device) != VK_SUCCESS) {
+                vkDestroySampler(device, replacement, nullptr);
+                return false;
+            }
+            const VkSampler previous = materialSampler;
+            materialSampler = replacement;
+            updateMaterialTextureDescriptors(mainRenderView.frames.sceneDescriptorSets);
+            invalidateMaterialSphere();
+            vkDestroySampler(device, previous, nullptr);
+        }
+        materialTextureFiltering = filtering;
+        return true;
     }
 
     bool RenderingServer::createDescriptorSetLayout() {
         // =========================================================
         // 1. MAIN SCENE LAYOUT (Set 0)
         // =========================================================
-        
-        // Create a vector of the SAME sampler repeated 100 times
-        std::vector<VkSampler> immutableSamplers(MAX_TEXTURES, textureSampler);
 
-        // Binding 0: Textures
+        // Binding 0: Material textures
         VkDescriptorSetLayoutBinding samplerLayoutBinding{};
         samplerLayoutBinding.binding = 0;
-        samplerLayoutBinding.descriptorCount = MAX_TEXTURES; // 100
+        samplerLayoutBinding.descriptorCount = MAX_TEXTURES;
         samplerLayoutBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        samplerLayoutBinding.pImmutableSamplers = immutableSamplers.data(); 
         samplerLayoutBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
         // Binding 1: Skybox
@@ -1013,10 +1140,13 @@ namespace Crescendo {
         foliageBinding.pImmutableSamplers = nullptr;
         foliageBinding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
-        std::array<VkDescriptorSetLayoutBinding, 11> bindings = {
+        const VkDescriptorSetLayoutBinding cloudAtlasBinding{
+            11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr
+        };
+        std::array<VkDescriptorSetLayoutBinding, 12> bindings = {
             samplerLayoutBinding, skyLayoutBinding, ssboBinding, globalBinding,
             shadowBinding, refractionBinding, irradianceBinding, prefilterBinding, brdfBinding, depthBinding,
-            foliageBinding
+            foliageBinding, cloudAtlasBinding
         };
 
         VkDescriptorSetLayoutCreateInfo layoutInfo{};
@@ -1044,14 +1174,7 @@ namespace Crescendo {
         postBinding1.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
         postBinding1.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
         
-        VkDescriptorSetLayoutBinding postBinding2{};
-        postBinding2.binding = 2;
-        postBinding2.descriptorCount = 1;
-        postBinding2.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        postBinding2.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-        // Make sure all 3 are in the array!
-        std::array<VkDescriptorSetLayoutBinding, 3> postBindings = { postBinding0, postBinding1, postBinding2 };
+        std::array<VkDescriptorSetLayoutBinding, 2> postBindings = { postBinding0, postBinding1 };
 
         VkDescriptorSetLayoutCreateInfo postLayoutInfo{};
         postLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -1066,25 +1189,11 @@ namespace Crescendo {
         // 3. SSR LAYOUT (Set 2)
         // =========================================================
 
-        std::array<VkDescriptorSetLayoutBinding, 3> ssrBindings{};
-
-        // Binding 0: Scene Color
-        ssrBindings[0].binding = 0;
-        ssrBindings[0].descriptorCount = 1;
-        ssrBindings[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        ssrBindings[0].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-        // Binding 1: Normal + Roughness
-        ssrBindings[1].binding = 1;
-        ssrBindings[1].descriptorCount =1;
-        ssrBindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        ssrBindings[1].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-        // Binding 2: Depth Buffer
-        ssrBindings[2].binding = 2;
-        ssrBindings[2].descriptorCount =1;
-        ssrBindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        ssrBindings[2].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+        // Opaque color, normal, depth, receiver response, environment contribution, and trace.
+        std::array<VkDescriptorSetLayoutBinding, 6> ssrBindings{};
+        for (uint32_t i = 0; i < ssrBindings.size(); ++i) {
+            ssrBindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+        }
 
         VkDescriptorSetLayoutCreateInfo ssrLayoutInfo{};
         ssrLayoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
@@ -1179,7 +1288,12 @@ namespace Crescendo {
                 frameResources.foliageStorageBuffers,
                 frameResources.foliageStorageBuffersMapped,
                 sizeof(FoliageGPUInstance) * MAX_FOLIAGE_INSTANCES,
-                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.cloudSpriteBuffers,
+                frameResources.cloudSpriteBuffersMapped,
+                2 * sizeof(AtmosphericCloudSprite) * AtmosphericCloudField::maxSprites,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
             destroyViewFrameResources(frameResources);
             return false;
         }
@@ -1201,29 +1315,8 @@ namespace Crescendo {
             return false;
         }
 
-        // -----------------------------------------------------------
-        // PREPARE DESCRIPTOR WRITES FOR EVERY FRAME
-        // -----------------------------------------------------------
+        updateMaterialTextureDescriptors(frameResources.sceneDescriptorSets);
         for (size_t i = 0; i < MAX_FRAMES_IN_FLIGHT; i++) {
-            std::vector<VkDescriptorImageInfo> imageInfos(MAX_TEXTURES);
-            for (int j = 0; j < MAX_TEXTURES; j++) {
-                imageInfos[j].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                imageInfos[j].sampler = VK_NULL_HANDLE;
-                if (j < textureBank.size() && textureBank[j].image.handle != VK_NULL_HANDLE) {
-                    imageInfos[j].imageView = textureBank[j].image.view; 
-                } else {
-                    imageInfos[j].imageView = textureImage.view; 
-                }
-            }
-
-            VkWriteDescriptorSet descriptorWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            descriptorWrite.dstSet = frameResources.sceneDescriptorSets[i];
-            descriptorWrite.dstBinding = 0;
-            descriptorWrite.dstArrayElement = 0;
-            descriptorWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            descriptorWrite.descriptorCount = static_cast<uint32_t>(MAX_TEXTURES);
-            descriptorWrite.pImageInfo = imageInfos.data();
-
             VkDescriptorImageInfo skyImageInfo{};
             skyImageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             skyImageInfo.imageView = skyImage.view; 
@@ -1291,7 +1384,7 @@ namespace Crescendo {
             refWrite.descriptorCount = 1;
             refWrite.pImageInfo = &refInfo;
 
-            // STUB 6 & 7
+            // Binding 6 is an irradiance placeholder.
             VkWriteDescriptorSet irradianceWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             irradianceWrite.dstSet = frameResources.sceneDescriptorSets[i];
             irradianceWrite.dstBinding = 6;
@@ -1300,13 +1393,15 @@ namespace Crescendo {
             irradianceWrite.descriptorCount = 1;
             irradianceWrite.pImageInfo = &skyImageInfo; // placeholder
 
+            VkDescriptorImageInfo reflectionInfo = skyImageInfo;
+            reflectionInfo.sampler = textureSampler;
             VkWriteDescriptorSet prefilterWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             prefilterWrite.dstSet = frameResources.sceneDescriptorSets[i];
             prefilterWrite.dstBinding = 7;
             prefilterWrite.dstArrayElement = 0;
             prefilterWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             prefilterWrite.descriptorCount = 1;
-            prefilterWrite.pImageInfo = &skyImageInfo; // placeholder
+            prefilterWrite.pImageInfo = &reflectionInfo;
             
             // Stub 8
             VkDescriptorImageInfo brdfInfo{};
@@ -1349,14 +1444,42 @@ namespace Crescendo {
             foliageWrite.descriptorCount = 1;
             foliageWrite.pBufferInfo = &foliageInfo;
 
-            // Update the array size to 11 and add foliageWrite to the end
+            const VkDescriptorImageInfo cloudAtlasInfo{
+                cloudAtlasSampler, cloudLightingAtlas.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+            };
+            VkWriteDescriptorSet cloudAtlasWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            cloudAtlasWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            cloudAtlasWrite.dstBinding = 11;
+            cloudAtlasWrite.descriptorCount = 1;
+            cloudAtlasWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            cloudAtlasWrite.pImageInfo = &cloudAtlasInfo;
+
             std::array<VkWriteDescriptorSet, 11> writes = {
-                descriptorWrite, skyWrite, ssboWrite, globalWrite, shadowWrite, refWrite,
-                irradianceWrite, prefilterWrite, brdfWrite, depthWrite, foliageWrite
+                skyWrite, ssboWrite, globalWrite, shadowWrite, refWrite,
+                irradianceWrite, prefilterWrite, brdfWrite, depthWrite, foliageWrite, cloudAtlasWrite
             };
             vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
         } // End of the frames-in-flight loop
         return true;
+    }
+
+    void RenderingServer::updateMaterialTextureDescriptors(const std::vector<VkDescriptorSet>& sets) {
+        std::array<VkDescriptorImageInfo, MAX_TEXTURES> images;
+        for (size_t i = 0; i < images.size(); ++i) {
+            VkImageView view = i < textureBank.size() ? textureBank[i].image.view : VK_NULL_HANDLE;
+            images[i] = {materialSampler, view != VK_NULL_HANDLE ? view : textureImage.view,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        }
+
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstBinding = 0;
+        write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        write.descriptorCount = MAX_TEXTURES;
+        write.pImageInfo = images.data();
+        for (VkDescriptorSet set : sets) {
+            write.dstSet = set;
+            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        }
     }
 
     bool RenderingServer::createAuxiliaryDescriptorSets(ViewRenderTargets& targets) {
@@ -1388,7 +1511,7 @@ namespace Crescendo {
         symbolAlloc.descriptorPool = descriptorPool;
         symbolAlloc.descriptorSetCount = 1;
         symbolAlloc.pSetLayouts = &symbolTextureLayout;
-        vkAllocateDescriptorSets(device, &symbolAlloc, &symbolTextureSet);
+        if (vkAllocateDescriptorSets(device, &symbolAlloc, &symbolTextureSet) != VK_SUCCESS) return false;
 
         VkDescriptorImageInfo symbolInfo{};
         symbolInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
@@ -1414,21 +1537,11 @@ namespace Crescendo {
             return cache.meshes[path];
         }
 
-        // 2. Create the new MeshResource
-        MeshResource newMesh;
+        MeshResource newMesh = createMesh(vertices, indices);
         newMesh.name = name;
-        newMesh.indexCount = static_cast<uint32_t>(indices.size());
-        
-        // 3. Send the raw vertices/indices to the Vulkan GPU buffers
-        newMesh.vertexBuffer = createVertexBuffer(vertices);
-        newMesh.indexBuffer = createIndexBuffer(indices);
-        newMesh.textureID = 0; // Default white texture
+        const int meshID = addMesh(std::move(newMesh));
 
-        // 4. Store it in the engine's master list
-        int meshID = static_cast<int>(meshes.size());
-        meshes.push_back(std::move(newMesh));
-        
-        // 5. Cache it so we don't upload the same file twice
+        // Cache it so we don't upload the same file twice
         if (path != "PROCEDURAL") {
             cache.meshes[path] = meshID;
             meshMap[path] = meshID;
@@ -1438,29 +1551,102 @@ namespace Crescendo {
     }
     bool RenderingServer::updateMesh(int meshID, const std::vector<Vertex>& vertices) {
         if (meshID < 0 || meshID >= static_cast<int>(meshes.size())) return false;
+
+        auto vertexBuffer = createVertexBuffer(vertices);
+        std::lock_guard<std::mutex> lock(queueMutex);
         vkDeviceWaitIdle(device);
-        meshes[meshID].vertexBuffer.destroy();
-        meshes[meshID].vertexBuffer = createVertexBuffer(vertices);
+        meshes[meshID].vertexBuffer = std::move(vertexBuffer);
         return true;
     }
 
+    int RenderingServer::setProceduralMesh(int meshID, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+        const bool release = vertices.empty() || indices.empty();
+        if (meshID == -1) {
+            if (release) return -1;
+        } else if (meshID < 0 || static_cast<size_t>(meshID) >= meshes.size() ||
+                   meshes[meshID].vertexBuffer.handle == VK_NULL_HANDLE) {
+            return -1;
+        }
+
+        // Staging submissions take queueMutex themselves and wait on their fences.
+        MeshResource mesh = release ? MeshResource{} : createMesh(vertices, indices);
+        std::lock_guard<std::mutex> lock(queueMutex);
+        if (meshID != -1) {
+            vkDeviceWaitIdle(device);
+            meshes[meshID] = std::move(mesh);
+            if (release) {
+                freeProceduralMeshSlots[freeProceduralMeshCount++] = meshID;
+                return -1;
+            }
+            return meshID;
+        }
+
+        if (freeProceduralMeshCount != 0) {
+            meshID = freeProceduralMeshSlots[--freeProceduralMeshCount];
+            meshes[meshID] = std::move(mesh);
+            return meshID;
+        }
+
+        freeProceduralMeshSlots.emplace_back();
+        meshID = static_cast<int>(meshes.size());
+        meshes.push_back(std::move(mesh));
+        return meshID;
+    }
+
+
+    int RenderingServer::boundBaseColorTexture(const CBaseEntity& material) const {
+        if (material.textureID > 0 || material.materialTextureSource) return material.textureID;
+        const auto mesh = static_cast<size_t>(material.modelIndex);
+        return mesh < meshes.size() ? static_cast<int>(meshes[mesh].textureID) : 0;
+    }
 
     int RenderingServer::acquireTexture(const std::string& path) {
-        const auto cached = cache.textures.find(path);
+        if (path.empty()) return 0;
+        const auto key = (std::filesystem::path(renderProjectRoot) / path).lexically_normal().string();
+        const auto cached = cache.textures.find(key);
         if (cached != cache.textures.end()) return cached->second;
 
         if (textureMap.size() + 1 >= MAX_TEXTURES) return 0;
 
-        if (path.size() >= 5 && path.compare(path.size() - 5, 5, ".ktx2") == 0) {
-            const auto bytes = VirtualFileSystem::Get().ReadFile(path);
-            return acquireKtxTexture(path, bytes.data(), bytes.size());
-        }
+        const auto bytes = VirtualFileSystem::Get().ReadFile(path);
+        if (bytes.empty()) return 0;
+        if (path.size() >= 5 && path.compare(path.size() - 5, 5, ".ktx2") == 0)
+            return acquireKtxTexture(key, bytes.data(), bytes.size());
 
-        RawImageData data = ImageLoader::loadStandardTexture(path);
+        RawImageData data = ImageLoader::decodeStandardTexture(bytes.data(), bytes.size());
         if (!data.pixels) return 0;
         auto image = UploadTexture(data.pixels, data.width, data.height, VK_FORMAT_R8G8B8A8_SRGB);
         data.free();
-        return registerTexture(path, std::move(image));
+        return registerTexture(key, std::move(image));
+    }
+
+    bool RenderingServer::materialTextureIsSrgb(int id) const {
+        if (id <= 0 || static_cast<size_t>(id) >= textureBank.size()) return false;
+        const auto format = textureBank[id].image.format;
+        return format == VK_FORMAT_R8G8B8A8_SRGB || format == VK_FORMAT_BC7_SRGB_BLOCK;
+    }
+
+    int RenderingServer::acquireMaterialTexture(const std::string& path, MaterialTextureRole role) {
+        auto& vfs = VirtualFileSystem::Get();
+        const bool srgb = role == MaterialTextureRole::Color;
+        const bool authored = path.size() >= 5 && path.compare(path.size() - 5, 5, ".ktx2") == 0;
+        const auto* suffix = srgb ? "#srgb" : role == MaterialTextureRole::Normal && !authored ? "#normal" : "#linear";
+        const std::string key = vfs.GetProjectRoot() + "/" + path + suffix;
+        if (const auto cached = cache.textures.find(key); cached != cache.textures.end()) return cached->second;
+        if (textureMap.size() + 1 >= MAX_TEXTURES) return 0;
+        const auto bytes = vfs.ReadFile(path);
+        if (bytes.empty()) return 0;
+        if (authored) {
+            auto image = KtxLoader::loadTexture(*this, path, bytes.data(), bytes.size());
+            const bool textureIsSrgb = image.format == VK_FORMAT_R8G8B8A8_SRGB || image.format == VK_FORMAT_BC7_SRGB_BLOCK;
+            return textureIsSrgb == srgb ? registerTexture(key, std::move(image)) : 0;
+        }
+
+        RawImageData data = ImageLoader::decodeStandardTexture(bytes.data(), bytes.size());
+        if (!data.pixels) return 0;
+        const auto releasePixels = [&data](RawImageData*) { data.free(); };
+        const std::unique_ptr<RawImageData, decltype(releasePixels)> pixels(&data, releasePixels);
+        return registerTexture(key, uploadMaterialTexture(data.pixels, data.width, data.height, role));
     }
 
     int RenderingServer::acquireKtxTexture(const std::string& key, const void* bytes, size_t size) {
@@ -1480,6 +1666,7 @@ namespace Crescendo {
         // The upload fence also retires earlier draws on the graphics queue.
         // Acquisition runs on the render thread before the next scene recording.
         VkDescriptorImageInfo imageInfo{};
+        imageInfo.sampler = materialSampler;
         imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         imageInfo.imageView = textureBank[newID].image.view;
 
@@ -1596,7 +1783,7 @@ namespace Crescendo {
         depthStencil.depthBoundsTestEnable = VK_FALSE;
         depthStencil.stencilTestEnable = VK_FALSE;
 
-        VkPipelineColorBlendAttachmentState colorBlendAttachments[2] = {};
+        VkPipelineColorBlendAttachmentState colorBlendAttachments[OPAQUE_COLOR_COUNT]{};
         
         // Attachment 0: Scene Color
         colorBlendAttachments[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -1629,10 +1816,8 @@ namespace Crescendo {
         VkPushConstantRange pushConstant{};
         pushConstant.offset = 0;
         
-        // Change this from sizeof(PushConsts) to 128.
-        // The Skybox uses this same layout and needs 64 bytes.
-        // If this is too small, the Skybox crashes and the Entity ID gets corrupted.
-        pushConstant.size = 128; 
+        // The material and sky pipelines share this layout.
+        pushConstant.size = sizeof(SkyboxPushConsts);
         
         pushConstant.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
         
@@ -1696,6 +1881,9 @@ namespace Crescendo {
         pipelineInfo.layout = pipelineLayout;
         pipelineInfo.subpass = 0;
         pipelineInfo.basePipelineHandle = VK_NULL_HANDLE;
+        renderingInfo = makeScenePipelineRenderingInfo(OPAQUE_COLOR_COUNT);
+        colorBlending.attachmentCount = OPAQUE_COLOR_COUNT;
+        colorBlendAttachments[1].colorWriteMask = 0;
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &skyPipeline) != VK_SUCCESS) {
             throw std::runtime_error("failed to create sky pipeline");
@@ -1703,15 +1891,64 @@ namespace Crescendo {
         vkDestroyShaderModule(device, skyVertShaderModule, nullptr);
         vkDestroyShaderModule(device, skyFragShaderModule, nullptr);
 
+        // Both weather sprite draws depth-test against opaque geometry. Only HDR color changes.
+        depthStencil.depthTestEnable = VK_TRUE;
+        depthStencil.depthWriteEnable = VK_FALSE;
+        colorBlendAttachments[0].colorWriteMask &= ~VK_COLOR_COMPONENT_A_BIT;
+        renderingInfo = makeScenePipelineRenderingInfo();
+        colorBlending.attachmentCount = FORWARD_COLOR_COUNT;
+
+        const VkVertexInputBindingDescription spriteBinding{0, sizeof(AtmosphericCloudSprite), VK_VERTEX_INPUT_RATE_INSTANCE};
+        const VkVertexInputAttributeDescription spriteAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(AtmosphericCloudSprite, centerAndRoll)},
+            {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(AtmosphericCloudSprite, halfSizeSeedDepth)},
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(AtmosphericCloudSprite, tintAndOpacity)}
+        };
+        VkPipelineVertexInputStateCreateInfo spriteInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        spriteInput.vertexBindingDescriptionCount = 1;
+        spriteInput.pVertexBindingDescriptions = &spriteBinding;
+        spriteInput.vertexAttributeDescriptionCount = std::size(spriteAttrs);
+        spriteInput.pVertexAttributeDescriptions = spriteAttrs;
+
+        const auto createWeatherSpritePipeline = [&](const char* vert, const char* frag,
+                                                      const VkPipelineVertexInputStateCreateInfo& input,
+                                                      VkBlendFactor dst, VkPipeline& pipeline) {
+            skyShaderStages[0].module = createShaderModule(readFile(vert));
+            skyShaderStages[1].module = createShaderModule(readFile(frag));
+            pipelineInfo.pVertexInputState = &input;
+            colorBlendAttachments[0].dstColorBlendFactor = dst;
+            const auto result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
+            vkDestroyShaderModule(device, skyShaderStages[0].module, nullptr);
+            vkDestroyShaderModule(device, skyShaderStages[1].module, nullptr);
+            return result == VK_SUCCESS;
+        };
+        bool weatherPipelinesCreated =
+            createWeatherSpritePipeline("shaders/rain.vert.spv", "shaders/rain.frag.spv",
+                emptyInputState, VK_BLEND_FACTOR_ONE, rainPipeline) &&
+            createWeatherSpritePipeline("shaders/cloud.vert.spv", "shaders/cloud.frag.spv",
+                spriteInput, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, cloudPipeline);
+        if (weatherPipelinesCreated && cloudAtlasPipeline == VK_NULL_HANDLE) {
+            // The lighting atlas is independent of viewport size and MSAA.
+            renderingInfo = makeScenePipelineRenderingInfo(1, false);
+            renderingInfo.pColorAttachmentFormats = &CLOUD_ATLAS_FORMAT;
+            multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+            depthStencil.depthTestEnable = VK_FALSE;
+            colorBlending.attachmentCount = 1;
+            colorBlendAttachments[0].colorWriteMask |= VK_COLOR_COMPONENT_A_BIT;
+            colorBlendAttachments[0].dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            weatherPipelinesCreated = createWeatherSpritePipeline("shaders/cloud_atlas.vert.spv", "shaders/cloud_atlas.frag.spv",
+                spriteInput, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, cloudAtlasPipeline);
+        }
+
         vkDestroyShaderModule(device, fragShaderModule, nullptr);
         vkDestroyShaderModule(device, vertShaderModule, nullptr);
 
-        return true;
+        return weatherPipelinesCreated;
     }
 
     bool RenderingServer::createMaterialPipeline(bool translucent) {
         auto vertShaderCode = readFile("shaders/shader.vert.spv");
-        auto fragShaderCode = readFile("shaders/material.frag.spv");
+        auto fragShaderCode = readFile(translucent ? "shaders/material_transparent.frag.spv" : "shaders/material.frag.spv");
         
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -1776,7 +2013,7 @@ namespace Crescendo {
         depthStencil.depthWriteEnable = !translucent;
         depthStencil.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
 
-        VkPipelineColorBlendAttachmentState colorBlendAttachments[2]{};
+        VkPipelineColorBlendAttachmentState colorBlendAttachments[OPAQUE_COLOR_COUNT]{};
         constexpr VkColorComponentFlags rgba = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
             VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
         colorBlendAttachments[0].colorWriteMask = rgba;
@@ -1789,10 +2026,12 @@ namespace Crescendo {
         colorBlendAttachments[0].alphaBlendOp = VK_BLEND_OP_ADD;
         // Preserve the opaque surface's normal and roughness for SSR.
         colorBlendAttachments[1].colorWriteMask = translucent ? 0 : rgba;
+        colorBlendAttachments[2].colorWriteMask = rgba;
+        colorBlendAttachments[3].colorWriteMask = rgba;
 
         VkPipelineColorBlendStateCreateInfo colorBlending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         colorBlending.logicOpEnable = VK_FALSE;
-        colorBlending.attachmentCount = 2;
+        colorBlending.attachmentCount = translucent ? FORWARD_COLOR_COUNT : OPAQUE_COLOR_COUNT;
         colorBlending.pAttachments = colorBlendAttachments;
 
         const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
@@ -1814,7 +2053,7 @@ namespace Crescendo {
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout; 
-        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo();
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo(colorBlending.attachmentCount);
         pipelineInfo.pNext = &renderingInfo;
 
         auto& pipeline = translucent ? transparentPipeline : opaquePipeline;
@@ -1884,14 +2123,13 @@ namespace Crescendo {
         depthStencil.depthWriteEnable = VK_TRUE;
         depthStencil.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
 
-        VkPipelineColorBlendAttachmentState colorBlendAttachments[2] = {};
+        VkPipelineColorBlendAttachmentState colorBlendAttachments[OPAQUE_COLOR_COUNT]{};
         colorBlendAttachments[0].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        colorBlendAttachments[0].blendEnable = VK_FALSE;
-        colorBlendAttachments[1] = colorBlendAttachments[0];
+        std::fill_n(colorBlendAttachments + 1, OPAQUE_COLOR_COUNT - 1, colorBlendAttachments[0]);
 
         VkPipelineColorBlendStateCreateInfo colorBlending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         colorBlending.logicOpEnable = VK_FALSE;
-        colorBlending.attachmentCount = 2;
+        colorBlending.attachmentCount = OPAQUE_COLOR_COUNT;
         colorBlending.pAttachments = colorBlendAttachments;
 
         std::vector<VkDynamicState> dynamicStates = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
@@ -1911,7 +2149,7 @@ namespace Crescendo {
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = pipelineLayout;
-        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo();
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo(OPAQUE_COLOR_COUNT);
         pipelineInfo.pNext = &renderingInfo;
 
         if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &foliagePipeline) != VK_SUCCESS) {
@@ -2228,18 +2466,28 @@ namespace Crescendo {
         pipelineInfo.renderPass = shadowRenderPass;
         pipelineInfo.subpass = 0;
     
-        auto result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &shadowPipeline);
-        if (result == VK_SUCCESS) {
+        const auto createShadowPair = [&](VkPipeline& cascade, VkPipeline& area) {
+            rasterizer.depthClampEnable = VK_TRUE;
+            if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &cascade) != VK_SUCCESS) {
+                return false;
+            }
+            // Perspective shadows must clip at the near plane. Depth clamping
+            // can drop casters that straddle the emitter plane.
+            rasterizer.depthClampEnable = VK_FALSE;
+            return vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &area) == VK_SUCCESS;
+        };
+        bool success = createShadowPair(shadowPipeline, areaShadowPipeline);
+        if (success) {
             auto fragShader = createShaderModule(readFile("shaders/shadow_mask.frag.spv"));
             shaderStages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
             shaderStages[1].module = fragShader;
             shaderStages[1].pName = "main";
             pipelineInfo.stageCount = 2;
-            result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &shadowMaskPipeline);
+            success = createShadowPair(shadowMaskPipeline, areaShadowMaskPipeline);
             vkDestroyShaderModule(device, fragShader, nullptr);
         }
         vkDestroyShaderModule(device, vertShaderModule, nullptr);
-        return result == VK_SUCCESS;
+        return success;
     }
 
     bool RenderingServer::createFoliageShadowPipeline() {
@@ -2348,20 +2596,29 @@ namespace Crescendo {
         pipelineInfo.renderPass = shadowRenderPass;
         pipelineInfo.subpass = 0;
 
-        if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &foliageShadowPipeline) != VK_SUCCESS) {
-            vkDestroyShaderModule(device, fragShaderModule, nullptr);
-            vkDestroyShaderModule(device, vertShaderModule, nullptr);
-            return false;
+        auto result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &foliageShadowPipeline);
+        if (result == VK_SUCCESS) {
+            rasterizer.depthClampEnable = VK_FALSE;
+            result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &areaFoliageShadowPipeline);
         }
 
         vkDestroyShaderModule(device, fragShaderModule, nullptr);
         vkDestroyShaderModule(device, vertShaderModule, nullptr);
-        return true;
+        return result == VK_SUCCESS;
     }
 
-    bool RenderingServer::createSSRPipeline() {
+    bool RenderingServer::createSSRPipeline(bool resolve) {
+        if (ssrPipelineLayout == VK_NULL_HANDLE) {
+            VkPushConstantRange range{VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SSRPushConstants)};
+            VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            layoutInfo.setLayoutCount = 1;
+            layoutInfo.pSetLayouts = &ssrDescriptorLayout;
+            layoutInfo.pushConstantRangeCount = 1;
+            layoutInfo.pPushConstantRanges = &range;
+            if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &ssrPipelineLayout) != VK_SUCCESS) return false;
+        }
         auto vertShaderCode = readFile("shaders/fullscreen_vert.vert.spv");
-        auto fragShaderCode = readFile("shaders/ssr.frag.spv");
+        auto fragShaderCode = readFile(resolve ? "shaders/ssr_resolve.frag.spv" : "shaders/ssr.frag.spv");
 
         VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
         VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
@@ -2379,12 +2636,21 @@ namespace Crescendo {
         rasterizer.lineWidth = 1.0f;
         rasterizer.cullMode = VK_CULL_MODE_NONE;
 
-        VkPipelineMultisampleStateCreateInfo multisampling{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, nullptr, 0, VK_SAMPLE_COUNT_1_BIT};
+        VkPipelineMultisampleStateCreateInfo multisampling{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        multisampling.rasterizationSamples = resolve ? msaaSamples : VK_SAMPLE_COUNT_1_BIT;
         VkPipelineDepthStencilStateCreateInfo depthStencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
 
         VkPipelineColorBlendAttachmentState colorBlendAttachment{};
-        colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-        colorBlendAttachment.blendEnable = VK_FALSE;
+        colorBlendAttachment.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT;
+        if (resolve) {
+            // Apply the signed change to opaque lighting rather than adding a second specular lobe.
+            colorBlendAttachment.blendEnable = VK_TRUE;
+            colorBlendAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            colorBlendAttachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+            colorBlendAttachment.colorBlendOp = VK_BLEND_OP_ADD;
+        } else {
+            colorBlendAttachment.colorWriteMask |= VK_COLOR_COMPONENT_A_BIT;
+        }
 
         VkPipelineColorBlendStateCreateInfo colorBlending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
         colorBlending.attachmentCount = 1;
@@ -2393,21 +2659,9 @@ namespace Crescendo {
         std::vector<VkDynamicState> dynamicStates = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
         VkPipelineDynamicStateCreateInfo dynamicState{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, nullptr, 0, (uint32_t)dynamicStates.size(), dynamicStates.data()};
 
-        // Layout & Push Constants
-        VkPushConstantRange pushConstantRange{};
-        pushConstantRange.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-        pushConstantRange.offset = 0;
-        pushConstantRange.size = sizeof(SSRPushConstants);
-
-        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        layoutInfo.setLayoutCount = 1;
-        layoutInfo.pSetLayouts = &ssrDescriptorLayout;
-        layoutInfo.pushConstantRangeCount = 1;
-        layoutInfo.pPushConstantRanges = &pushConstantRange;
-
-        vkCreatePipelineLayout(device, &layoutInfo, nullptr, &ssrPipelineLayout);
-
+        const auto renderingInfo = makeScenePipelineRenderingInfo(1, false);
         VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        pipelineInfo.pNext = &renderingInfo;
         pipelineInfo.stageCount = 2;
         pipelineInfo.pStages = stages;
         pipelineInfo.pVertexInputState = &vertexInputInfo;
@@ -2419,10 +2673,9 @@ namespace Crescendo {
         pipelineInfo.pColorBlendState = &colorBlending;
         pipelineInfo.pDynamicState = &dynamicState;
         pipelineInfo.layout = ssrPipelineLayout;
-        pipelineInfo.renderPass = ssrRenderPass;
-        pipelineInfo.subpass = 0;
 
-        VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &ssrPipeline);
+        auto& pipeline = resolve ? ssrResolvePipeline : ssrPipeline;
+        VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &pipeline);
 
         vkDestroyShaderModule(device, fragShaderModule, nullptr);
         vkDestroyShaderModule(device, vertShaderModule, nullptr);
@@ -2928,12 +3181,22 @@ namespace Crescendo {
         return true;
     }
     
-    void RenderingServer::copyBuffer(VkBuffer srcBuffer, VkBuffer dstBuffer, VkDeviceSize size) {
+    void RenderingServer::copyBuffer(VkBuffer srcBuffer, VkBuffer dstBuffer, VkDeviceSize size, VkAccessFlags dstAccess) {
         VkCommandBuffer commandBuffer = beginSingleTimeCommands();
 
         VkBufferCopy copyRegion{};
         copyRegion.size = size;
         vkCmdCopyBuffer(commandBuffer, srcBuffer, dstBuffer, 1, &copyRegion);
+
+        VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.dstAccessMask = dstAccess;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = dstBuffer;
+        barrier.size = size;
+        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+            0, 0, nullptr, 1, &barrier, 0, nullptr);
 
         endSingleTimeCommands(commandBuffer);
     }
@@ -2951,6 +3214,14 @@ namespace Crescendo {
         endAsyncCommands(commandBuffer, localPool);
     }
 
+    MeshResource RenderingServer::createMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+        MeshResource mesh{};
+        mesh.vertexBuffer = createVertexBuffer(vertices);
+        mesh.indexBuffer = createIndexBuffer(indices);
+        mesh.indexCount = static_cast<uint32_t>(indices.size());
+        return mesh;
+    }
+
     VulkanBuffer RenderingServer::createVertexBuffer(const std::vector<Vertex>& vertices) {
         VkDeviceSize bufferSize = sizeof(Vertex) * vertices.size();
         
@@ -2958,17 +3229,16 @@ namespace Crescendo {
         VulkanBuffer staging(allocator, bufferSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 
                              VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
         
-        void* data;
-        vmaMapMemory(allocator, staging.allocation, &data);
-        memcpy(data, vertices.data(), (size_t)bufferSize);
-        vmaUnmapMemory(allocator, staging.allocation);
+        if (vmaCopyMemoryToAllocation(allocator, vertices.data(), staging.allocation, 0, bufferSize) != VK_SUCCESS) {
+            throw std::runtime_error("Failed to fill vertex staging buffer");
+        }
 
         // GPU Buffer (RAII)
         VulkanBuffer buffer(allocator, bufferSize, 
                             VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, 
                             0);
 
-        copyBuffer(staging.handle, buffer.handle, bufferSize);
+        copyBuffer(staging.handle, buffer.handle, bufferSize, VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT);
         return buffer;
     }
 
@@ -2978,16 +3248,15 @@ namespace Crescendo {
         VulkanBuffer staging(allocator, bufferSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, 
                              VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
         
-        void* data;
-        vmaMapMemory(allocator, staging.allocation, &data);
-        memcpy(data, indices.data(), (size_t)bufferSize);
-        vmaUnmapMemory(allocator, staging.allocation);
+        if (vmaCopyMemoryToAllocation(allocator, indices.data(), staging.allocation, 0, bufferSize) != VK_SUCCESS) {
+            throw std::runtime_error("Failed to fill index staging buffer");
+        }
 
         VulkanBuffer buffer(allocator, bufferSize, 
                             VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT, 
                             0);
 
-        copyBuffer(staging.handle, buffer.handle, bufferSize);
+        copyBuffer(staging.handle, buffer.handle, bufferSize, VK_ACCESS_INDEX_READ_BIT);
         return buffer;
     }
 
@@ -3027,6 +3296,9 @@ namespace Crescendo {
         destroyMappedBuffers(
             frameResources.foliageStorageBuffers,
             frameResources.foliageStorageBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.cloudSpriteBuffers,
+            frameResources.cloudSpriteBuffersMapped);
     }
 
     // --------------------------------------------------------------------
@@ -3195,7 +3467,9 @@ namespace Crescendo {
         VkPipelineStageFlags2 srcStageMask,
         VkAccessFlags2 srcAccessMask,
         VkPipelineStageFlags2 dstStageMask,
-        VkAccessFlags2 dstAccessMask) {
+        VkAccessFlags2 dstAccessMask,
+        uint32_t baseMip,
+        uint32_t mipCount) {
         VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
         barrier.srcStageMask = srcStageMask;
         barrier.srcAccessMask = srcAccessMask;
@@ -3206,7 +3480,7 @@ namespace Crescendo {
         barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         barrier.image = image;
-        barrier.subresourceRange = {aspectMask, 0, 1, 0, 1};
+        barrier.subresourceRange = {aspectMask, baseMip, mipCount, 0, 1};
 
         VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
         dependency.imageMemoryBarrierCount = 1;
@@ -3214,43 +3488,157 @@ namespace Crescendo {
         vkCmdPipelineBarrier2(commandBuffer, &dependency);
     }
 
+    bool RenderingServer::createCloudLightingResources() {
+        cachedCloudAtlas.reset();
+        cloudCardIndices = createIndexBuffer({0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7, 8, 9, 10, 10, 9, 11});
+        cloudLightingAtlas = VulkanImage(allocator, device, CLOUD_ATLAS_EXTENT.width, CLOUD_ATLAS_EXTENT.height,
+            CLOUD_ATLAS_FORMAT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
+                VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, VK_SAMPLE_COUNT_1_BIT, CLOUD_ATLAS_MIPS);
+
+        VkImageViewCreateInfo attachment{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        attachment.image = cloudLightingAtlas.handle;
+        attachment.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        attachment.format = CLOUD_ATLAS_FORMAT;
+        attachment.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+        if (vkCreateImageView(device, &attachment, nullptr, &cloudAtlasAttachment) != VK_SUCCESS) return false;
+
+        VkSamplerCreateInfo sampler{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+        sampler.magFilter = VK_FILTER_LINEAR;
+        sampler.minFilter = VK_FILTER_LINEAR;
+        sampler.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sampler.addressModeU = sampler.addressModeV = sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        sampler.maxLod = static_cast<float>(CLOUD_ATLAS_MIPS - 1);
+        if (vkCreateSampler(device, &sampler, nullptr, &cloudAtlasSampler) != VK_SUCCESS) return false;
+
+        const auto cmd = beginSingleTimeCommands();
+        transitionSceneImage(cmd, cloudLightingAtlas.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, 0, CLOUD_ATLAS_MIPS);
+        endSingleTimeCommands(cmd);
+        return true;
+    }
+
+    void RenderingServer::recordCloudLightingAtlas(VkCommandBuffer cmd, VkDescriptorSet sceneSet,
+        VkBuffer sprites, VkDeviceSize spriteOffset, uint32_t count, uint32_t layerMask) {
+        // Reflection sampling never reads an inactive tile. Restrict the clear and mip work
+        // to the span of active bands without changing the atlas coordinate system.
+        uint32_t firstLayer = 0;
+        while ((layerMask & (1u << firstLayer)) == 0) ++firstLayer;
+        uint32_t lastLayer = CLOUD_ATLAS_EXTENT.width / CLOUD_ATLAS_TILE - 1;
+        while ((layerMask & (1u << lastLayer)) == 0) --lastLayer;
+        const uint32_t startX = firstLayer * CLOUD_ATLAS_TILE;
+        const uint32_t endX = (lastLayer + 1) * CLOUD_ATLAS_TILE;
+        const auto image = cloudLightingAtlas.handle;
+        constexpr auto color = VK_IMAGE_ASPECT_COLOR_BIT;
+        constexpr auto sampled = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        constexpr auto attachment = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        constexpr auto transferSrc = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        constexpr auto transferDst = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        constexpr auto fragment = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+        constexpr auto colorOutput = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+        constexpr auto blit = VK_PIPELINE_STAGE_2_BLIT_BIT;
+        constexpr auto sampleRead = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+        constexpr auto colorWrite = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+        constexpr auto transferRead = VK_ACCESS_2_TRANSFER_READ_BIT;
+        constexpr auto transferWrite = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+
+        // The fixed atlas is shared by submissions; wait for its previous readers before overwriting it.
+        transitionSceneImage(cmd, image, color, sampled, attachment,
+            fragment | blit | colorOutput, sampleRead | transferRead | colorWrite, colorOutput, colorWrite);
+        VkRenderingAttachmentInfo target{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+        target.imageView = cloudAtlasAttachment;
+        target.imageLayout = attachment;
+        target.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        target.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        VkRenderingInfo rendering{VK_STRUCTURE_TYPE_RENDERING_INFO};
+        rendering.renderArea = {{int32_t(startX), 0}, {endX - startX, CLOUD_ATLAS_EXTENT.height}};
+        rendering.layerCount = 1;
+        rendering.colorAttachmentCount = 1;
+        rendering.pColorAttachments = &target;
+        const VkViewport viewport{0, 0, float(CLOUD_ATLAS_EXTENT.width), float(CLOUD_ATLAS_EXTENT.height), 0, 1};
+        vkCmdBeginRendering(cmd, &rendering);
+        vkCmdSetViewport(cmd, 0, 1, &viewport);
+        vkCmdSetScissor(cmd, 0, 1, &rendering.renderArea);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cloudAtlasPipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneSet, 0, nullptr);
+        vkCmdBindVertexBuffers(cmd, 0, 1, &sprites, &spriteOffset);
+        vkCmdDraw(cmd, 6, count, 0, 0);
+        vkCmdEndRendering(cmd);
+
+        transitionSceneImage(cmd, image, color, attachment, transferSrc, colorOutput, colorWrite, blit, transferRead);
+        transitionSceneImage(cmd, image, color, sampled, transferDst,
+            fragment | blit, sampleRead | transferRead | transferWrite, blit, transferWrite, 1, CLOUD_ATLAS_MIPS - 1);
+
+        for (uint32_t mip = 1; mip < CLOUD_ATLAS_MIPS; ++mip) {
+            VkImageBlit region{};
+            region.srcSubresource = {color, mip - 1, 0, 1};
+            region.dstSubresource = {color, mip, 0, 1};
+            region.srcOffsets[0].x = int32_t(startX >> (mip - 1));
+            region.srcOffsets[1] = {int32_t(endX >> (mip - 1)),
+                                    int32_t(CLOUD_ATLAS_EXTENT.height >> (mip - 1)), 1};
+            region.dstOffsets[0].x = int32_t(startX >> mip);
+            region.dstOffsets[1] = {int32_t(endX >> mip),
+                                    int32_t(CLOUD_ATLAS_EXTENT.height >> mip), 1};
+            // Tile boundaries are powers of two and align at every generated level.
+            vkCmdBlitImage(cmd, image, transferSrc, image, transferDst, 1, &region, VK_FILTER_LINEAR);
+            if (mip + 1 < CLOUD_ATLAS_MIPS) {
+                transitionSceneImage(cmd, image, color, transferDst, transferSrc,
+                    blit, transferWrite, blit, transferRead, mip);
+            }
+        }
+        transitionSceneImage(cmd, image, color, transferSrc, sampled, colorOutput | blit,
+            colorWrite | transferRead | transferWrite, fragment, sampleRead, 0, CLOUD_ATLAS_MIPS - 1);
+        transitionSceneImage(cmd, image, color, transferDst, sampled,
+            blit, transferWrite, fragment, sampleRead, CLOUD_ATLAS_MIPS - 1);
+    }
+
     void RenderingServer::beginViewportRendering(
         VkCommandBuffer commandBuffer,
         ViewRenderTargets& targets,
         VkAttachmentLoadOp loadOp,
-        bool writeDepth) {
+        bool writeDepth,
+        bool colorOnly) {
         const bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
         const VkAccessFlags2 colorAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
             | (loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT : 0);
 
-        transitionSceneImage(
-            commandBuffer, targets.sceneColor.handle, VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
-                VK_PIPELINE_STAGE_2_TRANSFER_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_TRANSFER_READ_BIT,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, colorAccess);
-        transitionSceneImage(
-            commandBuffer, targets.sceneNormal.handle, VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-            VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, colorAccess);
-
-        if (useMSAA) {
+        std::array<VkRenderingAttachmentInfo, OPAQUE_COLOR_COUNT> colorAttachments{};
+        uint32_t colorCount = 0;
+        auto addColor = [&](const VulkanImage& image, const VulkanImage& msaa, bool sceneColor = false) {
             transitionSceneImage(
-                commandBuffer, targets.sceneColorMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                commandBuffer, image.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT |
+                    (sceneColor ? VK_PIPELINE_STAGE_2_TRANSFER_BIT : 0),
+                VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
+                    (sceneColor ? VK_ACCESS_2_TRANSFER_READ_BIT : 0),
                 VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, colorAccess);
-            transitionSceneImage(
-                commandBuffer, targets.sceneNormalMSAA.handle, VK_IMAGE_ASPECT_COLOR_BIT,
-                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, colorAccess);
-        }
-
+            if (useMSAA) {
+                transitionSceneImage(
+                    commandBuffer, msaa.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, colorAccess);
+            }
+            auto& attachment = colorAttachments[colorCount++];
+            attachment.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            attachment.imageView = useMSAA ? msaa.view : image.view;
+            attachment.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            attachment.resolveMode = useMSAA ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE;
+            attachment.resolveImageView = useMSAA ? image.view : VK_NULL_HANDLE;
+            attachment.resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            attachment.loadOp = loadOp;
+            attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            attachment.clearValue.color.float32[3] = sceneColor ? 1.0f : 0.0f;
+        };
+        addColor(targets.sceneColor, targets.sceneColorMSAA, true);
+        if (!colorOnly) addColor(targets.sceneNormal, targets.sceneNormalMSAA);
         if (writeDepth) {
+            for (size_t i = 0; i < targets.reflectionTerms.size(); ++i) {
+                addColor(targets.reflectionTerms[i], targets.reflectionTermsMSAA[i]);
+            }
             // A fixed-function resolve uses color-attachment access even for depth.
             const VkPipelineStageFlags2 singleSampleStages = useMSAA
                 ? VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT : DEPTH_TEST_STAGES;
@@ -3273,22 +3661,6 @@ namespace Crescendo {
             }
         }
 
-        std::array<VkRenderingAttachmentInfo, 2> colorAttachments{};
-        colorAttachments[0].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        colorAttachments[0].imageView = useMSAA ? targets.sceneColorMSAA.view : targets.sceneColor.view;
-        colorAttachments[0].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colorAttachments[0].resolveMode = useMSAA ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE;
-        colorAttachments[0].resolveImageView = useMSAA ? targets.sceneColor.view : VK_NULL_HANDLE;
-        colorAttachments[0].resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        colorAttachments[0].loadOp = loadOp;
-        colorAttachments[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        colorAttachments[0].clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-
-        colorAttachments[1] = colorAttachments[0];
-        colorAttachments[1].imageView = useMSAA ? targets.sceneNormalMSAA.view : targets.sceneNormal.view;
-        colorAttachments[1].resolveImageView = useMSAA ? targets.sceneNormal.view : VK_NULL_HANDLE;
-        colorAttachments[1].clearValue.color = {{0.0f, 0.0f, 0.0f, 0.0f}};
-
         VkRenderingAttachmentInfo depthAttachment{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         depthAttachment.imageView = useMSAA ? targets.sceneDepthMSAA.view : targets.sceneDepth.view;
         depthAttachment.imageLayout = writeDepth
@@ -3304,16 +3676,17 @@ namespace Crescendo {
         VkRenderingInfo renderingInfo{VK_STRUCTURE_TYPE_RENDERING_INFO};
         renderingInfo.renderArea = {{0, 0}, targets.extent};
         renderingInfo.layerCount = 1;
-        renderingInfo.colorAttachmentCount = static_cast<uint32_t>(colorAttachments.size());
+        renderingInfo.colorAttachmentCount = colorCount;
         renderingInfo.pColorAttachments = colorAttachments.data();
-        renderingInfo.pDepthAttachment = &depthAttachment;
+        renderingInfo.pDepthAttachment = colorOnly ? nullptr : &depthAttachment;
         vkCmdBeginRendering(commandBuffer, &renderingInfo);
     }
 
     void RenderingServer::endViewportRendering(
         VkCommandBuffer commandBuffer,
         ViewRenderTargets& targets,
-        bool wroteDepth) {
+        bool wroteDepth,
+        bool colorOnly) {
         vkCmdEndRendering(commandBuffer);
 
         transitionSceneImage(
@@ -3322,13 +3695,17 @@ namespace Crescendo {
             VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_TRANSFER_BIT,
             VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT);
-        transitionSceneImage(
-            commandBuffer, targets.sceneNormal.handle, VK_IMAGE_ASPECT_COLOR_BIT,
-            VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
-            VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        auto exposeColor = [&](const VulkanImage& image) {
+            transitionSceneImage(
+                commandBuffer, image.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        };
+        if (!colorOnly) exposeColor(targets.sceneNormal);
 
         if (wroteDepth) {
+            for (const auto& image : targets.reflectionTerms) exposeColor(image);
             const bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
             if (useMSAA) {
                 // Wait for depth tests and the resolve's source read before changing layout.
@@ -3356,7 +3733,7 @@ namespace Crescendo {
     // Render() / THE RENDER LOOP
     // --------------------------------------------------------------------
 
-    void RenderingServer::render(Scene* scene, SceneManager* sceneManager, EngineState& engineState) {
+    void RenderingServer::render(Scene* scene, SceneManager* sceneManager, EngineState& engineState, const ProjectFrame& projectFrame) {
         if (!scene || !mainRenderView.enabled) return;
         RenderView& renderView = mainRenderView;
         renderView.scene = scene;
@@ -3372,13 +3749,29 @@ namespace Crescendo {
             msaaNeedsRebuild = false;
         }
 
+        // Use the last measured viewport; rebuild before ImGui records a
+        // reference to the final image and before resetting a frame fence.
+        const auto retro = retroSettings;
+        const auto extent = viewportRenderExtent(retro);
+        if (extent.width != targets.extent.width || extent.height != targets.extent.height) {
+            {
+                std::lock_guard<std::mutex> lock(queueMutex);
+                vkDeviceWaitIdle(device);
+            }
+            if (!rebuildViewportTargets(extent)) {
+                throw std::runtime_error("Failed to resize the 3D viewport");
+            }
+        }
+
         vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
 
         uint32_t imageIndex;
         VkResult result = vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphores[currentFrame], VK_NULL_HANDLE, &imageIndex);
 
         if (result == VK_ERROR_OUT_OF_DATE_KHR) { recreateSwapChain(window); return; }
-        editorUI.Prepare(scene, sceneManager, camera, targets.imguiDescriptorSet, engineState);
+        editorUI.Prepare(scene, sceneManager, camera,
+            retro.enabled && retro.nearestUpscaling ? targets.imguiNearestDescriptorSet : targets.imguiDescriptorSet,
+            engineState, projectFrame);
 
         vkResetFences(device, 1, &inFlightFences[currentFrame]);
         vkResetCommandBuffer(commandBuffers[currentFrame], 0);
@@ -3389,6 +3782,18 @@ namespace Crescendo {
         EntityData* gpuData = static_cast<EntityData*>(
             frameResources.entityStorageBuffersMapped[currentFrame]);
         int entityCount = 0;
+        size_t pointLightCount = 0;
+        size_t areaLightCount = 0;
+        size_t ambientProbeCount = 0;
+        size_t shelterCount = 0;
+        const auto& environment = scene->environment;
+        const bool proceduralClouds = environment.skyType == SkyType::Procedural && environment.enableSkyClouds;
+        const auto& cloudControls = environment.skyCloudControls;
+        const float cloudDeckAmount = std::min(cloudControls.coverage, 1.0f) * cloudControls.opacity;
+        const bool stormWeather = proceduralClouds && environment.skyCloudType == SkyCloudType::Storm;
+        const float rainIntensity = stormWeather ? std::clamp(environment.rainIntensity, 0.0f, 1.0f) : 0.0f;
+        uint32_t areaShadowCount = 0;
+        GlobalUniforms globalData{};
         std::map<CBaseEntity*, uint32_t> entityGPUIndices;
         const glm::dvec3 cameraWorldPos = camera.Position;
         const glm::dvec3 viewDirection(camera.Front);
@@ -3396,7 +3801,74 @@ namespace Crescendo {
         std::vector<std::pair<double, CBaseEntity*>> transparentList;
 
         for (auto* ent : scene->entities) {
-            if (!ent || entityCount >= MAX_ENTITIES) continue;
+            if (!ent) continue;
+
+            // Light collection is independent of the draw list and the mesh SSBO limit.
+            if (ent->className == "light_probe") {
+                const auto& settings = ent->ambientProbe;
+                const glm::vec3 halfSize = glm::abs(ent->scale) * 0.5f;
+                const bool light = settings.enabled && ambientProbeCount < std::size(globalData.ambientProbes);
+                const bool shelter = rainIntensity > 0.0f && settings.weatherShelter &&
+                    shelterCount < std::size(globalData.weatherShelters);
+                if ((light || shelter) && glm::all(glm::greaterThan(halfSize, glm::vec3(0.0f)))) {
+                    const glm::vec3 center(ent->origin - cameraWorldPos);
+                    const auto q = glm::conjugate(ent->Rotation());
+                    const glm::vec4 rotation(q.x, q.y, q.z, q.w);
+                    if (light) {
+                        const float blend = std::min({settings.blendDistance, halfSize.x, halfSize.y, halfSize.z});
+                        globalData.ambientProbes[ambientProbeCount++] = {
+                            glm::vec4(center, blend), glm::vec4(halfSize, settings.skyReflection),
+                            glm::vec4(ent->albedoColor, settings.intensity), rotation
+                        };
+                    }
+                    if (shelter) {
+                        globalData.weatherShelters[shelterCount++] = {
+                            glm::vec4(center, 0.0f), glm::vec4(halfSize, 0.0f), rotation
+                        };
+                    }
+                }
+                continue; // A probe is never a drawable, caster or direct light.
+            }
+            if (pointLightCount < std::size(globalData.pointLights) && ent->emission > 0.0f) {
+                const bool isSpot = ent->className == "light_spot";
+                const float radius = isSpot ? ent->spotLight.range : ent->scale.x;
+                if ((isSpot || ent->className == "light_point") && radius > 0.0f) {
+                    const size_t slot = pointLightCount++;
+                    PointLight& light = globalData.pointLights[slot];
+                    light.positionAndRadius = glm::vec4(glm::vec3(ent->origin - cameraWorldPos), radius);
+                    light.colorAndIntensity = glm::vec4(ent->albedoColor, ent->emission);
+                    if (isSpot) {
+                        const auto& spot = ent->spotLight;
+                        globalData.spotCones[slot] = {
+                            glm::vec4(ent->SpotDirection(), glm::cos(glm::radians(spot.innerCone))),
+                            glm::cos(glm::radians(spot.outerCone))
+                        };
+                    }
+                }
+            }
+            if (areaLightCount < std::size(globalData.areaLights) && ent->emission > 0.0f &&
+                ent->className == "light_area_rect" && ent->scale.x > 0.0f && ent->scale.y > 0.0f) {
+                const glm::quat orientation = ent->Rotation();
+                const glm::vec3 center(ent->origin - cameraWorldPos);
+                const glm::vec3 right = orientation * glm::vec3(1, 0, 0);
+                const glm::vec3 up = orientation * glm::vec3(0, 1, 0);
+                uint32_t shadowTile = 0; // Zero is reserved for unshadowed lights.
+                if (ent->areaLightCastsShadow) {
+                    shadowTile = ++areaShadowCount;
+                    // A single wide, reversed-Z projection from the center of the emitter.
+                    auto projection = glm::perspective(glm::radians(170.0f), 1.0f, shadowSettings.rectangleDistance, 0.1f);
+                    projection[1][1] *= -1.0f;
+                    globalData.areaShadowMatrices[shadowTile - 1] =
+                        projection * glm::lookAt(center, center + glm::cross(up, right), up);
+                }
+                globalData.areaLights[areaLightCount++] = {
+                    glm::vec4(center, static_cast<float>(shadowTile)),
+                    glm::vec4(right, ent->scale.x * 0.5f),
+                    glm::vec4(up, ent->scale.y * 0.5f),
+                    glm::vec4(ent->albedoColor, ent->emission)
+                };
+            }
+            if (entityCount >= MAX_ENTITIES) continue;
 
             EntityData& data = gpuData[entityCount];
 
@@ -3406,33 +3878,35 @@ namespace Crescendo {
 
             data.pos = glm::vec4(renderPos, 1.0f);
             data.rot = glm::vec4(glm::radians(ent->angles), 0.0f);
+            packMaterialData(data, *ent);
             data.scale = glm::vec4(ent->scale, 1.0f);
-
-            int texID = (ent->textureID > 0) ? ent->textureID : 0;
-            if (texID == 0 && ent->modelIndex < meshes.size() && meshes[ent->modelIndex].textureID > 0) {
-                texID = meshes[ent->modelIndex].textureID;
+            const auto* road = ent->className == "road_spline" ? ent->GetComponent<RoadSplineComponent>() : nullptr;
+            if (road) {
+                data.pos.w = road->Settings().metersPerTile;
+                data.scale.w = static_cast<float>(road->FinishPaintLength());
             }
-        
-            data.albedoTint = glm::vec4(ent->albedoColor, (float)texID);
+            const auto* terrain = ent->className == "landscape_terrain" ? ent->GetComponent<TerrainComponent>() : nullptr;
+            const bool paintedTerrain = terrain && terrain->HasPaintedSurface();
+
             float pRadius = 0.0f;
-            glm::vec3 atmoTint = glm::vec3(0.5f, 0.7f, 1.0f);
-            if (ent->HasComponent<Crescendo::Voxel::VoxelPlanetComponent>()) {
-                auto planetComp = ent->GetComponent<Crescendo::Voxel::VoxelPlanetComponent>();
-                pRadius = planetComp->settings.radius;
-                atmoTint = planetComp->rayleigh * planetComp->atmosphereIntensity;
+            if (const auto* planet = ent->GetComponent<Crescendo::Voxel::VoxelPlanetComponent>()) {
+                pRadius = planet->settings.radius;
+                data.volumeColor = glm::vec4(planet->rayleigh * planet->atmosphereIntensity, data.volumeColor.w);
             }
-            data.sphereBounds = glm::vec4(0.0f, 0.0f, 0.0f, pRadius);
+            if (paintedTerrain) {
+                const auto& layerTextures = terrain->LayerTextureIDs();
+                const auto& field = terrain->Data();
+                data.sphereBounds = glm::vec4(static_cast<float>(layerTextures[0]),
+                    static_cast<float>(layerTextures[1]), field.grassTileMeters, pRadius);
+                data.pos.w = field.dirtTileMeters;
+            } else {
+                data.sphereBounds = glm::vec4(0.0f, 0.0f, 0.0f, pRadius);
+            }
 
-            data.pbrParams = glm::vec4(ent->roughness, ent->metallic, ent->emission, ent->normalStrength);
-            data.volumeParams = glm::vec4(ent->transmission, ent->thickness, ent->attenuationDistance, ent->ior);
-            glm::vec3 volTint = ent->HasComponent<Crescendo::Voxel::VoxelPlanetComponent>() ? atmoTint : ent->attenuationColor;
-            data.volumeColor = glm::vec4(volTint, static_cast<float>(ent->normalTextureID));
-            data.advancedPbr = glm::vec4(ent->clearcoat, ent->clearcoatRoughness, ent->sheen,
-                static_cast<float>(ent->ormTextureID));
-            data.extendedPbr = glm::vec4(ent->subsurface, ent->specularWeight, ent->specularTint, ent->anisotropic);
-            data.alphaParams = glm::vec4(ent->alpha, static_cast<float>(ent->alphaMode), ent->alphaCutoff,
-                static_cast<float>(ent->materialUV1));
-            data.volumeTextures = glm::vec4(ent->transmissionTextureID, ent->thicknessTextureID, ent->gltfOptics, 0.0f);
+            // Terrain UV1 is a weight pair; ordinary terrain material maps keep using UV0.
+            const unsigned textureFlags = (paintedTerrain ? 0u : ent->materialUV1) | (road ? 128u : 0u) |
+                (paintedTerrain ? PAINTED_TERRAIN : 0u) | (ent->roadTerrain ? WEATHER_GROUND : 0u);
+            data.alphaParams.w = static_cast<float>(textureFlags);
 
             entityGPUIndices[ent] = entityCount;
             entityCount++;
@@ -3442,11 +3916,11 @@ namespace Crescendo {
             if (static_cast<size_t>(ent->modelIndex) >= meshes.size() || ent->className == "prop_water" ||
                 std::abs(ent->scale.x) <= 0.001f || ent->origin.z <= -900.0 ||
                 (masked ? ent->alpha < ent->alphaCutoff : ent->alpha <= 0.0f)) continue;
-            if (ent->transmission > 0.0f || ent->alphaMode == AlphaMode::Blend || (!masked && ent->alpha < 1.0f)) {
-                transparentList.emplace_back(glm::dot(relativePos, viewDirection), ent);
-            } else {
-                opaqueList.push_back(ent);
-            }
+            const bool depthBlend = ent->alphaMode == AlphaMode::DepthBlend;
+            const bool blended = depthBlend || ent->fastGlass || ent->transmission > 0.0f ||
+                ent->alphaMode == AlphaMode::Blend || (!masked && ent->alpha < 1.0f);
+            if (blended) transparentList.emplace_back(glm::dot(relativePos, viewDirection), ent);
+            if (!blended || (depthBlend && ent->alpha >= 0.98f)) opaqueList.push_back(ent);
         }
 
 
@@ -3458,7 +3932,8 @@ namespace Crescendo {
 
         float aspectRatio = 1.0f;
         glm::vec2 viewportSize = editorUI.GetViewportSize();
-        if (viewportSize.x > 0 && viewportSize.y > 0) aspectRatio = viewportSize.x / viewportSize.y;
+        if (retro.enabled) aspectRatio = static_cast<float>(targets.extent.width) / targets.extent.height;
+        else if (viewportSize.x > 0 && viewportSize.y > 0) aspectRatio = viewportSize.x / viewportSize.y;
 
         glm::mat4 view = camera.GetViewMatrix();
         glm::mat4 viewNoTranslation = glm::mat4(glm::mat3(view));
@@ -3498,8 +3973,44 @@ namespace Crescendo {
             }
         }
 
+        glm::vec3 zenith = scene->environment.skyColor;
+        glm::vec3 horizon = scene->environment.groundColor;
+        glm::vec4 fog = scene->environment.fogColor;
+        float twilight = 0.0f;
+        float daylight = -1.0f;
+        if (scene->environment.skyType == SkyType::Procedural && scene->environment.enableTimeOfDay) {
+            const float hourAngle = glm::radians((scene->environment.timeOfDayHours - 12.0f) * 15.0f);
+            const float noonAxis = std::cos(hourAngle);
+            // The sun sets toward -Y. The noon axis is tilted so it clears the zenith.
+            const glm::vec3 toSun(0.436f * noonAxis, -std::sin(hourAngle), 0.9f * noonAxis);
+            sunDirection = -glm::normalize(toSun);
+            const float elevation = -sunDirection.z;
+            daylight = glm::smoothstep(-0.19f, 0.18f, elevation);
+            twilight = 1.0f - glm::smoothstep(0.02f, 0.43f, std::abs(elevation));
+            sunColor = glm::mix(sunColor, glm::vec3(1.0f, 0.43f, 0.17f), twilight);
+            sunIntensity *= glm::smoothstep(0.0f, 0.22f, elevation);
+            zenith = glm::mix(glm::vec3(0.009f, 0.013f, 0.043f), zenith, daylight);
+            zenith = glm::mix(zenith, glm::vec3(0.17f, 0.095f, 0.22f), twilight);
+            horizon = glm::mix(glm::vec3(0.026f, 0.021f, 0.058f), horizon, daylight);
+            horizon = glm::mix(horizon, glm::vec3(0.72f, 0.24f, 0.085f), twilight);
+            const auto fogTint = glm::mix(glm::vec3(0.023f, 0.022f, 0.048f), glm::vec3(fog), daylight);
+            fog = glm::vec4(glm::mix(fogTint, glm::vec3(0.37f, 0.15f, 0.125f), twilight * 0.88f), fog.w);
+        }
+
+        float sunShadowRadius = 1.0f;
+        if (proceduralClouds) {
+            const auto cloud = environment.skyCloudType;
+            if (cloud == SkyCloudType::Overcast || cloud == SkyCloudType::Storm) {
+                const bool storm = cloud == SkyCloudType::Storm;
+                // A dense cloud deck scatters sunlight, reducing the contrast of directional shadows.
+                sunIntensity *= glm::mix(1.0f, storm ? 0.20f : 0.45f, cloudDeckAmount);
+                zenith *= glm::mix(1.0f, storm ? 0.48f : 0.77f, cloudDeckAmount);
+                horizon *= glm::mix(1.0f, storm ? 0.55f : 0.82f, cloudDeckAmount);
+                sunShadowRadius = glm::mix(1.0f, storm ? 2.5f : 1.8f, cloudDeckAmount);
+            }
+        }
+
         // UPDATE GLOBAL UNIFORMS (GUB)
-        GlobalUniforms globalData{};
         globalData.viewProj = vp;
         globalData.view = view;
         globalData.proj = proj;
@@ -3513,38 +4024,98 @@ namespace Crescendo {
             static_cast<float>(targets.extent.height)
         );
 
-        globalData.fogColor = scene->environment.fogColor;
+        globalData.fogColor = fog;
         if (!scene->environment.enableFog) globalData.fogColor.w = 0.0f;
         globalData.fogParams   = scene->environment.fogParams;
         static const auto s_foliageStartClock = std::chrono::steady_clock::now();
         float elapsedSec = std::chrono::duration<float>(std::chrono::steady_clock::now() - s_foliageStartClock).count();
-        globalData.skyColor    = glm::vec4(scene->environment.skyColor, elapsedSec);
-        globalData.groundColor = glm::vec4(scene->environment.groundColor, 1.0f);
-        int clearCount = std::min((int)scene->environment.fogClearSources.size(), 64);
-        globalData.pointLightParams = glm::vec4(
-            (float)clearCount,
+        globalData.skyColor    = glm::vec4(zenith, elapsedSec);
+        globalData.groundColor = glm::vec4(horizon, sunShadowRadius);
+        globalData.pointLightParams = glm::vec4(static_cast<float>(pointLightCount), 0.0f, 0.0f, 0.0f);
+        globalData.areaLightParams = glm::vec4(static_cast<float>(areaLightCount),
+            static_cast<float>(SHADOW_CASCADES), shadowSettings.rectangleEdgeBlend, 0.0f);
+        globalData.ambientProbeParams = glm::vec4(static_cast<float>(ambientProbeCount), static_cast<float>(shelterCount),
+            rainIntensity, renderSettings.enableSSR ? 1.0f : 0.0f);
+
+        const size_t clearCount = std::min(scene->environment.fogClearSources.size(),
+            std::size(globalData.fogClearSources));
+        globalData.fogOfWarParams = glm::vec4(
+            static_cast<float>(clearCount),
             scene->environment.fogOfWarCenter.x,
             scene->environment.fogOfWarCenter.y,
             scene->environment.enableFog ? scene->environment.fogOfWarRadius : 0.0f
         );
-        for (int i = 0; i < 64; ++i) {
-            if (i < clearCount) {
-                globalData.pointLights[i].positionAndRadius = glm::vec4(
-                    scene->environment.fogClearSources[i].position,
-                    scene->environment.fogClearSources[i].radius
-                );
-                globalData.pointLights[i].colorAndIntensity = glm::vec4(0.0f);
-            } else {
-                globalData.pointLights[i].positionAndRadius = glm::vec4(0.0f);
-                globalData.pointLights[i].colorAndIntensity = glm::vec4(0.0f);
+        for (size_t i = 0; i < clearCount; ++i) {
+            const auto& source = scene->environment.fogClearSources[i];
+            globalData.fogClearSources[i] = glm::vec4(source.position, source.radius);
+        }
+
+        calculateCascades(camera, aspectRatio, globalData);
+
+        // Camera-relative frustum shared by foliage and cloud sprites (reversed Z).
+        const bool hasFoliage = !scene->foliageBatches.empty() && !frameResources.foliageStorageBuffersMapped.empty();
+        std::array<glm::vec4, 6> frustumPlanes{};
+        if (proceduralClouds || hasFoliage) {
+            glm::vec4 row0(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
+            glm::vec4 row1(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
+            glm::vec4 row2(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
+            glm::vec4 row3(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
+            frustumPlanes = {
+                row3 + row0, // Left
+                row3 - row0, // Right
+                row3 + row1, // Bottom
+                row3 - row1, // Top
+                row2,        // Far (reversed-Z: z_clip >= 0)
+                row3 - row2  // Near (reversed-Z: w_clip - z_clip >= 0)
+            };
+            for (auto& plane : frustumPlanes) {
+                const float len = glm::length(glm::vec3(plane));
+                if (len > 1e-6f) plane /= len;
             }
         }
 
-        calculateCascades(scene, camera, aspectRatio, globalData);
+        const uint32_t cloudCount = cloudField.Update(proceduralClouds, environment.skyCloudType,
+            environment.skyCloudSpeed, cloudControls, elapsedSec, cameraWorldPos, camera.Front, frustumPlanes);
+        const uint32_t layerMask = cloudField.LightingMask();
+        const auto& heights = AtmosphericCloudField::lightingLayerHeights;
+        const double cloudHeightOrigin = cameraWorldPos.z - cloudControls.heightOffset;
+        globalData.cloudAtlas = glm::vec4(
+            float(heights[0] - cloudHeightOrigin), float(heights[1] - cloudHeightOrigin), float(heights[2] - cloudHeightOrigin),
+            static_cast<float>(layerMask));
+        constexpr double cloudCellMeters = 960.0; // Noise in cloud_overcast.glsl repeats after 8 X and 32 Y units.
+        const auto& wind = cloudField.WindMeters();
+        globalData.cloudAtmosphere = glm::vec4(
+            static_cast<float>(std::fmod(wind.x / cloudCellMeters, 8.0)),
+            proceduralClouds ? static_cast<float>(environment.skyCloudType) : -1.0f, twilight, daylight);
+        globalData.cloudDeck = glm::vec4(static_cast<float>(std::fmod(wind.y / cloudCellMeters, 32.0)),
+            cloudControls.size, cloudDeckAmount, (heights[0] + cloudControls.heightOffset) / heights[0]);
         memcpy(frameResources.globalUniformBuffersMapped[currentFrame], &globalData, sizeof(GlobalUniforms));
+        if (vmaFlushAllocation(allocator, frameResources.globalUniformBuffers[currentFrame].allocation, 0, sizeof(GlobalUniforms)) != VK_SUCCESS)
+            throw std::runtime_error("Failed to flush scene uniforms");
 
+        // The atlas projects the cloud field in XY. Camera rotation and altitude
+        // affect the view and ray origin, not the stored coverage or radiance.
+        const CloudAtlasKey atlasKey{glm::dvec2(cameraWorldPos), wind, environment.skyCloudType,
+            {cloudControls.coverage, cloudControls.opacity, cloudControls.size},
+            globalData.sunDirection, glm::vec3(globalData.sunColor), {twilight, daylight}};
+        const bool refreshAtlas = layerMask != 0 && (!cachedCloudAtlas || !(*cachedCloudAtlas == atlasKey));
+        const uint32_t lightingCount = refreshAtlas ? cloudField.LightingCount() : 0;
+        if (cloudCount > 0 || lightingCount > 0) {
+            const auto visibleBytes = cloudCount * sizeof(AtmosphericCloudSprite);
+            const auto lightingBytes = lightingCount * sizeof(AtmosphericCloudSprite);
+            auto* mapped = static_cast<char*>(frameResources.cloudSpriteBuffersMapped[currentFrame]);
+            const auto& buffer = frameResources.cloudSpriteBuffers[currentFrame];
+            if (visibleBytes > 0) memcpy(mapped, cloudField.Data(), visibleBytes);
+            if (lightingBytes > 0) memcpy(mapped + visibleBytes, cloudField.LightingData(), lightingBytes);
+            if (vmaFlushAllocation(allocator, buffer.allocation, 0, visibleBytes + lightingBytes) != VK_SUCCESS)
+                throw std::runtime_error("Failed to flush cloud sprite data");
+            if (lightingCount > 0) {
+                recordCloudLightingAtlas(commandBuffers[currentFrame], sceneDescriptorSet,
+                    buffer.handle, visibleBytes, lightingCount, layerMask);
+                cachedCloudAtlas = atlasKey;
+            }
+        }
 
-        // Extract normalized Gribb-Hartmann frustum planes from camera-relative vp (Vulkan reversed-Z [0,1])
         struct FoliageBatchDrawPlan {
             size_t batchIdx = 0;
             uint32_t shadowFirst = 0;
@@ -3555,24 +4126,7 @@ namespace Crescendo {
             uint32_t lod1Count = 0;
         };
         std::vector<FoliageBatchDrawPlan> foliageDrawPlans;
-        if (!scene->foliageBatches.empty() && !frameResources.foliageStorageBuffersMapped.empty()) {
-            glm::vec4 row0(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
-            glm::vec4 row1(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
-            glm::vec4 row2(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
-            glm::vec4 row3(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
-            glm::vec4 frustumPlanes[6] = {
-                row3 + row0, // Left
-                row3 - row0, // Right
-                row3 + row1, // Bottom
-                row3 - row1, // Top
-                row2,        // Far (reversed-Z: z_clip >= 0)
-                row3 - row2  // Near (reversed-Z: w_clip - z_clip >= 0)
-            };
-            for (int p = 0; p < 6; ++p) {
-                float len = glm::length(glm::vec3(frustumPlanes[p]));
-                if (len > 1e-6f) frustumPlanes[p] /= len;
-            }
-
+        if (hasFoliage) {
             auto* foliageGPU = static_cast<FoliageGPUInstance*>(
                 frameResources.foliageStorageBuffersMapped[currentFrame]);
             uint32_t gpuWriteCursor = 0;
@@ -3663,13 +4217,19 @@ namespace Crescendo {
         });
 
         // =========================================================
-        // PASS 0: CASCADED SHADOW MAPS (Depth Only)
+        // PASS 0: DIRECTIONAL CASCADES AND OPTED-IN RECTANGULAR LIGHTS
         // =========================================================
-        for (uint32_t i = 0; i < SHADOW_CASCADES; i++) {
+        const uint32_t shadowPassCount = SHADOW_CASCADES + areaShadowCount;
+        for (uint32_t i = 0; i < shadowPassCount; i++) {
+            const bool isArea = i >= SHADOW_CASCADES;
+            const uint32_t tile = isArea ? i - SHADOW_CASCADES : 0;
+            const auto& lightMatrix = isArea ? globalData.areaShadowMatrices[tile] : globalData.lightSpaceMatrices[i];
+            const uint32_t dim = isArea ? shadowAtlasResolution / 2 : shadowAtlasResolution;
+            const VkOffset2D origin{static_cast<int32_t>((tile % 2) * dim), static_cast<int32_t>(((tile / 2) % 2) * dim)};
             VkRenderPassBeginInfo shadowPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
             shadowPassInfo.renderPass = shadowRenderPass;
-            shadowPassInfo.framebuffer = shadowFramebuffers[i];
-            shadowPassInfo.renderArea.extent = {SHADOW_DIM, SHADOW_DIM};
+            shadowPassInfo.framebuffer = shadowFramebuffers[isArea ? SHADOW_CASCADES + tile / 4 : i];
+            shadowPassInfo.renderArea = {origin, {dim, dim}};
 
             VkClearValue clearDepth;
             clearDepth.depthStencil = {0.0f};
@@ -3678,21 +4238,26 @@ namespace Crescendo {
 
             vkCmdBeginRenderPass(commandBuffers[currentFrame], &shadowPassInfo, VK_SUBPASS_CONTENTS_INLINE);
 
-            VkViewport viewport{0.0f, 0.0f, (float)SHADOW_DIM, (float)SHADOW_DIM, 0.0f, 1.0f};
+            VkViewport viewport{static_cast<float>(origin.x), static_cast<float>(origin.y),
+                static_cast<float>(dim), static_cast<float>(dim), 0.0f, 1.0f};
             vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &viewport);
-            VkRect2D scissor{{0, 0}, {SHADOW_DIM, SHADOW_DIM}};
-            vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &scissor);
+            vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &shadowPassInfo.renderArea);
 
-            float scaledConstantBias = scene->environment.shadowBiasConstant * 100.0f;
-            vkCmdSetDepthBias(commandBuffers[currentFrame], -scaledConstantBias, 0.0f, -scene->environment.shadowBiasSlope);
+            const float constantBias = isArea ? 1.0f : scene->environment.shadowBiasConstant * 100.0f;
+            const float slopeBias = isArea ? 1.0f : scene->environment.shadowBiasSlope;
+            vkCmdSetDepthBias(commandBuffers[currentFrame], -constantBias, 0.0f, -slopeBias);
 
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS,
                 shadowPipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
             VkPipeline boundShadow = VK_NULL_HANDLE;
+            const VkPipeline solidShadow = isArea ? areaShadowPipeline : shadowPipeline;
+            const VkPipeline maskedShadow = isArea ? areaShadowMaskPipeline : shadowMaskPipeline;
             for (auto* ent : opaqueList) {
                 MeshResource& mesh = meshes[ent->modelIndex];
                 if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) continue;
-                const auto pipeline = ent->alphaMode == CBaseEntity::AlphaMode::Mask ? shadowMaskPipeline : shadowPipeline;
+                using AlphaMode = CBaseEntity::AlphaMode;
+                const bool cutout = ent->alphaMode == AlphaMode::Mask || ent->alphaMode == AlphaMode::DepthBlend;
+                const auto pipeline = cutout ? maskedShadow : solidShadow;
                 if (pipeline != boundShadow) {
                     vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
                     boundShadow = pipeline;
@@ -3703,21 +4268,22 @@ namespace Crescendo {
                 vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, vBuffers, offsets);
                 vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
 
-                ShadowPushConsts push{ globalData.lightSpaceMatrices[i], entityGPUIndices[ent] };
+                ShadowPushConsts push{ lightMatrix, entityGPUIndices[ent] };
                 vkCmdPushConstants(commandBuffers[currentFrame], shadowPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPushConsts), &push);
                 vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
             }
 
-            // 2. Draw instanced foliage into this shadow cascade (with wind + alpha cutout)
-            if (!foliageDrawPlans.empty() && foliageShadowPipeline != VK_NULL_HANDLE) {
-                vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, foliageShadowPipeline);
+            // 2. Draw instanced foliage (with wind + alpha cutout).
+            const VkPipeline instancedShadow = isArea ? areaFoliageShadowPipeline : foliageShadowPipeline;
+            if (!foliageDrawPlans.empty() && instancedShadow != VK_NULL_HANDLE) {
+                vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, instancedShadow);
                 vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, foliageShadowPipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
                 for (const auto& plan : foliageDrawPlans) {
                     if (plan.shadowCount == 0) continue;
                     const auto& batch = scene->foliageBatches[plan.batchIdx];
                     for (const auto& part : batch.parts) {
                         if (!part.castShadows) continue;
-                        int meshID = (i >= 2 && part.lod1MeshID >= 0) ? part.lod1MeshID : part.lod0MeshID;
+                        int meshID = (!isArea && i >= 2 && part.lod1MeshID >= 0) ? part.lod1MeshID : part.lod0MeshID;
                         if (meshID < 0 || static_cast<size_t>(meshID) >= meshes.size()) continue;
                         MeshResource& mesh = meshes[meshID];
                         if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) continue;
@@ -3728,7 +4294,7 @@ namespace Crescendo {
                         vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
 
                         FoliageShadowPushConsts fPush{};
-                        fPush.lightSpaceMatrix = globalData.lightSpaceMatrices[i];
+                        fPush.lightSpaceMatrix = lightMatrix;
                         fPush.firstInstance = plan.shadowFirst;
                         fPush.texID = part.textureID;
                         fPush.alphaCutoff = part.alphaCutoff;
@@ -3762,29 +4328,18 @@ namespace Crescendo {
             // -----------------------------------------------------------------
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline);
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
-            {
-                struct SkyboxPush {
-                    glm::mat4 invViewProj;  
-                    glm::vec4 sunDirection; 
-                    glm::vec4 zenithColor;  
-                    glm::vec4 horizonColor; 
-                } skyPush;
-
-                glm::mat4 viewNoTrans = glm::mat4(glm::mat3(view));
-                skyPush.invViewProj = glm::inverse(proj * viewNoTrans);
-                skyPush.sunDirection = glm::vec4(scene->environment.sunDirection, scene->environment.sunIntensity);
-                skyPush.zenithColor = glm::vec4(glm::vec3(0.0f), static_cast<float>(scene->environment.skyType));
-                skyPush.horizonColor = scene->environment.enableFog ? scene->environment.fogColor : glm::vec4(0.0f, 0.0f, 0.005f, 0.0f);
-
-                vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SkyboxPush), &skyPush);
-                vkCmdDraw(commandBuffers[currentFrame], 3, 1, 0, 0);
-            }
+            const SkyboxPushConsts skyPush{glm::inverse(vp), globalData.cloudAtmosphere};
+            vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                0, sizeof(skyPush), &skyPush);
+            vkCmdDraw(commandBuffers[currentFrame], 3, 1, 0, 0);
 
             auto drawEntity = [&](CBaseEntity* ent, bool materialPass = true) {
                 const auto& mesh = meshes[ent->modelIndex];
                 if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) return;
                 if (materialPass) {
-                    const bool twoSided = ent->doubleSided && !(ent->gltfOptics && ent->thickness > 0.0f);
+                    const bool hasVolume = ent->alphaMode != CBaseEntity::AlphaMode::DepthBlend &&
+                        ent->gltfOptics && ent->thickness > 0.0f;
+                    const bool twoSided = ent->doubleSided && !hasVolume;
                     const bool mirrored = ent->scale.x * ent->scale.y * ent->scale.z < 0.0f;
                     vkCmdSetCullMode(commandBuffers[currentFrame], twoSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
                     vkCmdSetFrontFace(commandBuffers[currentFrame], mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
@@ -3853,24 +4408,62 @@ namespace Crescendo {
 
             endViewportRendering(commandBuffers[currentFrame], targets, true);
 
-            // -----------------------------------------------------------------
-            // 2. --- MODULAR ATMOSPHERE HOOK: Draw Atmosphere (Transparent Pass) ---
-            // -----------------------------------------------------------------
-            m_atmosphereModule.RecordCommands(
-                commandBuffers[currentFrame], 
-                pipelineLayout, 
-                scene, 
-                camera,
-                proj, 
-                view, 
-                targets.extent
-            );
+            // Trace and resolve only the opaque lighting. Every subsequent forward
+            // draw (including refraction snapshots) sees the resolved backdrop.
+            if (renderSettings.enableSSR) {
+                const auto cmd = commandBuffers[currentFrame];
+                const VkExtent2D traceExtent = renderSettings.halfResSSR
+                    ? VkExtent2D{std::max(1u, targets.extent.width / 2), std::max(1u, targets.extent.height / 2)}
+                    : targets.extent;
+                const VkRect2D traceArea{{0, 0}, traceExtent};
+                const VkViewport traceViewport{0, 0, float(traceExtent.width), float(traceExtent.height), 0, 1};
+
+                transitionSceneImage(
+                    cmd, targets.ssr.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+                VkRenderingAttachmentInfo traceColor{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
+                traceColor.imageView = targets.ssr.view;
+                traceColor.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                traceColor.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+                traceColor.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                VkRenderingInfo traceInfo{VK_STRUCTURE_TYPE_RENDERING_INFO};
+                traceInfo.renderArea = traceArea;
+                traceInfo.layerCount = 1;
+                traceInfo.colorAttachmentCount = 1;
+                traceInfo.pColorAttachments = &traceColor;
+                vkCmdBeginRendering(cmd, &traceInfo);
+                vkCmdSetViewport(cmd, 0, 1, &traceViewport);
+                vkCmdSetScissor(cmd, 0, 1, &traceArea);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssrPipeline);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssrPipelineLayout,
+                    0, 1, &targets.ssrDescriptorSet, 0, nullptr);
+                const SSRPushConstants tracePush{proj, view, glm::inverse(proj), glm::inverse(view)};
+                vkCmdPushConstants(cmd, ssrPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(tracePush), &tracePush);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+                vkCmdEndRendering(cmd);
+
+                transitionSceneImage(
+                    cmd, targets.ssr.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+                beginViewportRendering(cmd, targets, VK_ATTACHMENT_LOAD_OP_LOAD, false, true);
+                vkCmdSetViewport(cmd, 0, 1, &viewport);
+                vkCmdSetScissor(cmd, 0, 1, &scissor);
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, ssrResolvePipeline);
+                vkCmdPushConstants(cmd, ssrPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(traceExtent), &traceExtent);
+                vkCmdDraw(cmd, 3, 1, 0, 0);
+                endViewportRendering(cmd, targets, false, true);
+            }
 
             // -----------------------------------------------------------------
             // 3. ITERATIVE REFRACTION (TRANSPARENT PASS)
             // -----------------------------------------------------------------
-            auto UpdateRefractionTexture = [&]() {
-                VkImageMemoryBarrier barriers[2] = {};
+            auto UpdateRefractionTexture = [&](uint32_t mipCount) {
+                VkImageMemoryBarrier barriers[3] = {};
                 barriers[0].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
                 barriers[0].oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 barriers[0].newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -3887,7 +4480,7 @@ namespace Crescendo {
                 barriers[1].image = targets.refraction.handle;
                 barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
                 barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-                barriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, targets.refractionMipLevels, 0, 1};
+                barriers[1].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipCount, 0, 1};
                 barriers[1].srcAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
                 barriers[1].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
 
@@ -3895,21 +4488,12 @@ namespace Crescendo {
                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                     VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 2, barriers);
 
-                VkImageBlit blit{};
-                blit.srcOffsets[1] = {(int32_t)targets.extent.width, (int32_t)targets.extent.height, 1};
-                blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-                blit.dstOffsets[1] = {(int32_t)targets.extent.width, (int32_t)targets.extent.height, 1};
-                blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-
-                vkCmdBlitImage(commandBuffers[currentFrame], targets.sceneColor.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, targets.refraction.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
-
-                barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                barriers[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                barriers[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-                vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_TRANSFER_BIT,
-                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                    0, 0, nullptr, 0, nullptr, 1, &barriers[0]);
+                VkImageCopy copy{};
+                copy.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+                copy.dstSubresource = copy.srcSubresource;
+                copy.extent = {targets.extent.width, targets.extent.height, 1};
+                vkCmdCopyImage(commandBuffers[currentFrame], targets.sceneColor.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    targets.refraction.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
 
                 int32_t mipWidth = targets.extent.width;
                 int32_t mipHeight = targets.extent.height;
@@ -3921,7 +4505,7 @@ namespace Crescendo {
                 mipBarrier.subresourceRange.layerCount = 1;
                 mipBarrier.subresourceRange.levelCount = 1;
 
-                for (uint32_t i = 1; i < targets.refractionMipLevels; i++) {
+                for (uint32_t i = 1; i < mipCount; i++) {
                     mipBarrier.subresourceRange.baseMipLevel = i - 1;
                     mipBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
                     mipBarrier.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
@@ -3936,45 +4520,90 @@ namespace Crescendo {
                     mipBlit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, i, 0, 1};
                     vkCmdBlitImage(commandBuffers[currentFrame], targets.refraction.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, targets.refraction.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &mipBlit, VK_FILTER_LINEAR);
 
-                    mipBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-                    mipBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                    mipBarrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                    mipBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-                    vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &mipBarrier);
-
-                    if (mipWidth > 1) mipWidth /= 2;
-                    if (mipHeight > 1) mipHeight /= 2;
+                    mipWidth = mipBlit.dstOffsets[1].x;
+                    mipHeight = mipBlit.dstOffsets[1].y;
                 }
 
-                mipBarrier.subresourceRange.baseMipLevel = targets.refractionMipLevels - 1;
-                mipBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-                mipBarrier.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                mipBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                mipBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-                vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, 1, &mipBarrier);
+                // Expose the whole updated prefix at once. Higher levels were
+                // not accessed and keep their shader-read-only layout.
+                barriers[0].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                barriers[0].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                barriers[0].srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+                barriers[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                barriers[1].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                barriers[1].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+                barriers[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+                barriers[1].subresourceRange.baseMipLevel = mipCount - 1;
+                barriers[1].subresourceRange.levelCount = 1;
+                if (mipCount > 1) {
+                    barriers[2] = barriers[1];
+                    barriers[2].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+                    barriers[2].srcAccessMask |= VK_ACCESS_TRANSFER_READ_BIT;
+                    barriers[2].subresourceRange.baseMipLevel = 0;
+                    barriers[2].subresourceRange.levelCount = mipCount - 1;
+                }
+                vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_TRANSFER_BIT,
+                    VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0, nullptr, mipCount > 1 ? 3 : 2, barriers);
             };
 
-            // Keep alpha blends and glass in the same back-to-front stream.
-            bool transparentPassOpen = false;
+            // Cloud cards are the transparent backdrop; exclude them from opaque SSR
+            // and include them in snapshots seen through glass and water.
+            const auto cmd = commandBuffers[currentFrame];
+            auto beginTransparent = [&] {
+                beginViewportRendering(cmd, targets, VK_ATTACHMENT_LOAD_OP_LOAD, false);
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                    0, 1, &sceneDescriptorSet, 0, nullptr);
+            };
+            bool transparentPassOpen = cloudCount > 0;
+            bool materialPipelineBound = false;
+            if (transparentPassOpen) {
+                beginTransparent();
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cloudPipeline);
+                vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0, sizeof(skyPush), &skyPush);
+                const auto& sprites = frameResources.cloudSpriteBuffers[currentFrame];
+                constexpr VkDeviceSize offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &sprites.handle, &offset);
+                vkCmdBindIndexBuffer(cmd, cloudCardIndices.handle, 0, VK_INDEX_TYPE_UINT32);
+                const bool cirrusOnly = environment.skyCloudType == SkyCloudType::Cirrus;
+                vkCmdDrawIndexed(cmd, cirrusOnly ? 6 : 18, cloudCount, 0, 0, 0);
+            }
+
+            // Keep foreground alpha blends and glass in the same back-to-front stream.
             for (const auto& entry : transparentList) {
                 auto* ent = entry.second;
-                if (ent->transmission > 0.0f) {
+                if (ent->alphaMode != CBaseEntity::AlphaMode::DepthBlend && !ent->fastGlass && ent->transmission > 0.0f) {
                     if (transparentPassOpen) {
-                        endViewportRendering(commandBuffers[currentFrame], targets, false);
+                        endViewportRendering(cmd, targets, false);
                         transparentPassOpen = false;
+                        materialPipelineBound = false;
                     }
-                    UpdateRefractionTexture();
+                    // ORM can only reduce base roughness, but painted terrain can
+                    // blend it toward rougher grass or dirt. Wetness is opaque-only.
+                    const auto* terrain = ent->className == "landscape_terrain"
+                        ? ent->GetComponent<TerrainComponent>() : nullptr;
+                    const float baseRoughness = std::clamp(ent->roughness, 0.0f, 1.0f);
+                    const float maxRoughness = terrain && terrain->HasPaintedSurface()
+                        ? std::max(baseRoughness, 0.92f) : baseRoughness;
+                    // Include the sharp fallback and the upper trilinear level.
+                    const float maxLod = maxRoughness
+                        * std::clamp(2.0f * (ent->ior - 1.0f), 0.0f, 1.0f)
+                        * static_cast<float>(targets.refractionMipLevels - 1);
+                    const float maxSampleLod = std::max(std::min(maxLod, 1.0f), maxLod - 3.0f);
+                    UpdateRefractionTexture(1 + static_cast<uint32_t>(std::ceil(maxSampleLod)));
                 }
                 if (!transparentPassOpen) {
-                    beginViewportRendering(commandBuffers[currentFrame], targets, VK_ATTACHMENT_LOAD_OP_LOAD, false);
-                    vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, transparentPipeline);
-                    vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS,
-                        pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
+                    beginTransparent();
                     transparentPassOpen = true;
+                }
+                if (!materialPipelineBound) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, transparentPipeline);
+                    materialPipelineBound = true;
                 }
                 drawEntity(ent);
             }
-            if (transparentPassOpen) endViewportRendering(commandBuffers[currentFrame], targets, false);
+            if (transparentPassOpen) endViewportRendering(cmd, targets, false);
 
             // 4. WATER OBJECTS
             bool hasWater = false;
@@ -3987,7 +4616,7 @@ namespace Crescendo {
             }
 
             if (hasWater) {
-                UpdateRefractionTexture();
+                UpdateRefractionTexture(1); // water.frag samples mip 0 explicitly.
 
                 beginViewportRendering(
                     commandBuffers[currentFrame],
@@ -4011,6 +4640,16 @@ namespace Crescendo {
         vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &symbolViewport);
         VkRect2D symbolScissor{{0, 0}, targets.extent};
         vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &symbolScissor);
+
+        if (stormWeather && rainIntensity > 0.0f) {
+            constexpr uint32_t rainDrops = 24 * 24 * 3; // The grid in rain.vert.
+            const uint32_t visibleDrops = std::max(1u,
+                static_cast<uint32_t>(std::ceil(rainDrops * rainIntensity)));
+            vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, rainPipeline);
+            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                0, 1, &sceneDescriptorSet, 0, nullptr);
+            vkCmdDraw(commandBuffers[currentFrame], 6, visibleDrops, 0, 0);
+        }
 
         int selectedIndex = editorUI.GetSelectedObjectIndex();
         if (editorUI.GetShowSelectionOutline() && selectedIndex >= 0 && selectedIndex < scene->entities.size() && scene->entities[selectedIndex] != nullptr) {
@@ -4044,42 +4683,7 @@ namespace Crescendo {
         endViewportRendering(commandBuffers[currentFrame], targets, false);
 
         // =========================================================
-        // PASS 2: SCREEN SPACE REFLECTIONS (SSR)
-        // =========================================================
-        {
-            VkRenderPassBeginInfo ssrPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-            ssrPassInfo.renderPass = ssrRenderPass;
-            ssrPassInfo.framebuffer = targets.ssrFramebuffer;
-            ssrPassInfo.renderArea.extent = targets.extent;
-
-            VkClearValue ssrClear = {{{0.0f, 0.0f, 0.0f, 0.0f}}};
-            ssrPassInfo.clearValueCount = 1;
-            ssrPassInfo.pClearValues = &ssrClear;
-
-            vkCmdBeginRenderPass(commandBuffers[currentFrame], &ssrPassInfo, VK_SUBPASS_CONTENTS_INLINE);
-
-            if (renderSettings.enableSSR) {
-                float scale = renderSettings.halfResSSR ? 0.5f : 1.0f;
-                uint32_t currentWidth = static_cast<uint32_t>(targets.extent.width * scale);
-                uint32_t currentHeight = static_cast<uint32_t>(targets.extent.height * scale);
-
-                VkViewport ssrViewport{0.0f, 0.0f, (float)currentWidth, (float)currentHeight, 0.0f, 1.0f};
-                vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &ssrViewport);
-                VkRect2D ssrScissor{{0, 0}, {currentWidth, currentHeight}};
-                vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &ssrScissor);
-
-                vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, ssrPipeline);
-                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, ssrPipelineLayout, 0, 1, &targets.ssrDescriptorSet, 0, nullptr);
-
-                SSRPushConstants ssrPush{ proj, view, glm::inverse(proj), glm::inverse(view) };
-                vkCmdPushConstants(commandBuffers[currentFrame], ssrPipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(SSRPushConstants), &ssrPush);
-                vkCmdDraw(commandBuffers[currentFrame], 3, 1, 0, 0);
-            }
-            vkCmdEndRenderPass(commandBuffers[currentFrame]);
-        }        
-
-        // =========================================================
-        // PASS 3: BLOOM (DOWNSAMPLE & UPSAMPLE)
+        // BLOOM (DOWNSAMPLE & UPSAMPLE)
         // =========================================================
         {
             VkRenderPassBeginInfo bloomPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
@@ -4122,11 +4726,15 @@ namespace Crescendo {
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipelineLayout, 0, 1, &targets.compositeDescriptorSet, 0, nullptr);
 
             postProcessSettings.ssaoUVScale = renderSettings.halfResSSAO ? 0.5f : 1.0f;
-            postProcessSettings.ssrUVScale = renderSettings.halfResSSR ? 0.5f : 1.0f;
+            postProcessSettings.retroEffects = retro.enabled
+                ? (retro.orderedDither ? 1u : 0u) | (retro.quantize5Bit ? 2u : 0u) : 0u;
 
             vkCmdPushConstants(commandBuffers[currentFrame], compositePipelineLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PostProcessPushConstants), &postProcessSettings);
             vkCmdDraw(commandBuffers[currentFrame], 3, 1, 0, 0);
         vkCmdEndRenderPass(commandBuffers[currentFrame]);
+
+        recordMaterialSphere(commandBuffers[currentFrame]);
+        recordMaterialTexturePreviews(commandBuffers[currentFrame]);
 
         // ---------------------------------------------------------
         // UI & SWAPCHAIN
@@ -4412,11 +5020,18 @@ namespace Crescendo {
         imageInfo.imageType = VK_IMAGE_TYPE_2D;
         imageInfo.format = format;
         imageInfo.extent = {cubeSize, cubeSize, 1};
-        imageInfo.mipLevels = 1; 
+        VkFormatProperties formatProps{};
+        vkGetPhysicalDeviceFormatProperties(physicalDevice, format, &formatProps);
+        constexpr VkFormatFeatureFlags filteredBlit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
+            VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+        const uint32_t mipCount = (formatProps.optimalTilingFeatures & filteredBlit) == filteredBlit
+            ? 1 + static_cast<uint32_t>(std::log2(cubeSize)) : 1;
+        imageInfo.mipLevels = mipCount;
         imageInfo.arrayLayers = 6; // 6 faces!
         imageInfo.samples = VK_SAMPLE_COUNT_1_BIT;
         imageInfo.tiling = VK_IMAGE_TILING_OPTIMAL;
         imageInfo.usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+        if (mipCount > 1) imageInfo.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
         imageInfo.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
 
         VmaAllocationCreateInfo allocInfo = {};
@@ -4436,10 +5051,19 @@ namespace Crescendo {
         viewInfo.format = format;
         viewInfo.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         viewInfo.subresourceRange.baseMipLevel = 0;
-        viewInfo.subresourceRange.levelCount = 1;
+        viewInfo.subresourceRange.levelCount = mipCount;
         viewInfo.subresourceRange.baseArrayLayer = 0;
         viewInfo.subresourceRange.layerCount = 6;
-        vkCreateImageView(device, &viewInfo, nullptr, &resource.image.view);
+        if (vkCreateImageView(device, &viewInfo, nullptr, &resource.image.view) != VK_SUCCESS) {
+            resource.image.destroy();
+            return resource;
+        }
+        VkImageView storageView = VK_NULL_HANDLE;
+        viewInfo.subresourceRange.levelCount = 1;
+        if (vkCreateImageView(device, &viewInfo, nullptr, &storageView) != VK_SUCCESS) {
+            resource.image.destroy();
+            return resource;
+        }
 
         // 3. Map memory via Descriptor Set
         VkDescriptorSetAllocateInfo allocSetInfo{};
@@ -4451,7 +5075,7 @@ namespace Crescendo {
         VkDescriptorSet computeSet = VK_NULL_HANDLE;
         if (vkAllocateDescriptorSets(device, &allocSetInfo, &computeSet) != VK_SUCCESS) {
             std::cerr << "[Compute Error] Failed to allocate compute descriptor set!" << std::endl;
-            flatHDR.destroy();
+            vkDestroyImageView(device, storageView, nullptr);
             resource.image.destroy();
             return resource;
         }
@@ -4463,7 +5087,7 @@ namespace Crescendo {
 
         VkDescriptorImageInfo outputInfo{};
         outputInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL; // Compute writing layout
-        outputInfo.imageView = resource.image.view;
+        outputInfo.imageView = storageView;
 
         std::array<VkWriteDescriptorSet, 2> writes{};
         writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -4494,14 +5118,65 @@ namespace Crescendo {
         // Spawn 64x64 grids of 16x16 worker blocks across 6 faces!
         vkCmdDispatch(cmd, cubeSize / 16, cubeSize / 16, 6);
 
-        // Transition target to SHADER_READ_ONLY for the main render pass to sample
-        transitionImageLayout(cmd, resource.image.handle, format, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, 6);
+        if (mipCount == 1) {
+            transitionImageLayout(cmd, resource.image.handle, format, VK_IMAGE_LAYOUT_GENERAL,
+                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 1, 6);
+        } else {
+            const auto transitionMips = [&](uint32_t base, uint32_t count, VkImageLayout from, VkImageLayout to,
+                                            VkPipelineStageFlags2 sourceStage, VkAccessFlags2 sourceAccess,
+                                            VkPipelineStageFlags2 targetStage, VkAccessFlags2 targetAccess) {
+                VkImageMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                barrier.srcStageMask = sourceStage;
+                barrier.srcAccessMask = sourceAccess;
+                barrier.dstStageMask = targetStage;
+                barrier.dstAccessMask = targetAccess;
+                barrier.oldLayout = from;
+                barrier.newLayout = to;
+                barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.image = resource.image.handle;
+                barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, base, count, 0, 6};
+                VkDependencyInfo dependency{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                dependency.imageMemoryBarrierCount = 1;
+                dependency.pImageMemoryBarriers = &barrier;
+                vkCmdPipelineBarrier2(cmd, &dependency);
+            };
+            constexpr auto transfer = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+            constexpr auto transferRead = VK_ACCESS_2_TRANSFER_READ_BIT;
+            constexpr auto transferWrite = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            transitionMips(0, 1, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, transfer, transferRead);
+            transitionMips(1, mipCount - 1, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_PIPELINE_STAGE_2_NONE, 0, transfer, transferWrite);
+            int size = static_cast<int>(cubeSize);
+            for (uint32_t mip = 1; mip < mipCount; ++mip) {
+                const int next = std::max(size / 2, 1);
+                VkImageBlit blit{};
+                blit.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip - 1, 0, 6};
+                blit.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 0, 6};
+                blit.srcOffsets[1] = {size, size, 1};
+                blit.dstOffsets[1] = {next, next, 1};
+                vkCmdBlitImage(cmd, resource.image.handle, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    resource.image.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_LINEAR);
+                if (mip + 1 < mipCount) {
+                    transitionMips(mip, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        transfer, transferWrite, transfer, transferRead);
+                }
+                size = next;
+            }
+            constexpr auto fragment = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            constexpr auto sampled = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            transitionMips(0, mipCount - 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                transfer | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                transferRead | transferWrite | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, fragment, sampled);
+            transitionMips(mipCount - 1, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                transfer, transferWrite, fragment, sampled);
+        }
 
         endSingleTimeCommands(cmd);
 
-        // 5. Cleanup
-        flatHDR.destroy();
         vkFreeDescriptorSets(device, descriptorPool, 1, &computeSet);
+        vkDestroyImageView(device, storageView, nullptr);
 
         std::cout << "[Compute] HDR successfully baked to Cubemap: " << hdrPath << std::endl;
         return resource;
@@ -4847,6 +5522,17 @@ namespace Crescendo {
             VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_IMAGE_ASPECT_COLOR_BIT);
 
+        for (size_t i = 0; i < targets.reflectionTerms.size(); ++i) {
+            targets.reflectionTerms[i] = VulkanImage(
+                allocator, device, width, height, SCENE_COLOR_FORMAT,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+            if (useMSAA) {
+                targets.reflectionTermsMSAA[i] = VulkanImage(
+                    allocator, device, width, height, SCENE_COLOR_FORMAT,
+                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, VK_IMAGE_ASPECT_COLOR_BIT, msaaSamples);
+            }
+        }
+
         VkImageCreateInfo refInfo{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         refInfo.imageType = VK_IMAGE_TYPE_2D;
         refInfo.extent = {width, height, 1};
@@ -4940,6 +5626,20 @@ namespace Crescendo {
             VK_IMAGE_ASPECT_DEPTH_BIT);
 
         VkCommandBuffer sceneInitCmd = beginSingleTimeCommands();
+        for (size_t i = 0; i < targets.reflectionTerms.size(); ++i) {
+            transitionSceneImage(
+                sceneInitCmd, targets.reflectionTerms[i].handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            if (useMSAA) {
+                transitionSceneImage(
+                    sceneInitCmd, targets.reflectionTermsMSAA[i].handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+                    VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+            }
+        }
         transitionSceneImage(
             sceneInitCmd, targets.sceneColor.handle, VK_IMAGE_ASPECT_COLOR_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -4997,13 +5697,11 @@ namespace Crescendo {
     }
 
     void RenderingServer::updateCompositeDescriptors(ViewRenderTargets& targets) {
-        if (targets.sceneColor.view == VK_NULL_HANDLE ||
-            targets.bloom.view == VK_NULL_HANDLE ||
-            targets.ssr.view == VK_NULL_HANDLE) {
+        if (targets.sceneColor.view == VK_NULL_HANDLE || targets.bloom.view == VK_NULL_HANDLE) {
             return;
         }
 
-        std::array<VkDescriptorImageInfo, 3> compositeInfos{};
+        std::array<VkDescriptorImageInfo, 2> compositeInfos{};
         compositeInfos[0] = {
             targets.sampler,
             targets.sceneColor.view,
@@ -5014,12 +5712,6 @@ namespace Crescendo {
             targets.bloom.view,
             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
         };
-        compositeInfos[2] = {
-            targets.sampler,
-            targets.ssr.view,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-        };
-
         VkWriteDescriptorSet postWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         postWrite.dstSet = targets.compositeDescriptorSet;
         postWrite.dstBinding = 0;
@@ -5037,24 +5729,16 @@ namespace Crescendo {
             return;
         }
 
-        std::array<VkDescriptorImageInfo, 3> ssrInfos{};
-        ssrInfos[0] = {
-            targets.sampler,
-            targets.sceneColor.view,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
+        const auto readOnly = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        const VkDescriptorImageInfo ssrInfos[] = {
+            {targets.sampler, targets.sceneColor.view, readOnly},
+            {targets.sampler, targets.sceneNormal.view, readOnly},
+            {targets.sampler, targets.sceneDepth.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL},
+            {targets.sampler, targets.reflectionTerms[0].view, readOnly},
+            {targets.sampler, targets.reflectionTerms[1].view, readOnly},
+            {targets.sampler, targets.ssr.view, readOnly}
         };
-        ssrInfos[1] = {
-            targets.sampler,
-            targets.sceneNormal.view,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
-        };
-        ssrInfos[2] = {
-            targets.sampler,
-            targets.sceneDepth.view,
-            VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-        };
-
-        std::array<VkWriteDescriptorSet, 3> writes{};
+        std::array<VkWriteDescriptorSet, std::size(ssrInfos)> writes{};
         for (uint32_t i = 0; i < writes.size(); ++i) {
             writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             writes[i].dstSet = targets.ssrDescriptorSet;
@@ -5093,6 +5777,7 @@ namespace Crescendo {
         return vkCreateFramebuffer(device, &framebufferInfo, nullptr, &targets.bloomFramebuffer) == VK_SUCCESS;
     }
     void RenderingServer::destroyViewRenderTargets(ViewRenderTargets& targets) {
+        unregisterViewportTextures(targets);
         if (targets.bloomFramebuffer != VK_NULL_HANDLE) {
             vkDestroyFramebuffer(device, targets.bloomFramebuffer, nullptr);
             targets.bloomFramebuffer = VK_NULL_HANDLE;
@@ -5100,10 +5785,6 @@ namespace Crescendo {
         if (targets.finalFramebuffer != VK_NULL_HANDLE) {
             vkDestroyFramebuffer(device, targets.finalFramebuffer, nullptr);
             targets.finalFramebuffer = VK_NULL_HANDLE;
-        }
-        if (targets.ssrFramebuffer != VK_NULL_HANDLE) {
-            vkDestroyFramebuffer(device, targets.ssrFramebuffer, nullptr);
-            targets.ssrFramebuffer = VK_NULL_HANDLE;
         }
 
         if (targets.refractionView != VK_NULL_HANDLE) {
@@ -5126,6 +5807,8 @@ namespace Crescendo {
         targets.sceneColorMSAA.destroy();
         targets.sceneNormalMSAA.destroy();
         targets.sceneDepthMSAA.destroy();
+        for (auto& image : targets.reflectionTerms) image.destroy();
+        for (auto& image : targets.reflectionTermsMSAA) image.destroy();
         targets.bloom.destroy();
         targets.finalColor.destroy();
         targets.ssr.destroy();
@@ -5136,7 +5819,18 @@ namespace Crescendo {
 
     void RenderingServer::SetTagEditorConfig(bool isTagEditor, const std::string& projectRoot) {
         editorUI.SetTagEditorMode(isTagEditor);
+        SetProjectConfig(projectRoot);
+    }
+
+    void RenderingServer::SetProjectConfig(const std::string& projectRoot) {
         editorUI.SetProjectRoot(projectRoot);
+        renderProjectRoot = projectRoot;
+        retroSettings = ConfigManager::loadRetroRendering(projectRoot);
+        shadowSettings = projectRoot.empty() ? ShadowSettings{} : ConfigManager::loadShadowSettings(projectRoot, config.shadowDistance);
+        if (projectRoot.empty()) shadowSettings.rectangleDistance = config.shadowDistance;
+        if (!SetMaterialTextureFiltering(projectRoot.empty() ? TextureFiltering{} : ConfigManager::loadTextureFiltering(projectRoot))) {
+            std::cerr << "[Rendering] Failed to apply project texture filtering\n";
+        }
     }
     
 
@@ -5145,8 +5839,6 @@ namespace Crescendo {
     // --------------------------------------------------------------------
 
     void RenderingServer::recreateSwapChain(SDL_Window* window) {
-        ViewRenderTargets& targets = mainRenderView.targets;
-        ViewFrameResources& frameResources = mainRenderView.frames;
         int width = 0;
         int height = 0;
         SDL_Vulkan_GetDrawableSize(window, &width, &height);
@@ -5160,39 +5852,69 @@ namespace Crescendo {
             std::lock_guard<std::mutex> lock(queueMutex);
             vkDeviceWaitIdle(device);
         }
-        if (targets.imguiDescriptorSet != VK_NULL_HANDLE) {
-            ImGui_ImplVulkan_RemoveTexture(targets.imguiDescriptorSet);
-            targets.imguiDescriptorSet = VK_NULL_HANDLE;
-        }
-
         cleanupSwapChain();
 
         createSwapChain();
         createImageViews();
         createFramebuffers();
+        if (!rebuildViewportTargets(viewportRenderExtent(retroSettings))) {
+            throw std::runtime_error("Failed to rebuild the 3D viewport after swapchain resize");
+        }
+    }
 
-        targets.extent = swapChainExtent;
-        createViewportResources(targets);
-        createSSRResources(targets);
-        createBloomResources(targets);
+    VkExtent2D RenderingServer::viewportRenderExtent(const RetroRenderingSettings& settings) const {
+        if (!settings.enabled) return swapChainExtent;
+        const glm::vec2 viewport = editorUI.GetViewportSize();
+        const float aspect = viewport.x > 0 && viewport.y > 0 ? viewport.x / viewport.y
+            : static_cast<float>(swapChainExtent.width) / swapChainExtent.height;
+        const float height = std::min({static_cast<float>(settings.renderHeight),
+            static_cast<float>(swapChainExtent.height), swapChainExtent.width / aspect});
+        // Bloom is quarter-resolution and must retain at least one pixel.
+        return {std::max(4u, static_cast<uint32_t>(std::lround(height * aspect))),
+            std::max(4u, static_cast<uint32_t>(std::lround(height)))};
+    }
+
+    void RenderingServer::registerViewportTextures(ViewRenderTargets& targets) {
+        targets.imguiDescriptorSet = ImGui_ImplVulkan_AddTexture(
+            targets.sampler, targets.finalColor.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        targets.imguiNearestDescriptorSet = ImGui_ImplVulkan_AddTexture(
+            nearestPresentationSampler, targets.finalColor.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    void RenderingServer::unregisterViewportTextures(ViewRenderTargets& targets) {
+        for (auto* set : {&targets.imguiDescriptorSet, &targets.imguiNearestDescriptorSet}) {
+            if (*set != VK_NULL_HANDLE) {
+                ImGui_ImplVulkan_RemoveTexture(*set);
+                *set = VK_NULL_HANDLE;
+            }
+        }
+    }
+
+    bool RenderingServer::rebuildViewportTargets(VkExtent2D extent) {
+        auto& targets = mainRenderView.targets;
+        destroyViewRenderTargets(targets);
+        targets.extent = extent;
+        if (!createViewportResources(targets) || !createSSRResources(targets) || !createBloomResources(targets)) {
+            return false;
+        }
         updateSSRDescriptors(targets);
         updateCompositeDescriptors(targets);
+        updateSceneTargetDescriptors(mainRenderView.frames, targets);
+        registerViewportTextures(targets);
+        std::cout << "[Rendering] 3D target: " << extent.width << "x" << extent.height << '\n';
+        return true;
+    }
 
-        if (targets.finalColor.view != VK_NULL_HANDLE) {
-            targets.imguiDescriptorSet = ImGui_ImplVulkan_AddTexture(
-                targets.sampler,
-                targets.finalColor.view,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        }
-
-        for (size_t i = 0; i < frameResources.sceneDescriptorSets.size(); ++i) {
+    void RenderingServer::updateSceneTargetDescriptors(const ViewFrameResources& frameResources,
+                                                        const ViewRenderTargets& targets) {
+        for (VkDescriptorSet set : frameResources.sceneDescriptorSets) {
             VkDescriptorImageInfo refractionInfo{};
             refractionInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             refractionInfo.imageView = targets.refractionView;
             refractionInfo.sampler = targets.refractionSampler;
 
             VkWriteDescriptorSet refractionWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            refractionWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            refractionWrite.dstSet = set;
             refractionWrite.dstBinding = 5;
             refractionWrite.dstArrayElement = 0;
             refractionWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -5205,7 +5927,7 @@ namespace Crescendo {
             depthInfo.sampler = targets.sampler;
 
             VkWriteDescriptorSet depthWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            depthWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            depthWrite.dstSet = set;
             depthWrite.dstBinding = 9;
             depthWrite.dstArrayElement = 0;
             depthWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -5249,17 +5971,22 @@ namespace Crescendo {
 
         if (graphicsPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, graphicsPipeline,nullptr); graphicsPipeline = VK_NULL_HANDLE; }
         if (skyPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, skyPipeline, nullptr); skyPipeline = VK_NULL_HANDLE; }
+        if (rainPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, rainPipeline, nullptr); rainPipeline = VK_NULL_HANDLE; }
+        if (cloudPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, cloudPipeline, nullptr); cloudPipeline = VK_NULL_HANDLE; }
         if (opaquePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, opaquePipeline, nullptr);opaquePipeline = VK_NULL_HANDLE; }
         if (foliagePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, foliagePipeline, nullptr); foliagePipeline = VK_NULL_HANDLE; }
         if (foliageCulledPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, foliageCulledPipeline, nullptr); foliageCulledPipeline = VK_NULL_HANDLE; }
         if (transparentPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, transparentPipeline, nullptr); transparentPipeline = VK_NULL_HANDLE; }
         if (waterPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, waterPipeline, nullptr); waterPipeline = VK_NULL_HANDLE; }
         if (outlinePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, outlinePipeline, nullptr); outlinePipeline = VK_NULL_HANDLE; }
+        vkDestroyPipeline(device, ssrResolvePipeline, nullptr);
+        ssrResolvePipeline = VK_NULL_HANDLE;
         symbolServer.Cleanup(device);
 
         recreateSwapChain(window);
 
-        createGraphicsPipeline();
+        if (!createSSRPipeline(true)) throw std::runtime_error("Failed to rebuild the MSAA SSR resolve pipeline");
+        if (!createGraphicsPipeline()) throw std::runtime_error("Failed to rebuild the MSAA scene pipelines");
         createMaterialPipeline(false);
         createFoliagePipelines();
         createMaterialPipeline(true);
@@ -5285,13 +6012,15 @@ namespace Crescendo {
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
                 vkDeviceWaitIdle(device);
+                meshes.clear();
+                freeProceduralMeshSlots.clear();
+                freeProceduralMeshCount = 0;
             }
 
 
-            if (mainRenderView.targets.imguiDescriptorSet != VK_NULL_HANDLE) {
-                ImGui_ImplVulkan_RemoveTexture(mainRenderView.targets.imguiDescriptorSet);
-                mainRenderView.targets.imguiDescriptorSet = VK_NULL_HANDLE;
-            }
+            unregisterViewportTextures(mainRenderView.targets);
+            destroyMaterialSphere();
+            destroyMaterialTexturePreviews();
 
             // 1. DESTROY TOP LEVEL
             symbolServer.Cleanup(device);
@@ -5300,6 +6029,9 @@ namespace Crescendo {
                     
             // 2. DESTROY PIPELINES (With Null Checks!)
             if (skyPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, skyPipeline, nullptr);
+            if (rainPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, rainPipeline, nullptr);
+            if (cloudPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, cloudPipeline, nullptr);
+            if (cloudAtlasPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, cloudAtlasPipeline, nullptr);
             if (graphicsPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, graphicsPipeline, nullptr);
             if (transparentPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, transparentPipeline, nullptr);
             if (opaquePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, opaquePipeline, nullptr);
@@ -5311,7 +6043,11 @@ namespace Crescendo {
             if (compositePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, compositePipeline, nullptr);
             if (shadowPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, shadowPipeline, nullptr);
             if (shadowMaskPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, shadowMaskPipeline, nullptr);
+            if (areaShadowPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, areaShadowPipeline, nullptr);
+            if (areaShadowMaskPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, areaShadowMaskPipeline, nullptr);
+            if (areaFoliageShadowPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, areaFoliageShadowPipeline, nullptr);
             if (ssrPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, ssrPipeline, nullptr);
+            if (ssrResolvePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, ssrResolvePipeline, nullptr);
             if (equirectToCubePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, equirectToCubePipeline, nullptr);
             if (outlinePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, outlinePipeline, nullptr);
             if (pipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
@@ -5340,8 +6076,11 @@ namespace Crescendo {
             shadowImage.destroy();
             
             // 4. DESTROY EVERY SINGLE IMAGE
-            speakerTexture.destroy(); 
-            skyImage.destroy(); 
+            speakerTexture.destroy();
+            skyImage.destroy();
+            if (cloudAtlasAttachment != VK_NULL_HANDLE) vkDestroyImageView(device, cloudAtlasAttachment, nullptr);
+            if (cloudAtlasSampler != VK_NULL_HANDLE) vkDestroySampler(device, cloudAtlasSampler, nullptr);
+            cloudLightingAtlas.destroy();
             mtsdfAtlasImage.destroy(); // Automatically destroys mtsdfAtlasView for you!
             if (mtsdfAtlasSampler != VK_NULL_HANDLE) vkDestroySampler(device, mtsdfAtlasSampler, nullptr);
             textureImage.destroy(); 
@@ -5349,26 +6088,23 @@ namespace Crescendo {
             normalBakeImage.destroy(); 
                     
             // 5. DESTROY BUFFERS
+            cloudCardIndices.destroy();
             counterBuffer.destroy();
             stagingVertBuffer.destroy();
             stagingIndexBuffer.destroy();
         
-            // Explicitly destroy the RAII buffers using the correct '.handle' property!
-            for (auto& mesh : meshes) {
-                if (mesh.vertexBuffer.handle != VK_NULL_HANDLE) mesh.vertexBuffer.destroy();
-                if (mesh.indexBuffer.handle != VK_NULL_HANDLE) mesh.indexBuffer.destroy();
-            }
-            meshes.clear(); 
-
             for (auto& tex : textureBank) tex.image.destroy();
             textureBank.clear();
             textureMap.clear();
+            cache.externalMaterialTextures.clear();
         
             if (bakePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, bakePipeline, nullptr);
             if (bakePipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, bakePipelineLayout, nullptr);
             if (bakeFramebuffer != VK_NULL_HANDLE) vkDestroyFramebuffer(device, bakeFramebuffer, nullptr);
             if (bakeRenderPass != VK_NULL_HANDLE) vkDestroyRenderPass(device, bakeRenderPass, nullptr);
             if (textureSampler != VK_NULL_HANDLE) vkDestroySampler(device, textureSampler, nullptr);
+            if (materialSampler != VK_NULL_HANDLE) vkDestroySampler(device, materialSampler, nullptr);
+            if (nearestPresentationSampler != VK_NULL_HANDLE) vkDestroySampler(device, nearestPresentationSampler, nullptr);
             if (skySampler != VK_NULL_HANDLE) vkDestroySampler(device, skySampler, nullptr);
             if (descriptorPool != VK_NULL_HANDLE) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
             

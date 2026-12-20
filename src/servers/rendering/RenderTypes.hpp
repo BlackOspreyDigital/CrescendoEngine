@@ -1,6 +1,7 @@
 #pragma once
 #include <string>
 #include <vector>
+#include "scene/MaterialTextureSource.hpp"
 #include <glm/glm.hpp>
 
 // --- NEW PLATFORM INCLUDE BRIDGE ---
@@ -26,6 +27,7 @@ namespace Crescendo {
         GPUBufferHandle indexBuffer; 
         uint32_t indexCount;
         uint32_t textureID; // 0 default
+        MaterialTextureSource::TextureIDs importedMaterialTextures{};
 
         MeshResource() = default;
         MeshResource(const MeshResource&) = delete;

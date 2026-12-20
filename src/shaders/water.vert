@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "material_entity.glsl"
 
 layout(location = 0) in vec3 inPos;
 layout(location = 1) in vec3 inColor; 
@@ -11,13 +13,6 @@ layout(location = 2) out vec2 fragUV;
 layout(location = 3) out vec3 fragPos;
 layout(location = 4) out vec4 fragClipSpace; // CRITICAL FOR REFRACTION
 layout(location = 6) out flat int outEntityIndex;
-
-struct EntityData {
-    vec4 pos; vec4 rot; vec4 scale; vec4 sphereBounds;
-    vec4 albedoTint; vec4 pbrParams; vec4 volumeParams; vec4 volumeColor;
-    vec4 advancedPbr; vec4 extendedPbr; vec4 padding1; vec4 padding2;
-};
-layout(std430, set = 0, binding = 2) readonly buffer ObjectBuffer { EntityData entities[]; };
 
 layout(set = 0, binding = 3) uniform GlobalUniforms {
     mat4 viewProj; mat4 view; mat4 proj; mat4 lightSpaceMatrices[4];

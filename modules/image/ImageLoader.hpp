@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <cstddef>
 #include <glm/glm.hpp>
 
 namespace Crescendo {
@@ -21,6 +22,7 @@ namespace Crescendo {
     public:
         // Reads PNG/JPG from disk
         static RawImageData loadStandardTexture(const std::string& path);
+        static RawImageData decodeStandardTexture(const void* bytes, std::size_t size);
         
         // Reads HDR from disk
         static RawImageData loadHDRTexture(const std::string& path);

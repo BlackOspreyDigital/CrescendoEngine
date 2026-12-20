@@ -71,8 +71,8 @@ void main() {
 
     // 6. Standard Lighting Vectors
     fragNormal = normalize(normalMatrix * inNormal);
-    fragTangent = normalize(normalMatrix * inTangent);
-    fragBitangent = normalize(normalMatrix * inBitangent);
+    fragTangent = mat3(model) * inTangent;
+    fragBitangent = mat3(model) * inBitangent;
 
     // 7. Pass ID to Fragment Shader
     outEntityIndex = int(id);

@@ -49,8 +49,9 @@ std::optional<uint64_t> VirtualFileSystem::FileSize(const std::string& virtualPa
     }
 
     std::error_code error;
-    auto size = std::filesystem::file_size(projectRoot + "/" + virtualPath, error);
-    if (error) size = std::filesystem::file_size(virtualPath, error);
+    const auto path = std::filesystem::path(projectRoot) / virtualPath;
+    auto size = std::filesystem::file_size(path, error);
+    if (error && path != virtualPath) size = std::filesystem::file_size(virtualPath, error);
     if (error) return std::nullopt;
     return size;
 }
@@ -74,15 +75,13 @@ std::vector<char> VirtualFileSystem::ReadFile(const std::string& virtualPath) {
     // 2. Fallback: Editor Mode / Spectra
     // Route the virtual path (e.g., "models/prop.glb") to the physical project data folder
     // Result: "/home/user/mygame/data/models/prop.glb"
-    std::string physicalPath = projectRoot + "/" + virtualPath;
-
+    const auto physicalPath = std::filesystem::path(projectRoot) / virtualPath;
     std::ifstream file(physicalPath, std::ios::ate | std::ios::binary);
-    if (!file.is_open()) {
+    if (!file.is_open() && physicalPath != virtualPath)
         file.open(virtualPath, std::ios::ate | std::ios::binary);
-        if (!file.is_open()) {
-            std::cerr << "[VFS] Warning: File not found in project data: " << physicalPath << "\n";
-            return {};
-        }
+    if (!file.is_open()) {
+        std::cerr << "[VFS] Warning: File not found in project data: " << physicalPath << "\n";
+        return {};
     }
 
     size_t fileSize = static_cast<size_t>(file.tellg());

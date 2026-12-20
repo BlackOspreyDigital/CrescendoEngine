@@ -4,11 +4,6 @@
 
 namespace Crescendo {
 
-    enum class EditorTheme {
-        Classic,
-        Phosphor
-    };
-
     struct EditorThemePalette {
         ImVec4 background;
         ImVec4 panelBackground;
@@ -24,9 +19,8 @@ namespace Crescendo {
 
     class EditorThemeSystem {
     public:
-        static void Apply(EditorTheme theme);
-        static const EditorThemePalette& GetPalette(EditorTheme theme);
-        static const char* GetName(EditorTheme theme);
+        static void Apply();
+        static const EditorThemePalette& GetPalette();
     };
 
 }

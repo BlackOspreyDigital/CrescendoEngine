@@ -1,6 +1,8 @@
 # Crescendo Engine v.0.9
 
-**A modular C++ game engine and SDK by Black Osprey Digital.**
+**An [MIT-licensed](LICENSE) modular C++ game engine and SDK by Black Osprey Digital.**
+
+The MIT license applies to first-party Crescendo Engine and SDK code. It does not cover private game projects or separately licensed third-party dependencies or assets. Those retain their own licenses, notices, and attribution requirements.
 
 > Build worlds. Experiment with systems. Make every byte count.
 
@@ -11,12 +13,6 @@ The aim is not to build an engine restricted to a single genre. It is to establi
 ## Procedural Voxel Module
 
 Voxels are currently in another test build that is not public. Those features will move into this repository once operational.
-
-## RTS gameplay loop
-
-The RTS controller is still under active development and is not fully implemented. It uses the same paid production and construction rules for both teams; economy income advances once per simulated second, and factories and engineers complete work over time instead of creating AI assets immediately.
-
-RTS model meshes inherit their glTF base-color texture from the loaded mesh, while faction color remains an entity tint. Export embedded or VFS-relative base-color images in the GLB; geometry-only facility assets intentionally render with faction color alone. Enemy structures outside current line of sight remain as minimap intel instead of translucent world geometry.
 
 Crescendo is currently in active development, with a focus on **architecture stabilization, runtime efficiency and developer accessibility**.
 
@@ -30,16 +26,7 @@ Over time, that interest developed into 3D modelling, animation, procedural art,
 
 Crescendo is being developed through practical gameplay prototypes rather than isolated technology demonstrations alone. Each prototype helps reveal weaknesses in the engine and provides a real-world workload for improving its architecture.
 
-| Gameplay system | Development status |
-| --- | --- |
-| First-person controller | Implemented; experimentation with momentum-based movement and Source-inspired surf mechanics. |
-| Ground vehicles | Prototype tested with Jolt Physics. |
-| Aircraft | Flight and vehicle physics experiments tested with Jolt Physics. |
-| Real-time strategy | Active prototype development, including unit control, AI planning and construction systems. |
-| Top-down gameplay | Planned. |
-| Roguelike gameplay | Planned. |
-
-The long-term goal is to make these gameplay frameworks optional modules rather than hard-coded requirements of the engine. The RTS project currently serves as a primary testbed for this direction, bringing simulation, input, asset loading and rendering together under real gameplay conditions.
+The SDK runs without project-specific controllers or assets. Projects can supply their own gameplay sessions without making those implementations dependencies of the engine.
 
 ## Engine technology
 
@@ -72,6 +59,10 @@ Crescendo is growing beyond the runtime into an ecosystem of tools for programme
 
 The vision for this toolchain is a project-first workflow: author content, define its behaviour, compile the required assets and launch the game without having to carry the entire editor into a shipping build.
 
+### Imported material textures
+
+Native Spectra generates mip chains for ordinary glTF/GLB material images and loose material overrides. Color maps are filtered in linear light, packed data stays linear, and normal maps are renormalized. Authored KTX2 levels are used as-is; keep custom chains for alpha coverage and padded atlases. The Material Inspector shows the mip count of the currently bound texture. Open a thumbnail to inspect an exact mip level in RGB or an individual channel, without changing scene sampling.
+
 ### Packer texture recipes
 
 Run `./CrescendoPacker <project_root>` to write `maps/data.pak`. To cook textures, install the Khronos `ktx` CLI (`ktx create`, tested with KTX-Software 4.4) and add `texture-cook.json` at the project root:
@@ -89,9 +80,78 @@ Run `./CrescendoPacker <project_root>` to write `maps/data.pak`. To cook texture
 - Each recipe adds a same-directory `.ktx2` entry to the archive and keeps the source as a fallback. Reference the `.ktx2` path from native texture acquisition or an external glTF `KHR_texture_basisu` image. Packer does not rewrite references or recook existing KTX2 files or embedded GLB images.
 - Without a recipe file, no `ktx` executable is needed. Cook failures and output collisions leave the previous PAK intact.
 
-### Spectra editor themes
+### Spectra spot lights
 
-Spectra starts with the amber-and-cyan **Phosphor** editor theme. Switch between **Phosphor** and the previous **Classic** appearance from `Window > Theme`; theme changes affect editor UI only and leave viewport rendering unchanged.
+Use **Ctrl+A > Spot Light** to add a local light. It points down its local −Z axis; aim it with the **Rotate** gizmo. In the inspector, set color, intensity, range, and inner and outer cone half-angles. Light fades from full cone strength at the inner angle to zero at the outer angle. Matching angles make a hard edge. Spot lights share the native point-light budget and are saved with the scene.
+
+### Spectra rectangular area lights
+
+Add a **Rectangular Area Light** from **Ctrl+A**. Set width, height, color, and intensity in the inspector. The rectangle emits along local −Z and its shape appears in material reflections; use a large width and small height for a strip.
+
+Enable **Cast Shadows** per rectangle, or use **Enable Shadows on All Rectangles** in the light inspector. The setting saves with the scene. Each enabled light uses its own depth tile (1024×1024 by default) to test visibility from the emitter center for both diffuse light and the reflected strip. This blocks light behind opaque walls but does not model a wide emitter's soft penumbra. Occlusion is limited to the shadow distance and forward projection. Up to 16 rectangles can contribute light and cast shadows; point and spot lights are unchanged.
+
+### Spectra ambient light probes
+
+Use **Ctrl+A > Ambient Light Probe** to add a local lighting volume. Move and rotate it to fit a room, then use the inspector to set its box size, diffuse tint and intensity, sky reflection strength, and inward edge fade. The viewport outlines the box and its full-strength region. Outside the box, materials retain the scene's normal ambient lighting.
+
+Probes save with the scene. The native renderer uses up to eight enabled probes and blends overlapping volumes. A probe adjusts existing sky lighting and reflections; it does not capture or bake the room.
+
+### Spectra fence materials
+
+Use **Depth + Blend** with **Double Sided** for surfaces like chain-link fences backed by solid panels. The panels write depth; the wire keeps the partial opacity from its filtered mip levels. Use **Blend** for glass.
+
+### Spectra material library
+
+Select an imported mesh primitive and open **Material Library** in its material inspector. Name the current material and choose **Save as New** to add a preset under `tags/materials/` in the active project. Browse the studio thumbnails, then select a preset and choose **Apply to Selected** in any scene in that project. Browsing does not change the selected primitive.
+
+Applying copies the material values and texture bindings into the selected primitive. Save the scene to keep the assignment. Edits to that copy do not change the preset or any other scene. Presets reference the original texture assets, including images inside glTF/GLB files; keep those sources in the project. The destination mesh still supplies the UVs, so an atlas needs compatible UV layout.
+
+### Starting Spectra
+
+Run `./Spectra` without arguments to open an empty editor with a procedural sky. To open a scene, choose **File → Load Project**, or pass `-project <project-directory>` to open the startup scene configured in `project.crescendo`. On desktop, `./Spectra -game <scene.json>` launches a scene in game-only mode. **File → Close Project** returns to the empty editor.
+
+### Spectra road splines
+
+To author a road, mark the ground mesh **Road Terrain**, then choose **Ctrl+A → Road Spline**. Use **Top View** to lay out the route. **Place** appends points; **Insert** adds a point on the centerline. In **Select / Move**, drag a point to move it in plan, or use **Delete** in the viewport to remove it. Shift-click places points and Ctrl-click inserts them without changing tools.
+
+Set width, asphalt texture, and tile size in the Inspector. Select a point to edit its X, Y, Z, and **Bank Angle** (−30° to +30°). Positive raises the right edge looking from the first point toward the last; negative raises the left. The road transitions between points without changing its surface width. **Fit to Terrain** uses only marked static surfaces and allows clearance for banked edges. It changes point heights only when invoked; bank and grade can otherwise be edited independently. Keep bends broad enough for the selected width. Save through **File → Save Project**; Spectra rebuilds the road and its collision on reopen.
+
+Enable **Painted Edge Lines**, **Corner Curbs**, or **Turn Barriers** in the native Inspector. Curbs follow the low side of banked turns. Barriers follow the outside of bends and have collision.
+
+Enable **Closed Circuit** to join the last point to the first. **Start / Finish Line** paints one shared line on a circuit or separate lines on an open course of at least 12 m.
+
+Use **Edit → Undo / Redo**, **Ctrl+Z**, **Ctrl+Y**, or **Ctrl+Shift+Z** to reverse committed road placement and edits.
+
+### Spectra procedural sky
+Select the sky entity and open **Atmosphere (Skybox)**. Enable **Scrolling Clouds** to draw world-space cloud layers that shift as you move the camera. **Cloud Type** selects Mixed, Cumulus, Stratus, Cirrus, Overcast, or Storm. **Cloud Speed** controls wind; 0 pauses the clouds in place. Overcast and Storm retain a distant cloud deck and soften sunlight and its shadows. Storm also adds rain and wets exposed roads and terrain. **Rain Intensity** scales the storm from dry at 0 to heavy rain at 1. Spline asphalt can develop puddles, while painted markings, curbs, dirt, and grass darken without the same glossy pooling. On an **Ambient Light Probe**, enable **Shelter from Weather** to keep rain and wetness out of its box. Shelters have a separate eight-volume limit and do not consume ambient lighting slots.
+
+On the native renderer, cloud banks keep their world-space orientation as the camera moves. They cast soft shadows from the sun and appear in environment reflections on glossy materials and water, even when SSR is disabled.
+
+Enable **Time of Day Lighting** and set **Time of Day** near **17.75 h** (17:45) for sunset. This moves the sun and changes outdoor lighting, shadows, and haze. The time stays fixed until you change it. Save the scene to keep its sky settings.
+
+### Spectra landscaping
+
+Use **Landscape Terrain** to add a sculptable patch, or select a marked flat **Road Terrain** mesh and convert it to a landscape. Choose **Extend Terrain**, then hover a **+** for an outline and click to add a tile. New handles appear around the connected landscape as you extend it. Tiles snap to the landscape grid, share border heights, and save with the scene. Each placement is one undo action.
+
+Choose **Raise**, **Lower**, **Smooth**, or **Flatten** and set the brush radius and strength. **Alt-click** samples the surface for Flatten. A single stroke can cross tile seams, with the mesh updating while you drag and collision updating on release. **Edit → Undo / Redo** reverses whole strokes.
+
+With a road selected, **Grade Terrain to Road** uses the saved road surface to shape a landscape and blend it back into the original ground over the shoulder falloff. It does not move the road. Conversely, **Fit to Terrain** moves only the road when you invoke it. Save the scene to keep the landscape heights.
+
+Switch the terrain inspector from **Sculpt** to **Paint** to brush on **Grass**, **Dirt**, or **Base** (remove paint). Adjust the brush radius and strength and the Grass and Dirt texture paths and tile sizes. Paint and material settings save with the scene; use undo/redo for a whole stroke. On a road, **Paint Road Shoulders** uses the falloff to blend dirt at the asphalt edge into grass and then back into the landscape. It does not change elevations or collision.
+
+### Spectra project rendering settings
+
+Use **Edit > Project Settings > Rendering** to change **Texture Filter** (within a mip level) and **Mip Filter** (between levels) for scene materials. Changes apply to the open viewport and are saved in the project's `project.crescendo` manifest. Projects without these settings use Linear for both. The mip filter only affects textures with mip chains.
+
+Under **Shadows**, choose the per-light rectangle and per-cascade sun resolution. Restart Spectra to apply resolution changes. The highest preset uses about 512 MiB for the shared depth atlas; the default uses about 128 MiB. **Rectangle Distance** and **Rectangle Edge Blend** apply immediately and save with the project. Edge blend smooths the outside of the shadow while retaining conservative wall contacts.
+
+Use **Retro Rendering** to set the internal 3D resolution, enable nearest-neighbor upscaling, and independently toggle ordered dithering and RGB555-style quantization. The editor interface stays at native resolution. **File → Load Project** reads the manifest beside the selected scene, and **Close Project** clears overrides.
+
+Material edits apply to the selected draw primitive. Use **Child Materials** to switch draws inside an imported group. Surfaces baked into the same primitive share its controls. Drag the studio sphere to orbit without moving the scene camera. Click a texture thumbnail to inspect RGB or a single channel of the bound image, including scene overrides. The sphere and image previews are independent of the scene’s retro resolution.
+
+Enable **Fast Glass** on a draw for alpha-blended albedo tint and environment reflection without a refraction snapshot. Use **Transmission** to adjust clarity and **Index of Refraction** to adjust reflections. Fast Glass does not bend or blur the backdrop or model thickness. Leave it off for layered BSDF transmission; imports default to that path.
+
+Spectra uses a graphite-and-cyan editor theme independently of viewport rendering.
 
 ```mermaid
 flowchart TD
@@ -151,14 +211,14 @@ The immediate milestone is to strengthen the foundation before introducing addit
 2. Resolve scene authority, entity ownership and resource lifecycle concerns.
 3. Separate editor functionality from the shipping runtime.
 4. Formalize asset definitions, dependency tracking and the Packer/VFS contract.
-5. Build Crescendo Player and distribute the RTS prototype for playtesting.
+5. Build Crescendo Player and validate the standalone runtime workflow.
 6. Establish repeatable benchmarks for rendering, loading and memory usage.
 
 Development is organized around a stable `main` branch and a separate experimental workflow, with research and major changes validated before integration.
 
 ## Building and documentation
 
-Build and dependency setup instructions are maintained in the repository's separate build instructions file.
+Initialize dependencies with `git submodule update --init --recursive`. For a native build, install a C++17 toolchain, CMake, SDL2 and SDL2_image, Vulkan development files and `glslc`, GLM, Lua 5.4, KTX-Software, and pkg-config. Run `./dev.sh` to build and start Spectra.
 
 For an evidence-based overview of the present architecture, its strengths, limitations and migration priorities, see [the architecture audit](docs/ARCHITECTURE_AUDIT.md). Contributor and coding-agent guidance is maintained in [AGENTS.md](AGENTS.md).
 

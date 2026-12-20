@@ -11,6 +11,7 @@
 #include <glm/gtc/quaternion.hpp>
 #include <iostream>
 #include <unordered_map>
+#include <utility>
 
 
 #include <Jolt/Jolt.h>
@@ -208,11 +209,14 @@ public:
         }
     }
 
-    void CreateMeshCollider(int entityID, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices, glm::vec3 pos, glm::vec3 scale) {
+    // The caller owns the added body; it is not tracked in entityBodyMap.
+    JPH::BodyID CreateStaticMeshBody(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices,
+        glm::dvec3 position, const glm::quat& rotation, glm::vec3 scale, bool doubleSided, float friction) {
         if (!bodyInterface) {
-            std::cerr << "!! CRITICAL: BodyInterface is NULL" << std::endl; 
-            return; 
+            std::cerr << "!! CRITICAL: BodyInterface is NULL" << std::endl;
+            return {};
         }
+        if (indices.size() < 3) return {};
 
         // 1. Convert our Vulkan Vertices into Jolt's Float3 format, applying the model's scale
         JPH::VertexList joltVertices;
@@ -223,46 +227,55 @@ public:
 
         // 2. Convert our raw index buffer into Jolt's IndexedTriangle format
         JPH::IndexedTriangleList joltIndices;
-        joltIndices.reserve(indices.size() / 3);
-        for (size_t i = 0; i < indices.size(); i += 3) {
-            joltIndices.push_back(JPH::IndexedTriangle(indices[i], indices[i+1], indices[i+2]));
+        joltIndices.reserve((indices.size() / 3) * (doubleSided ? 2 : 1));
+        const bool mirrored = scale.x * scale.y * scale.z < 0.0f;
+        for (size_t i = 0; i + 2 < indices.size(); i += 3) {
+            const auto a = indices[i];
+            const auto b = indices[i + (mirrored ? 2 : 1)];
+            const auto c = indices[i + (mirrored ? 1 : 2)];
+            if (a >= vertices.size() || b >= vertices.size() || c >= vertices.size()) {
+                std::cerr << "[Physics] Mesh collider index is out of range\n";
+                return {};
+            }
+            joltIndices.emplace_back(a, b, c);
+            // Jolt mesh triangles collide from the front. Reverse the winding for double-sided collision.
+            if (doubleSided) joltIndices.emplace_back(a, c, b);
         }
 
         // 3. Bake the Mesh Shape
-        JPH::MeshShapeSettings meshSettings(joltVertices, joltIndices);
+        JPH::MeshShapeSettings meshSettings(std::move(joltVertices), std::move(joltIndices));
         JPH::ShapeSettings::ShapeResult result = meshSettings.Create();
         
         if (result.HasError()) {
             std::cerr << "[Physics] Failed to create Mesh Collider: " << result.GetError().c_str() << std::endl;
-            return;
+            return {};
         }
 
         // 4. Attach it to a Static Body
         BodyCreationSettings settings(
-            result.Get(), 
-            ToJolt(pos), 
-            JPH::Quat::sIdentity(), 
-            EMotionType::Static, 
+            result.Get(),
+            JPH::RVec3(position.x, position.y, position.z),
+            JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w),
+            EMotionType::Static,
             Layers::NON_MOVING
         );
 
-        // ==========================================
-        // --- SURF PHYSICS SAUCE ---
-        // ==========================================
-        settings.mFriction = 0.0f;     // Absolute zero friction so the capsule glides!
-        settings.mRestitution = 0.0f;  // No bouncing off ramps
-        // ==========================================
+        settings.mFriction = friction;
+        settings.mRestitution = 0.0f;
 
-        Body* body = bodyInterface->CreateBody(settings);
-        if (!body) {
-            std::cerr << "[Physics] Failed to create Mesh Body for ID " << entityID << std::endl;
-            return;
-        }
-        
-        bodyInterface->AddBody(body->GetID(), EActivation::DontActivate);
-        entityBodyMap[entityID] = body->GetID();
-        
-        std::cout << "[Physics] Mesh Collider generated for Entity " << entityID << " (" << joltIndices.size() << " triangles)" << std::endl;
+        const JPH::BodyID body = bodyInterface->CreateAndAddBody(settings, EActivation::DontActivate);
+        if (body.IsInvalid()) std::cerr << "[Physics] Failed to create Mesh Body\n";
+        return body;
+    }
+
+    void CreateMeshCollider(int entityID, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices,
+        glm::vec3 pos, const glm::quat& rotation, glm::vec3 scale, bool doubleSided) {
+        const JPH::BodyID body = CreateStaticMeshBody(vertices, indices, pos, rotation, scale, doubleSided, 0.0f);
+        if (body.IsInvalid()) return;
+
+        entityBodyMap[entityID] = body;
+        const size_t triangleCount = (indices.size() / 3) * (doubleSided ? 2 : 1);
+        std::cout << "[Physics] Mesh Collider generated for Entity " << entityID << " (" << triangleCount << " triangles)" << std::endl;
     }
 
     void CreateBox(int entityID, glm::vec3 position, glm::vec3 scale, bool isDynamic) {
@@ -288,30 +301,36 @@ public:
         entityBodyMap[entityID] = body->GetID();
     }
 
-    // Change return type to JPH::Body*
-    JPH::Body* CreateChassisBody(int entityID, glm::vec3 position) {
+    static constexpr float chassisMassKg = 250.0f;
+
+    // The driving controller owns the untracked chassis and its vehicle constraint.
+    JPH::Body* CreateChassisBody(glm::dvec3 position, Vec3 halfExtent = Vec3(0.6f, 1.3f, 0.1f),
+                                 float massKg = chassisMassKg, Vec3 centerOfMassOffset = Vec3(0, 0, -0.2f)) {
         std::cout << "[Physics] Creating Car Chassis Body (Z-Up)..." << std::endl;
         if (!bodyInterface) return nullptr;
 
-        // SLIMMED DOWN COLLISION: 
-        // 1.2m wide, 2.6m long, 0.2m tall
-        Ref<BoxShape> chassisShape = new BoxShape(Vec3(0.6f, 1.3f, 0.1f)); 
+        Ref<BoxShape> chassisShape = new BoxShape(halfExtent);
         
-        // Slightly reduced the center of mass offset to match the thinner box
-        Ref<OffsetCenterOfMassShape> offsetShape = new OffsetCenterOfMassShape(chassisShape, Vec3(0, 0, -0.2f));
+        Ref<OffsetCenterOfMassShape> offsetShape = new OffsetCenterOfMassShape(chassisShape, centerOfMassOffset);
 
-        BodyCreationSettings carBodySettings(offsetShape, ToJolt(position), Quat::sIdentity(), EMotionType::Dynamic, Layers::MOVING);
+        BodyCreationSettings carBodySettings(offsetShape, RVec3(position.x, position.y, position.z),
+                                             Quat::sIdentity(), EMotionType::Dynamic, Layers::MOVING);
         carBodySettings.mOverrideMassProperties = EOverrideMassProperties::CalculateInertia;
-        carBodySettings.mMassPropertiesOverride.mMass = 250.0f; 
+        carBodySettings.mMassPropertiesOverride.mMass = massKg;
         
         Body* carBody = bodyInterface->CreateBody(carBodySettings);
         if (!carBody) return nullptr;
         
         bodyInterface->AddBody(carBody->GetID(), EActivation::Activate);
-        entityBodyMap[entityID] = carBody->GetID();
-        
-        // Return the raw pointer instead of the ID
         return carBody;
+    }
+
+    void ClearEntityBodies() {
+        for (const auto& entry : entityBodyMap) {
+            bodyInterface->RemoveBody(entry.second);
+            bodyInterface->DestroyBody(entry.second);
+        }
+        entityBodyMap.clear();
     }
 
     void ResetBody(int entityID, glm::vec3 pos, glm::vec3 rot) {

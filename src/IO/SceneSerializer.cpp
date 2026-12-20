@@ -1,11 +1,18 @@
 #include "SceneSerializer.hpp"
 #include "scene/Scene.hpp"
+#include "scene/TerrainTiles.hpp"
 #include "modules/gltf/AssetLoader.hpp"
-#include "servers/rendering/RenderingServer.hpp"
+#include "scene/components/TransformComponent.hpp"
+#include "scene/components/MeshRendererComponent.hpp"
+#include "scene/components/RoadSplineComponent.hpp"
+#include "scene/components/TerrainComponent.hpp"
+#include "IO/MaterialLibrary.hpp"
 #include "servers/physics/PhysicsServer.hpp"
 #include "deps/json/json.hpp"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
+#include <unordered_map>
 
 using json = nlohmann::json;
 
@@ -17,9 +24,40 @@ namespace Crescendo {
 
     bool SceneSerializer::Serialize(const std::string& filepath) {
         json outData;
-        outData["SceneName"] = "Untitled Surf Map"; // You can make this dynamic later
-        
-        json entitiesArray = json::array();
+        outData["SceneName"] = m_Scene->name;
+        const auto& env = m_Scene->environment;
+        outData["Environment"]["Fog"] = {
+            {"Enabled", env.enableFog},
+            {"Color", {env.fogColor.r, env.fogColor.g, env.fogColor.b}},
+            {"Density", env.fogColor.a},
+            {"Falloff", env.fogParams.x},
+            {"MaxOpacity", env.fogParams.y},
+            {"StartDistance", env.fogParams.z},
+            {"Height", env.fogParams.w}
+        };
+
+        outData["Environment"]["Clouds"] = {
+            {"Enabled", env.enableSkyClouds},
+            {"ScrollSpeed", env.skyCloudSpeed},
+            {"Type", static_cast<int>(env.skyCloudType)},
+            {"Coverage", env.skyCloudControls.coverage},
+            {"Opacity", env.skyCloudControls.opacity},
+            {"Size", env.skyCloudControls.size},
+            {"HeightOffset", env.skyCloudControls.heightOffset},
+            {"WindHeading", env.skyCloudControls.windHeading},
+            {"RainIntensity", env.rainIntensity}
+        };
+        outData["Environment"]["TimeOfDay"] = {
+            {"Enabled", env.enableTimeOfDay},
+            {"Hours", env.timeOfDayHours}
+        };
+
+        std::unordered_map<const CBaseEntity*, size_t> recordIndices;
+        size_t recordIndex = 0;
+        for (const auto* ent : m_Scene->entities) {
+            if (ent) recordIndices.emplace(ent, recordIndex++);
+        }
+        auto& entitiesArray = outData["Entities"] = json::array();
 
         for (auto* ent : m_Scene->entities) {
             if (!ent) continue;
@@ -27,44 +65,88 @@ namespace Crescendo {
             json entityJson;
             entityJson["TargetName"]                    = ent->targetName;
             entityJson["ClassName"]                     = ent->className;
-            entityJson["ModelIndex"]                    = ent->modelIndex;
-            entityJson["TextureID"]                     = ent->textureID;
+            if (!ent->modelPath.empty() && ent->modelMesh >= 0 && ent->modelPrimitive >= 0) {
+                entityJson["ModelPath"] = ent->modelPath;
+                entityJson["Mesh"] = ent->modelMesh;
+                entityJson["Primitive"] = ent->modelPrimitive;
+            }
+            const auto parent = recordIndices.find(ent->moveParent);
+            if (parent != recordIndices.end()) entityJson["Parent"] = parent->second;
 
             // Transform
             entityJson["Transform"]["Position"]         = { ent->origin.x, ent->origin.y, ent->origin.z };
             entityJson["Transform"]["Rotation"]         = { ent->angles.x, ent->angles.y, ent->angles.z };
             entityJson["Transform"]["Scale"]            = { ent->scale.x, ent->scale.y, ent->scale.z };
 
-            // PBR Material
-            entityJson["Material"]["Albedo"] = {ent->albedoColor.r, ent->albedoColor.g, ent->albedoColor.b};
-            entityJson["Material"]["Roughness"]         = ent->roughness;
-            entityJson["Material"]["Metallic"]          = ent->metallic;
-            entityJson["Material"]["Emission"]          = ent->emission;
-            entityJson["Material"]["NormalStrength"]    = ent->normalStrength;
-            entityJson["Material"]["Alpha"]             = ent->alpha;
-            entityJson["Material"]["AlphaMode"] = static_cast<int>(ent->alphaMode);
-            entityJson["Material"]["AlphaCutoff"] = ent->alphaCutoff;
-            entityJson["Material"]["DoubleSided"] = ent->doubleSided;
-            entityJson["Material"]["GltfOptics"] = ent->gltfOptics;
-            entityJson["Material"]["Clearcoat"] = ent->clearcoat;
-            entityJson["Material"]["ClearcoatRoughness"] = ent->clearcoatRoughness;
-            entityJson["Material"]["Sheen"] = ent->sheen;
-            entityJson["Material"]["SpecularWeight"] = ent->specularWeight;
-            entityJson["Material"]["SpecularTint"] = ent->specularTint;
-            entityJson["Material"]["Subsurface"] = ent->subsurface;
-            entityJson["Material"]["Anisotropy"] = ent->anisotropic;
+            WriteMaterial(entityJson, *ent);
 
-            // Volume / Glass   
-            entityJson["Volume"]["Transmission"]        = ent->transmission;
-            entityJson["Volume"]["Thickness"]           = ent->thickness;
-            entityJson["Volume"]["AttDistance"]         = ent->attenuationDistance;
-            entityJson["Volume"]["IOR"]                 = ent->ior;
-            entityJson["Volume"]["AttColor"]            = { ent->attenuationColor.r, ent->attenuationColor.g, ent->attenuationColor.b };
+            if (ent->className == "light_spot") {
+                entityJson["SpotLight"] = {
+                    {"Range", ent->spotLight.range},
+                    {"InnerCone", ent->spotLight.innerCone},
+                    {"OuterCone", ent->spotLight.outerCone}
+                };
+            } else if (ent->className == "light_area_rect") {
+                entityJson["AreaLightCastsShadow"] = ent->areaLightCastsShadow;
+            } else if (ent->className == "light_probe") {
+                const auto& probe = ent->ambientProbe;
+                entityJson["AmbientProbe"] = {
+                    {"Enabled", probe.enabled}, {"Intensity", probe.intensity},
+                    {"SkyReflection", probe.skyReflection}, {"BlendDistance", probe.blendDistance},
+                    {"WeatherShelter", probe.weatherShelter}
+                };
+            }
 
-            entitiesArray.push_back(entityJson);
+            if (ent->roadTerrain) entityJson["RoadTerrain"] = true;
+            if (const auto* terrain = ent->GetComponent<TerrainComponent>()) {
+                const auto& field = terrain->Data();
+                auto changes = json::array();
+                for (size_t i = 0; i < field.heights.size(); ++i) {
+                    if (field.heights[i] != 0.0f) changes.push_back({i, field.heights[i]});
+                }
+                entityJson["Heightfield"] = {
+                    {"Size", {field.size.x, field.size.y}},
+                    {"Cells", {field.cells.x, field.cells.y}},
+                    {"Heights", std::move(changes)}
+                };
+                if (ent->emissiveRadiance != glm::vec3(0.0f)) {
+                    const auto& rgb = ent->emissiveRadiance;
+                    entityJson["Heightfield"]["EmissiveRadiance"] = {rgb.r, rgb.g, rgb.b};
+                }
+                auto weights = json::array();
+                for (size_t i = 0; i < field.surfaceWeights.size(); ++i) {
+                    const auto w = field.surfaceWeights[i];
+                    if (w != glm::vec2(0.0f)) weights.push_back({i, w.x, w.y});
+                }
+                entityJson["Heightfield"]["Surface"] = {
+                    {"GrassTexture", field.grassTexture}, {"GrassTileMeters", field.grassTileMeters},
+                    {"DirtTexture", field.dirtTexture}, {"DirtTileMeters", field.dirtTileMeters},
+                    {"Weights", std::move(weights)}
+                };
+                if (field.surfaceAnchor) {
+                    const auto anchor = *field.surfaceAnchor;
+                    entityJson["Heightfield"]["Surface"]["Anchor"] = {anchor.x, anchor.y};
+                }
+            }
+            if (const auto* spline = ent->GetComponent<RoadSplineComponent>()) {
+                const auto& road = spline->Settings();
+                auto points = json::array();
+                for (const auto& point : road.points) {
+                    const auto& p = point.position;
+                    auto entry = json::array({p.x, p.y, p.z});
+                    if (point.bankDegrees != 0.0) entry.push_back(point.bankDegrees);
+                    points.push_back(std::move(entry));
+                }
+                entityJson["RoadSpline"] = {
+                    {"Points", std::move(points)}, {"Width", road.width},
+                    {"MetersPerTile", road.metersPerTile}, {"Asphalt", road.asphalt},
+                    {"EdgeLines", road.edgeLines}, {"CornerCurbs", road.cornerCurbs},
+                    {"ClosedLoop", road.closedLoop}, {"StartFinish", road.startFinish}, {"TurnBarriers", road.turnBarriers}
+                };
+            }
+
+            entitiesArray.push_back(std::move(entityJson));
         }
-
-        outData["Entities"] = entitiesArray;
 
         // Write to file with pretty-printing (4 spaces)
         std::ofstream file(filepath);
@@ -79,117 +161,308 @@ namespace Crescendo {
         return false;
     }
 
-    bool SceneSerializer::Deserialize(const std::string& filepath) {
-    std::ifstream file(filepath);
-    if (!file.is_open()) {
-        std::cerr << "[Serializer] Failed to open " << filepath << " for reading!" << std::endl;
-        return false;
-    }
 
-    json inData;
-    try {
-        file >> inData;
-    } catch (json::parse_error& e) {
-        std::cerr << "[Serializer] Parse Error: " << e.what() << std::endl;
-        return false;
-    }
+    bool SceneSerializer::Deserialize(const std::string &filepath) {
+        std::ifstream file(filepath);
+        if (!file.is_open()) {
+            std::cerr << "[Serializer] Failed to open " << filepath << " for reading!" << std::endl;
+            return false;
+        }
 
-    // 1. Clear the current scene
-    m_Scene->Clear(); 
+        json inData;
+        EnvironmentSettings savedEnvironment;
+        try {
+            file >> inData;
+            if (const auto env = inData.find("Environment"); env != inData.end()) {
+                if (const auto fog = env->find("Fog"); fog != env->end()) {
+                    savedEnvironment.enableFog = fog->value("Enabled", savedEnvironment.enableFog);
+                    if (const auto color = fog->find("Color"); color != fog->end()) {
+                        savedEnvironment.fogColor.r = color->at(0).get<float>();
+                        savedEnvironment.fogColor.g = color->at(1).get<float>();
+                        savedEnvironment.fogColor.b = color->at(2).get<float>();
+                    }
+                    savedEnvironment.fogColor.a = fog->value("Density", savedEnvironment.fogColor.a);
+                    savedEnvironment.fogParams.x = fog->value("Falloff", savedEnvironment.fogParams.x);
+                    savedEnvironment.fogParams.y = fog->value("MaxOpacity", savedEnvironment.fogParams.y);
+                    savedEnvironment.fogParams.z = fog->value("StartDistance", savedEnvironment.fogParams.z);
+                    savedEnvironment.fogParams.w = fog->value("Height", savedEnvironment.fogParams.w);
+                }
+                if (const auto clouds = env->find("Clouds"); clouds != env->end()) {
+                    savedEnvironment.enableSkyClouds = clouds->value("Enabled", savedEnvironment.enableSkyClouds);
+                    savedEnvironment.skyCloudSpeed = std::clamp(
+                        clouds->value("ScrollSpeed", savedEnvironment.skyCloudSpeed), 0.0f, 40.0f);
+                    savedEnvironment.skyCloudType = static_cast<SkyCloudType>(std::clamp(
+                        clouds->value("Type", 0), 0, static_cast<int>(SkyCloudType::Storm)));
+                    auto& controls = savedEnvironment.skyCloudControls;
+                    controls.coverage = std::clamp(clouds->value("Coverage", controls.coverage), 0.0f, SkyCloudControls::maxCoverage);
+                    controls.opacity = std::clamp(clouds->value("Opacity", controls.opacity), 0.0f, 1.0f);
+                    controls.size = std::clamp(clouds->value("Size", controls.size), SkyCloudControls::minSize, SkyCloudControls::maxSize);
+                    controls.heightOffset = std::clamp(clouds->value("HeightOffset", controls.heightOffset),
+                        SkyCloudControls::minHeightOffset, SkyCloudControls::maxHeightOffset);
+                    controls.windHeading = std::clamp(clouds->value("WindHeading", controls.windHeading), 0.0f, SkyCloudControls::fullTurn);
+                    savedEnvironment.rainIntensity = std::clamp(
+                        clouds->value("RainIntensity", savedEnvironment.rainIntensity), 0.0f, 1.0f);
+                }
+                if (const auto clock = env->find("TimeOfDay"); clock != env->end()) {
+                    savedEnvironment.enableTimeOfDay = clock->value("Enabled", savedEnvironment.enableTimeOfDay);
+                    savedEnvironment.timeOfDayHours = std::clamp(clock->value("Hours", savedEnvironment.timeOfDayHours), 0.0f, 24.0f);
+                }
+            }
+        } catch (const json::exception& e) {
+            std::cerr << "[Serializer] Invalid scene JSON: " << e.what() << '\n';
+            return false;
+        }
 
-    auto entities = inData["Entities"];
-    if (entities.is_array()) {
-        for (auto& item : entities) {
-            // 2. Extract the model path and class info
-            std::string className = item.value("ClassName", "prop_static");
-            std::string modelPath = item.value("ModelPath", ""); // You must add 'modelPath' to Serialize()!
-            
-            CBaseEntity* ent = nullptr;
+        const auto entities = inData.find("Entities");
+        if (entities == inData.end() || !entities->is_array()) {
+            std::cerr << "[Serializer] No entity list in " << filepath << '\n';
+            return false;
+        }
 
-            // 3. If it's a mesh-based prop, we MUST reload it via AssetLoader 
-            // This ensures Jolt generates the Mesh Collider for surfing!
-            if (!modelPath.empty()) {
-                // AssetLoader handles: mesh upload, texture binding, and Jolt collider creation
-                AssetLoader::loadModel(m_Renderer, modelPath, m_Scene); 
-                ent = m_Scene->entities.back(); // Grab the one we just loaded
+        if (m_Scene->physics)
+            m_Scene->physics->ClearEntityBodies();
+        m_Scene->Clear();
+        m_Scene->name = inData.value("SceneName", m_Scene->name);
+        // Missing environment sections default per scene rather than inheriting the last map's settings.
+        auto& env = m_Scene->environment;
+        env.enableFog = savedEnvironment.enableFog;
+        env.fogColor = savedEnvironment.fogColor;
+        env.fogParams = savedEnvironment.fogParams;
+        env.enableSkyClouds = savedEnvironment.enableSkyClouds;
+        env.skyCloudSpeed = savedEnvironment.skyCloudSpeed;
+        env.skyCloudType = savedEnvironment.skyCloudType;
+        env.skyCloudControls = savedEnvironment.skyCloudControls;
+        env.rainIntensity = savedEnvironment.rainIntensity;
+        env.enableTimeOfDay = savedEnvironment.enableTimeOfDay;
+        env.timeOfDayHours = savedEnvironment.timeOfDayHours;
+
+        std::vector<CBaseEntity *> records(entities->size());
+        std::unordered_map<std::string, std::vector<CBaseEntity *>> assets;
+        size_t missingSources = 0;
+        bool restored = true;
+
+        // Create the saved entities and set their absolute transforms before baking colliders.
+        for (size_t i = 0; i < records.size(); ++i) {
+            const auto &item = (*entities)[i];
+            const auto className = item.value("ClassName", "prop_static");
+            const auto modelPath = item.value("ModelPath", "");
+            const bool hasPrimitive = !modelPath.empty() && item.contains("Mesh") && item.contains("Primitive");
+            CBaseEntity *ent = nullptr;
+
+            if (!modelPath.empty() && !hasPrimitive) {
+                // Legacy model records store absolute Euler angles, including any manual axis correction.
+                const auto transform = item.find("Transform");
+                const bool storedRotation = transform != item.end() && transform->contains("Rotation");
+                const auto orientation =
+                    storedRotation ? AssetLoader::GltfOrientation::AsAuthored : AssetLoader::GltfOrientation::ZUp;
+                const auto priorCount = m_Scene->entities.size();
+                AssetLoader::loadModel(m_Renderer, modelPath, m_Scene, orientation);
+                for (size_t i = m_Scene->entities.size(); i > priorCount; --i) {
+                    auto *imported = m_Scene->entities[i - 1];
+                    if (imported->className != "light_point") {
+                        ent = imported;
+                        break;
+                    }
+                }
             } else {
-                // If it's a light or empty, just create it
                 ent = m_Scene->CreateEntity(className);
+                if (hasPrimitive) {
+                    ent->modelPath = modelPath;
+                    ent->modelMesh = item.value("Mesh", -1);
+                    ent->modelPrimitive = item.value("Primitive", -1);
+                    ent->AddComponent<TransformComponent>();
+                    ent->AddComponent<MeshRendererComponent>();
+                    assets[modelPath].push_back(ent);
+                } else if (item.value("ModelIndex", -1) >= 0) {
+                    ++missingSources;
+                }
             }
 
-            if (!ent) continue;
+            records[i] = ent;
+            if (!ent) {
+                restored = false;
+                continue;
+            }
 
-            // 4. Restore the Metadata
             ent->targetName = item.value("TargetName", "Unnamed Entity");
-            ent->textureID  = item.value("TextureID", 0);
-
-            // 5. Restore the Transform (Safely)
             if (item.contains("Transform")) {
-                auto& t = item["Transform"];
+                auto &t = item["Transform"];
                 if (t.contains("Position") && t["Position"].is_array()) {
-                    ent->origin = glm::vec3(t["Position"][0], t["Position"][1], t["Position"][2]);
+                    ent->origin = glm::dvec3(t["Position"][0], t["Position"][1], t["Position"][2]);
                 }
                 if (t.contains("Rotation") && t["Rotation"].is_array()) {
                     ent->angles = glm::vec3(t["Rotation"][0], t["Rotation"][1], t["Rotation"][2]);
                 }
                 if (t.contains("Scale") && t["Scale"].is_array()) {
-                    ent->scale  = glm::vec3(t["Scale"][0], t["Scale"][1], t["Scale"][2]);
+                    ent->scale = glm::vec3(t["Scale"][0], t["Scale"][1], t["Scale"][2]);
                 }
             }
 
-            // 6. Restore PBR Material properties (Safely)
-            if (item.contains("Material")) {
-                auto& m = item["Material"];
-                
-                // Only try to read Albedo if it actually exists in the file!
-                if (m.contains("Albedo") && m["Albedo"].is_array()) {
-                    ent->albedoColor = glm::vec3(m["Albedo"][0], m["Albedo"][1], m["Albedo"][2]);
-                }
-                
-                ent->roughness      = m.value("Roughness", 1.0f);
-                ent->metallic       = m.value("Metallic", 0.0f);
-                ent->emission       = m.value("Emission", 0.0f);
-                ent->normalStrength = m.value("NormalStrength", 0.0f);
-                ent->alpha          = m.value("Alpha", 1.0f);
-                using AlphaMode = CBaseEntity::AlphaMode;
-                const int mode = m.value("AlphaMode", static_cast<int>(ent->alphaMode));
-                if (mode >= static_cast<int>(AlphaMode::Legacy) && mode <= static_cast<int>(AlphaMode::Blend)) {
-                    ent->alphaMode = static_cast<AlphaMode>(mode);
-                }
-                ent->alphaCutoff = m.value("AlphaCutoff", ent->alphaCutoff);
-                ent->doubleSided = m.value("DoubleSided", ent->doubleSided);
-                ent->gltfOptics = m.value("GltfOptics", ent->gltfOptics);
-                ent->clearcoat = m.value("Clearcoat", ent->clearcoat);
-                ent->clearcoatRoughness = m.value("ClearcoatRoughness", ent->clearcoatRoughness);
-                ent->sheen = m.value("Sheen", ent->sheen);
-                ent->specularWeight = m.value("SpecularWeight", ent->specularWeight);
-                ent->specularTint = m.value("SpecularTint", ent->specularTint);
-                ent->subsurface = m.value("Subsurface", ent->subsurface);
-                ent->anisotropic = m.value("Anisotropy", ent->anisotropic);
-            }
-
-            // 7. Restore Volume / Glass (Safely)
-            if (item.contains("Volume")) {
-                auto& v = item["Volume"];
-                ent->transmission        = v.value("Transmission", 0.0f);
-                ent->thickness           = v.value("Thickness", 1.0f);
-                ent->attenuationDistance = v.value("AttDistance", 1.0f);
-                ent->ior                 = v.value("IOR", 1.5f);
-                
-                if (v.contains("AttColor") && v["AttColor"].is_array()) {
-                    ent->attenuationColor = glm::vec3(v["AttColor"][0], v["AttColor"][1], v["AttColor"][2]);
-                }
-            }
-
-            // 8. CRITICAL: Update the Physics Server
-            // This teleports the Jolt body to the saved position/rotation
-            if (m_Scene->physics) {
+            if (m_Scene->physics && !hasPrimitive && !modelPath.empty()) {
                 m_Scene->physics->ResetBody(ent->index, ent->origin, ent->angles);
             }
         }
-    }
 
-    std::cout << "[Serializer] Successfully loaded " << entities.size() << " entities." << std::endl;
-    return true;
-}
+        for (const auto &asset : assets) {
+            if (!AssetLoader::restoreModel(m_Renderer, asset.first, m_Scene, asset.second))
+                restored = false;
+        }
+
+        // Apply overrides after the source material and its textures have been bound.
+        for (size_t i = 0; i < records.size(); ++i) {
+            auto *ent = records[i];
+            if (!ent)
+                continue;
+            const auto &item = (*entities)[i];
+            const size_t parent = item.value("Parent", records.size());
+            if (parent < records.size() && records[parent]) {
+                auto* ancestor = records[parent];
+                while (ancestor && ancestor != ent) ancestor = ancestor->moveParent;
+                if (!ancestor && ent->moveParent != records[parent]) {
+                    if (ent->moveParent) {
+                        auto& siblings = ent->moveParent->children;
+                        siblings.erase(std::remove(siblings.begin(), siblings.end(), ent), siblings.end());
+                    }
+                    ent->moveParent = records[parent];
+                    ent->moveParent->children.push_back(ent);
+                }
+            }
+
+            if (!RestoreMaterial(item, *ent, *m_Renderer)) restored = false;
+
+            if (ent->className == "light_spot") {
+                const auto spot = item.find("SpotLight");
+                if (spot != item.end() && spot->is_object()) {
+                    auto &settings = ent->spotLight;
+                    settings.range = std::max(SpotLightSettings::minRange, spot->value("Range", settings.range));
+                    settings.outerCone =
+                        std::clamp(spot->value("OuterCone", settings.outerCone), SpotLightSettings::minOuterCone,
+                                   SpotLightSettings::maxOuterCone);
+                    settings.innerCone =
+                        std::clamp(spot->value("InnerCone", settings.innerCone), 0.0f, settings.outerCone);
+                }
+            }
+
+            if (ent->className == "light_area_rect") {
+                ent->areaLightCastsShadow = item.value("AreaLightCastsShadow", false);
+            }
+            if (ent->className == "light_probe") {
+                const auto data = item.find("AmbientProbe");
+                if (data != item.end() && data->is_object()) {
+                    auto& probe = ent->ambientProbe;
+                    probe.enabled = data->value("Enabled", probe.enabled);
+                    probe.weatherShelter = data->value("WeatherShelter", probe.weatherShelter);
+                    probe.intensity = std::clamp(data->value("Intensity", probe.intensity), 0.0f, 4.0f);
+                    probe.skyReflection = std::clamp(data->value("SkyReflection", probe.skyReflection), 0.0f, 2.0f);
+                    probe.blendDistance = std::max(0.0f, data->value("BlendDistance", probe.blendDistance));
+                }
+            }
+
+        }
+
+        // Resolve terrain neighbors only once every heightfield has been restored.
+        const std::vector<TerrainTileView> noNeighbors;
+        for (size_t i = 0; i < records.size(); ++i) {
+            auto* ent = records[i];
+            if (!ent) continue;
+            const auto& item = (*entities)[i];
+            ent->roadTerrain = item.value("RoadTerrain", false);
+            if (ent->className == "landscape_terrain") {
+                try {
+                    const auto& data = item.at("Heightfield");
+                    const auto& size = data.at("Size");
+                    const auto& cells = data.at("Cells");
+                    Heightfield field;
+                    field.size = {size.at(0).get<double>(), size.at(1).get<double>()};
+                    field.cells = {cells.at(0).get<int>(), cells.at(1).get<int>()};
+                    if (glm::any(glm::lessThan(field.cells, glm::ivec2(1))) ||
+                        glm::any(glm::greaterThan(field.cells, glm::ivec2(Heightfield::maxCells)))) {
+                        std::cerr << "[Serializer] Landscape grid must have 1–256 cells per axis.\n";
+                        restored = false;
+                        continue;
+                    }
+                    field.heights.resize((field.cells.x + 1) * (field.cells.y + 1));
+                    for (const auto& change : data.at("Heights")) {
+                        const auto index = change.at(0).get<size_t>();
+                        if (index >= field.heights.size()) {
+                            throw json::out_of_range::create(401, "Heightfield sample is outside the grid", &change);
+                        }
+                        field.heights[index] = change.at(1).get<float>();
+                    }
+                    if (const auto layers = data.find("Surface"); layers != data.end()) {
+                        field.grassTexture = layers->value("GrassTexture", field.grassTexture);
+                        field.dirtTexture = layers->value("DirtTexture", field.dirtTexture);
+                        field.grassTileMeters = layers->value("GrassTileMeters", field.grassTileMeters);
+                        field.dirtTileMeters = layers->value("DirtTileMeters", field.dirtTileMeters);
+                        if (const auto anchor = layers->find("Anchor"); anchor != layers->end())
+                            field.surfaceAnchor = glm::dvec2(anchor->at(0).get<double>(), anchor->at(1).get<double>());
+                        const auto& weights = layers->at("Weights");
+                        if (!weights.empty()) field.surfaceWeights.resize(field.heights.size(), glm::vec2(0.0f));
+                        for (const auto& weight : weights) {
+                            const auto index = weight.at(0).get<size_t>();
+                            if (index >= field.surfaceWeights.size()) {
+                                throw json::out_of_range::create(401, "Terrain material sample is outside the grid", &weight);
+                            }
+                            field.surfaceWeights[index] = {weight.at(1).get<float>(), weight.at(2).get<float>()};
+                        }
+                    }
+                    if (const auto tint = data.find("EmissiveRadiance"); tint != data.end()) {
+                        ent->emissiveRadiance = {tint->at(0).get<float>(), tint->at(1).get<float>(), tint->at(2).get<float>()};
+                    }
+                    auto* terrain = ent->AddComponent<TerrainComponent>(*m_Renderer, *m_Scene);
+                    if (const char* error = terrain->Commit(std::move(field), &noNeighbors)) {
+                        std::cerr << "[Serializer] Landscape '" << ent->targetName << "': " << error << '\n';
+                        restored = false;
+                    }
+                } catch (const json::exception& error) {
+                    std::cerr << "[Serializer] Invalid landscape '" << ent->targetName << "': " << error.what() << '\n';
+                    restored = false;
+                }
+            }
+            if (ent->className != "road_spline") continue;
+
+            auto* spline = ent->AddComponent<RoadSplineComponent>(*m_Renderer, *m_Scene);
+            RoadSplineSettings settings;
+            const auto data = item.find("RoadSpline");
+            try {
+                if (data != item.end()) {
+                    settings.width = data->value("Width", settings.width);
+                    settings.metersPerTile = data->value("MetersPerTile", settings.metersPerTile);
+                    settings.asphalt = data->value("Asphalt", settings.asphalt);
+                    settings.edgeLines = data->value("EdgeLines", settings.edgeLines);
+                    settings.cornerCurbs = data->value("CornerCurbs", settings.cornerCurbs);
+                    settings.closedLoop = data->value("ClosedLoop", settings.closedLoop);
+                    settings.startFinish = data->value("StartFinish", settings.startFinish);
+                    settings.turnBarriers = data->value("TurnBarriers", settings.turnBarriers);
+                    for (const auto& p : data->at("Points")) {
+                        settings.points.push_back({
+                            {p.at(0).get<double>(), p.at(1).get<double>(), p.at(2).get<double>()},
+                            p.size() > 3 ? p.at(3).get<double>() : 0.0
+                        });
+                    }
+                }
+                if (const char* error = spline->Commit(std::move(settings))) {
+                    std::cerr << "[Serializer] Road '" << ent->targetName << "': " << error << '\n';
+                    restored = false;
+                }
+            } catch (const json::exception& error) {
+                std::cerr << "[Serializer] Invalid road '" << ent->targetName << "': " << error.what() << '\n';
+                restored = false;
+            }
+        }
+
+        if (const auto* error = RefreshTerrainMeshes(*m_Scene)) {
+            std::cerr << "[Serializer] Landscape seams: " << error << '\n';
+            restored = false;
+        }
+        m_Scene->RefreshCaches();
+        if (missingSources) {
+            std::cerr << "[Serializer] " << missingSources
+                      << " meshes only have legacy renderer IDs; reimport their source assets and save again.\n";
+            restored = false;
+        }
+        if (restored)
+            std::cout << "[Serializer] Successfully loaded " << m_Scene->entities.size() << " entities.\n";
+        return restored;
+    }
 }

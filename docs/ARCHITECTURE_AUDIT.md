@@ -158,7 +158,7 @@ These are compile-time dependencies, not merely editor call sites, so dead-code 
 1. Spectra supplies a project path and `Engine::Initialize` sets only `VirtualFileSystem::projectRoot` (`src/main.cpp:26-64`, `Engine.cpp:35-60`). `EnginePaths::SetProjectRoot` is not called.
 2. AssetLoader routes tinygltf’s file callbacks through `VirtualFileSystem::ReadFile` (`AssetLoader.cpp:104-140`). If no archive is mounted, VFS tries `<projectRoot>/<virtualPath>`, then the original path (`VirtualFileSystem.cpp:43-78`).
 3. glTF parsing creates scene entities/components, uploads GPU resources, and creates Jolt colliders in one synchronous operation.
-4. Image, KTX, audio, scripts, shaders, config, and scene serialization use direct filesystem paths. Many runtime paths are hard-coded under repository `assets/`, `shaders/`, `conf/`, or the sample `Meridian_Crescendo_Edition` project.
+4. Image, KTX, audio, scripts, shaders, config, and scene serialization use direct filesystem paths. Many runtime paths are hard-coded under repository `assets/`, `shaders/`, `conf/`, or a sample project directory.
 5. Packer recursively writes `data/` and `tags/`, followed by a FAT keyed by normalized FNV-1a path hashes (`CrescendoPacker.cpp:9-67`, `VFSFormat.hpp`).
 
 ### Contract gaps

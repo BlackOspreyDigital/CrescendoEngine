@@ -18,6 +18,10 @@ public:
     ~SceneManager() = default;
     
     void Initialize();
+    void Clear() {
+        activeScene.reset();
+        openScenes.clear();
+    }
 
     std::shared_ptr<Scene> CreateScene(const std::string& name);
 

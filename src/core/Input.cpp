@@ -1,6 +1,5 @@
 #include "core/Input.hpp"
 #include <cstring> // Required for memcpy
-#include <imgui.h>
 namespace Crescendo {
 
     // Allocate memory for static variables
@@ -27,9 +26,6 @@ namespace Crescendo {
         // 3. Retrieve mouse position and relative motion
         SDL_GetMouseState(&mouseX, &mouseY);
         mouseState = SDL_GetRelativeMouseState(&mouseRelX, &mouseRelY);
-        if (scrollY == 0 && ImGui::GetCurrentContext() != nullptr) {
-            scrollY = (int)ImGui::GetIO().MouseWheel;
-        }
     }
     bool Input::IsKeyDown(SDL_Scancode key) {
         return keyboardState && keyboardState[key];

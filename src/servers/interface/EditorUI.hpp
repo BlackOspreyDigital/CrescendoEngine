@@ -6,20 +6,29 @@
 #include "deps/imgui/ImGuizmo.h"
 #include <glm/glm.hpp>
 #include "core/EngineState.hpp"
+#include "scene/Heightfield.hpp"
 #include "servers/camera/Camera.hpp"
 #include <string>
 #include <vector>
 #include <unordered_map>
 #include <filesystem>
+#include <optional>
+#include <memory>
 #include <vulkan/vulkan_core.h>
 #include "deps/json/json.hpp"
 #include "servers/audio/SoundSynth.hpp"
 #include "servers/interface/EditorTheme.hpp"
+#include "servers/interface/EditorCommandHistory.hpp"
 
 namespace Crescendo {
     
     class RenderingServer;
+    struct ProjectFrame;
     class Scene;
+    class CBaseEntity;
+    class RoadSplineComponent;
+    class TerrainComponent;
+    struct RoadSplineSettings;
     class SceneManager;
     class Camera;
 
@@ -35,7 +44,7 @@ namespace Crescendo {
     extern std::unordered_map<std::string, float*> floatConVars;
 
     extern std::vector<ConsoleMessage> consoleLog;
-    void AddLog(const std::string& message, ImVec4 color = ImVec4(1.0f, 0.3f, 0.3f, 1.0f));
+    void AddLog(const std::string& message, ImVec4 color = EditorThemeSystem::GetPalette().warning);
 
     struct Console {
         ImGuiTextBuffer     Buf;
@@ -61,7 +70,8 @@ namespace Crescendo {
         void Initialize(RenderingServer* renderer, SDL_Window* window, VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device, VkQueue graphicsQueue, uint32_t queueFamilyIndex, VkRenderPass renderPass, uint32_t imageCount);
         void Shutdown(VkDevice device);
 
-        void Prepare(Scene* scene, SceneManager* sceneManager, Camera& camera, VkDescriptorSet viewportDescriptor, EngineState& engineState);
+        void Prepare(Scene* scene, SceneManager* sceneManager, Camera& camera, VkDescriptorSet viewportDescriptor,
+                     EngineState& engineState, const ProjectFrame& projectFrame);
         void Render(VkCommandBuffer cmd);
         
         void HandleInput(SDL_Event& event);
@@ -71,18 +81,119 @@ namespace Crescendo {
         Console& Getconsole() { return gameConsole; }
 
         int GetSelectedObjectIndex() const { return selectedObjectIndex; }
-        bool GetShowSelectionOutline() const { return showSelectionOutline; }
+        bool GetShowSelectionOutline() const { return showSelectionOutline && !selectedRoad && !selectedTerrain; }
 
         // Managers
         SceneManager* sceneManager = nullptr;
 
         // --- ADD THESE TO PUBLIC ---
         void SetTagEditorMode(bool mode) { isTagEditor = mode; }
-        void SetProjectRoot(const std::string& root) { projectRoot = root; }
+        void SetProjectRoot(const std::string& root);
+        void SetRuntimeOnly(bool enabled) { runtimeOnly = enabled; }
         void DrawLemurLayout();
         void DrawAudioSynthesizerWindow();
 
     private:
+        void DrawMaterialLibrary(CBaseEntity& material);
+        char materialPresetName[65]{};
+        std::vector<std::string> materialPresets;
+        struct MaterialPresetPreview {
+            std::unique_ptr<CBaseEntity> material;
+            std::string error;
+        };
+        std::unordered_map<std::string, MaterialPresetPreview> materialPresetPreviews;
+        int selectedMaterialPreset = -1;
+        std::string materialLibraryStatus;
+        void DrawMaterialTextures(CBaseEntity& material);
+        void DrawMaterialSphere(const CBaseEntity& material);
+        void DrawChildMaterials(const CBaseEntity& entity);
+        float materialYaw = 0.45f;
+        float materialPitch = 0.18f;
+        char materialTexturePath[4096]{};
+        const char* materialTextureError = nullptr;
+        int materialTextureChannel = 0;
+        int materialTextureMip = 0;
+        enum class RoadTool { Select, Place, Insert };
+        void SelectRoad(RoadSplineComponent* road);
+        void ResetEditHistory();
+        RoadSplineComponent* FindHistoryRoad(const CBaseEntity* target) const;
+        void ApplyEditHistory(EditorCommandHistory::Direction direction);
+        void CommitRoad(RoadSplineComponent& road, RoadSplineSettings next, int nextPoint);
+        void RecordRoadChange(RoadSplineComponent& road, RoadSplineSettings before, int nextPoint);
+        void DeleteRoadPoint(RoadSplineComponent& road);
+        void DrawRoadViewport(RoadSplineComponent& road, const Scene& scene, const Camera& camera,
+                              ImVec2 pos, ImVec2 size);
+        void DrawRoadInspector(RoadSplineComponent& road, const Scene& scene, Camera& camera);
+        void DrawRoadGrade(RoadSplineComponent& road, const Scene& scene);
+
+        struct ViewportProjection {
+            ViewportProjection(const Camera& camera, ImVec2 pos, ImVec2 size);
+            glm::dvec3 ray(ImVec2 mouse) const;
+            std::optional<glm::dvec3> onPlane(const glm::dvec3& dir, double z) const;
+            struct Projected { ImVec2 pixel; float depth; };
+            std::optional<Projected> project(const glm::dvec3& world) const;
+            const Camera& camera;
+            ImVec2 pos, size;
+            glm::mat4 viewProj;
+        };
+
+        void SelectTerrain(TerrainComponent* terrain);
+        void CancelTerrainStroke();
+        void FinishTerrainStroke();
+        // A placement command can rebind this handle to the recreated tile on redo.
+        using TerrainTarget = std::shared_ptr<TerrainComponent*>;
+        struct TerrainChange {
+            TerrainTarget target;
+            Heightfield before, after;
+        };
+        TerrainTarget TerrainHistoryTarget(TerrainComponent& terrain);
+        const char* ApplyTerrainChanges(const std::vector<TerrainChange>& changes, EditorCommandHistory::Direction direction);
+        void RecordTerrainChanges(std::vector<TerrainChange> changes);
+        void RecordTerrainChange(TerrainComponent& terrain, Heightfield before);
+        void DeleteTerrainTile(Scene& scene, TerrainComponent& terrain, bool forgetHistory);
+        void ExtendTerrainTile(Scene& scene, TerrainComponent& source, glm::ivec2 direction);
+        void DrawTerrainExtension(Scene& scene, TerrainComponent& terrain, const ViewportProjection& view);
+        void DrawTerrainViewport(Scene& scene, TerrainComponent& terrain, const Camera& camera, ImVec2 pos, ImVec2 size);
+        void DrawTerrainInspector(TerrainComponent& terrain, Camera& camera);
+        void DrawFlatGroundConversion(CBaseEntity& entity, Scene& scene);
+        void AddLandscapeTerrain(Scene& scene, const Camera& camera);
+
+        ImGuiTextFilter hierarchyFilter;
+        EditorCommandHistory editHistory;
+        Scene* historyScene = nullptr;
+        RoadSplineComponent* selectedRoad = nullptr;
+        RoadTool roadTool = RoadTool::Select;
+        int selectedRoadPoint = -1;
+        bool roadDragging = false;
+        glm::dvec3 roadDragOffset{}, roadDragPoint{};
+        const char* roadError = nullptr;
+        CBaseEntity* gradeTarget = nullptr;
+        float gradeFalloff = 4.0f;
+        const char* gradeError = nullptr;
+        TerrainComponent* selectedTerrain = nullptr;
+        enum class TerrainTool { Sculpt, Paint, TreePaint, Extend };
+        TerrainTool terrainTool = TerrainTool::Sculpt;
+        TerrainBrush terrainBrush = TerrainBrush::Raise;
+        TerrainPaint terrainPaint = TerrainPaint::Grass;
+        float terrainRadius = 6.0f;
+        float terrainStrength = 0.35f;
+        std::optional<double> terrainFlattenHeight;
+        bool terrainSampling = false;
+        struct TerrainStroke {
+            struct Tile {
+                TerrainComponent* terrain;
+                std::optional<Heightfield> draft;
+                bool previewed = false;
+            };
+            std::vector<Tile> tiles;
+            std::optional<glm::dvec2> lastDab;
+            double nextDabAt = 0.0;
+        };
+        std::unordered_map<CBaseEntity*, TerrainTarget> terrainHistoryTargets;
+        std::optional<TerrainStroke> terrainStroke;
+        const char* terrainError = nullptr;
+        char treeAssetPath[512]{};
+
         RenderingServer* rendererRef;
         
         // Descriptor Pool for ImGui
@@ -103,8 +214,14 @@ namespace Crescendo {
 
         // Toggables
         bool showSettingsWindow = false;
+        bool showProjectSettingsWindow = false;
+        const char* textureFilteringError = nullptr;
+        bool shadowSettingsError = false;
+        bool retroSettingsError = false;
+        int pendingRetroHeight = 0;
+        bool runtimeOnly = false;
         bool showAboutWindow = false;
-        bool showConsole = true;
+        bool showConsole = false;
         bool showSelection = true;
         bool showSelectionOutline = true;
         bool showPauseMenu = false;
@@ -135,7 +252,8 @@ namespace Crescendo {
         int sequencerResizingNote = -1;
 
         // Asset Browser State
-        std::filesystem::path currentAssetDirectory = "assets";
+        std::filesystem::path assetRoot;
+        std::filesystem::path currentAssetDirectory;
 
         // Editor State
         Console gameConsole;
@@ -148,10 +266,6 @@ namespace Crescendo {
         // Selection & Cursor
         int selectedObjectIndex = -1; 
         glm::vec3 cursor3DPosition = glm::vec3(0.0f);
-
-        // Editor appearance
-        EditorTheme activeTheme = EditorTheme::Phosphor;
-        bool themeNeedsApply = false;
 
         bool isTagEditor = false;
         std::string projectRoot = "";

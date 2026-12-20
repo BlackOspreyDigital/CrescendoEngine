@@ -11,5 +11,6 @@ void main() {
     EntityData ent = entities[entityIndex];
     int texID = int(ent.albedoTint.w);
     float alpha = texID > 0 ? texture(texSampler[texID], fragUV).a : 1.0;
-    if (alpha * fragAlpha * ent.alphaParams.x < ent.alphaParams.z) discard;
+    float cutoff = int(ent.alphaParams.y) == ALPHA_DEPTH_BLEND ? SOLID_ALPHA : ent.alphaParams.z;
+    if (alpha * fragAlpha * ent.alphaParams.x < cutoff) discard;
 }

@@ -2,8 +2,7 @@
 #include <string>
 #include <memory>
 #include <chrono>
-#include "controllers/FPSController.hpp"
-#include "controllers/RTSController.hpp"
+#include "core/ProjectSession.hpp"
 #include "servers/display/DisplayServer.hpp"
 #include "servers/audio/AudioServer.hpp"
 #include "servers/physics/PhysicsServer.hpp" 
@@ -15,15 +14,17 @@
 namespace Crescendo {
     class ScriptSystem;
 
-    extern RTSController* activeRTSControllerGlobal;
-    extern bool rtsModeGlobal;
-
     class Engine {
     public:
-        Engine();
+        explicit Engine(ProjectSessionFactory projectFactory = nullptr);
         ~Engine();
 
         bool Initialize(const char* title, int width, int height, const std::string& projectPath, bool isTagEditor = false);
+        bool OpenProject(const std::string& scenePath, const std::string& projectRoot = {});
+        void CloseProject();
+#ifndef __EMSCRIPTEN__
+        bool StartGame(const std::string& scenePath);
+#endif
 
         bool isTagEditorMode = false;
 
@@ -40,10 +41,6 @@ namespace Crescendo {
         EngineState currentState = EngineState::Editor;
         EngineState previousState = EngineState::Editor;
 
-        FPSController* activePlayer = nullptr;
-        CBaseEntity* localPlayerModel = nullptr;
-        bool playerSpawned = false;
-        
         DisplayServer displayServer;
         
         std::unique_ptr<IRenderer> renderer;
@@ -57,8 +54,20 @@ namespace Crescendo {
         Scene scene;
         
     private:
-        bool isRunning;
+        void CreateEditorEnvironment();
+        void ResetProject(const std::string& projectRoot);
+        void RestorePlayScene();
+        void StopPlay();
+
+        bool isRunning = false;
+        bool hasShutdown = false;
+        bool playActive = false;
+        size_t playModeStartEntityCount = 0;
         std::chrono::steady_clock::time_point m_lastUpdate = std::chrono::steady_clock::now();
         std::unique_ptr<SceneManager> sceneManager;
+        ProjectSessionFactory projectFactory;
+        std::unique_ptr<ProjectSession> project;
+        ProjectSessionPolicy playPolicy;
+        ProjectRequest projectRequest;
     };
 }

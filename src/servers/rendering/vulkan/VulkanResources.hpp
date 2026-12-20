@@ -73,6 +73,9 @@ namespace Crescendo {
         VkImage handle = VK_NULL_HANDLE;
         VmaAllocation allocation = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE; // Optional: Can store view here too!
+        VkFormat format = VK_FORMAT_UNDEFINED;
+        VkExtent2D extent{};
+        uint32_t mipLevels = 0;
         VmaAllocator allocator = nullptr;
         VkDevice device = VK_NULL_HANDLE;  // Needed to destroy View
 
@@ -81,7 +84,7 @@ namespace Crescendo {
         VulkanImage(VmaAllocator allocator, VkDevice device, uint32_t width, uint32_t height,
             VkFormat format, VkImageUsageFlags usage, VkImageAspectFlags aspect,
             VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT, uint32_t mipLevels = 1)
-            : allocator(allocator), device(device) {
+            : format(format), extent{width, height}, mipLevels(mipLevels), allocator(allocator), device(device) {
             
             // A. Create Image
             VkImageCreateInfo imageInfo{};
@@ -137,12 +140,18 @@ namespace Crescendo {
                 handle = other.handle;
                 allocation = other.allocation;
                 view = other.view;
+                format = other.format;
+                extent = other.extent;
+                mipLevels = other.mipLevels;
                 allocator = other.allocator;
                 device = other.device;
 
                 other.handle = VK_NULL_HANDLE;
                 other.allocation = VK_NULL_HANDLE;
                 other.view = VK_NULL_HANDLE;
+                other.format = VK_FORMAT_UNDEFINED;
+                other.extent = {};
+                other.mipLevels = 0;
                 other.allocator = nullptr;
                 other.device = VK_NULL_HANDLE;
             }

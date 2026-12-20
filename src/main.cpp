@@ -2,8 +2,8 @@
 #include <string>
 #include <filesystem>
 #include "core/Engine.hpp"
-#include "servers/camera/Camera.hpp"
-#include "core/EnginePaths.hpp"
+#include "IO/ConfigManager.hpp"
+#include "SpectraMain.hpp"
 
 namespace fs = std::filesystem;
 
@@ -17,60 +17,46 @@ std::string GetCommandLineArg(int argc, char* argv[], const std::string& flag) {
     return "";
 }
 
-int main(int argc, char* argv[]) {
+int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectFactory) {
     // --- BOOT SEQUENCE ---
     std::cout << "========================================================\n";
     std::cout << " CRESCENDO SDK - SPECTRA EDITOR (v1.0)\n";
     std::cout << "========================================================\n";
 
     std::string projectPath = GetCommandLineArg(argc, argv, "-project");
+#ifndef __EMSCRIPTEN__
+    const std::string gameScene = GetCommandLineArg(argc, argv, "-game");
+    if (projectPath.empty() && !gameScene.empty()) projectPath = fs::absolute(gameScene).parent_path().string();
+#endif
     
-    // Fallback if no project argument is provided
     if (projectPath.empty()) {
-        std::cout << "[Boot] Warning: No -project argument provided.\n";
-        if (fs::exists("./tags") && fs::exists("./data")) {
-            projectPath = "./";
-        } else if (fs::exists("MyProject/tags") && fs::exists("MyProject/data")) {
-            projectPath = "MyProject";
-        } else if (fs::exists("Meridian_Crescendo_Edition/tags") && fs::exists("Meridian_Crescendo_Edition/data")) {
-            projectPath = "Meridian_Crescendo_Edition";
-        } else {
-            projectPath = "MyProject";
-        }
-        std::cout << "[Boot] Defaulting project path to: " << projectPath << "\n";
+        std::cout << "[Boot] Starting without a project.\n";
+    } else {
+        projectPath = fs::absolute(projectPath).lexically_normal().string();
+        std::cout << "[Boot] Target Project Directory: " << projectPath << '\n';
     }
 
-    // Clean up trailing slashes
-    if (!projectPath.empty() && (projectPath.back() == '/' || projectPath.back() == '\\')) {
-        projectPath.pop_back();
-    }
-
-    std::cout << "[Boot] Target Project Directory: " << projectPath << "\n";
-
-    // Enforce the H3EK Directory Structure (auto-create if missing to ensure successful launch)
-    if (!fs::exists(projectPath + "/tags")) {
-        fs::create_directories(projectPath + "/tags");
-    }
-    if (!fs::exists(projectPath + "/data")) {
-        fs::create_directories(projectPath + "/data");
-    }
-
-    std::cout << "[Boot] Project structure verified. Initializing Core...\n";
-    std::cout << "========================================================\n";
-
-    Crescendo::Engine engine;
+    const auto project = Crescendo::ConfigManager::loadProjectLaunch(projectPath);
+    Crescendo::Engine engine(projectFactory);
+    std::string title = "Spectra - Crescendo Engine";
+#ifndef __EMSCRIPTEN__
+    if (!gameScene.empty()) title = project.name.empty() ? "Crescendo Game" : project.name;
+#endif
 
     // Boot up the engine and core servers, passing the project path
-    if (!engine.Initialize("Spectra - Crescendo Engine", 1920, 1080, projectPath)) {
+    if (!engine.Initialize(title.c_str(), 1920, 1080, projectPath)) {
         std::cerr << "Failed to initialize Crescendo Engine!" << std::endl;
         return -1;
     }
 
-    if (auto* camera = engine.renderer->GetMainCamera()) {
-        camera->SetPosition(glm::vec3(0.0f, -10.0f, 5.0f)); 
-        camera->SetRotation(glm::vec3(0.0f, 90.0f, 0.0f)); 
+#ifndef __EMSCRIPTEN__
+    if (!gameScene.empty()) {
+        if (!engine.StartGame(gameScene)) return -1;
+    } else
+#endif
+    if (!project.startupScene.empty()) {
+        engine.OpenProject((fs::path(projectPath) / project.startupScene).string(), projectPath);
     }
-
     engine.Run();
     engine.Shutdown();
 

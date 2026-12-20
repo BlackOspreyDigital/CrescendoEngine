@@ -28,6 +28,7 @@ namespace Crescendo {
         bool LoadAmbientSound(const std::string& filepath, float volume = 1.0f);
         void PlayAmbientSound();
         void StopAmbientSound();
+        void ClearAmbientSound();
 
         // --- 3D SPATIAL EMITTERS ---
         bool LoadSpatialEmitter(const std::string& filepath, glm::vec3 position, float volume = 1.0f);
@@ -37,6 +38,13 @@ namespace Crescendo {
 
         // One-shot playback
         void PlayOneShot(const std::string& filepath, float volume = 1.0f);
+
+        void StartVehicleEngine(const std::string& filepath, float idlePitch);
+        void UpdateVehicleEngine(float pitch, float load, float delta);
+        void StopVehicleEngine();
+        void StartTireScrub(const std::string& filepath);
+        void UpdateTireScrub(float intensity, float delta);
+        void StopTireScrub();
 
         // --- SYNTHESIS & AUDITIONING ---
         void PlaySynthSound(const SynthSoundParams& params);
@@ -50,6 +58,11 @@ namespace Crescendo {
         ma_engine* m_engine = nullptr;
         ma_sound* m_ambientSound = nullptr;
         ma_sound* m_sequencerSound = nullptr;
+        ma_sound* m_vehicleEngineSound = nullptr;
+        ma_sound* m_tireScrubSound = nullptr;
+        float m_tireScrubVolume = 0.0f;
+        float m_vehiclePitch = 1.0f;
+        float m_vehicleVolume = 0.0f;
         
         std::vector<ma_sound*> m_spatialEmitters; 
         float m_masterVolume = 0.65f;

@@ -13,6 +13,21 @@ namespace Crescendo {
         HDRMap = 2
     };
    
+    enum class SkyCloudType { Mixed, Cumulus, Stratus, Cirrus, Overcast, Storm };
+
+    struct SkyCloudControls {
+        static constexpr float maxCoverage = 2.0f;
+        static constexpr float minSize = 0.5f, maxSize = 1.5f;
+        static constexpr float minHeightOffset = -100.0f, maxHeightOffset = 300.0f;
+        static constexpr float fullTurn = 360.0f;
+
+        float coverage = 1.0f;
+        float opacity = 1.0f;
+        float size = 1.0f;
+        float heightOffset = 0.0f;
+        float windHeading = 0.0f; // Degrees toward +Y from +X.
+    };
+
     struct FogClearSource {
         glm::vec3 position = glm::vec3(0.0f);
         float radius = 50.0f;
@@ -21,6 +36,13 @@ namespace Crescendo {
     struct EnvironmentSettings {
         bool enableFog = false;
         SkyType skyType = SkyType::Procedural;
+        bool enableSkyClouds = false;
+        float skyCloudSpeed = 16.0f;
+        SkyCloudType skyCloudType = SkyCloudType::Mixed;
+        SkyCloudControls skyCloudControls;
+        float rainIntensity = 1.0f;
+        bool enableTimeOfDay = false;
+        float timeOfDayHours = 12.0f;
         
         glm::vec3 sunDirection = glm::normalize(glm::vec3(0.5f, -1.0f, -0.5f));
         glm::vec3 sunColor     = glm::vec3(1.0f, 0.95f, 0.8f);
@@ -83,28 +105,7 @@ namespace Crescendo {
             return ent;
         }
 
-        void DeleteEntity(int index) {
-            if (index >= 0 && static_cast<size_t>(index) < entities.size()) {
-                CBaseEntity* target = entities[index];
-                if (!target) return; 
-
-                for (CBaseEntity* ent : entities) {
-                    if (ent && !ent->children.empty()) {
-                        ent->children.erase(
-                            std::remove(ent->children.begin(), ent->children.end(), target),
-                            ent->children.end()
-                        );
-                    }
-                }
-                
-                delete target;
-                entities.erase(entities.begin() + index); 
-
-                for (size_t i = 0; i < entities.size(); i++) {
-                    entities[i]->index = i;
-                }
-            }
-        }
+        void DeleteEntity(int index);
 
         void Clear() {
             for (auto* ent : entities) if (ent) delete ent;

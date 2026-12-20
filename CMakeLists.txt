@@ -7,6 +7,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(CRESCENDO_BUILD_LOCAL_PROJECT "Build Spectra with the local gameplay project" OFF)
+
 if(POLICY CMP0177)
   cmake_policy(SET CMP0177 NEW)
 endif()
@@ -61,12 +63,11 @@ endif()
 
 # --- 3. CRESCENDO CORE LIBRARY ---
 # We compile the engine as a library so multiple tools can link it without recompiling.
-file(GLOB_RECURSE CORE_SOURCES 
+file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS
     "src/core/*.cpp" 
     "src/scene/*.cpp" 
     "src/IO/*.cpp" 
     "src/servers/*.cpp" 
-    "src/controllers/*.cpp"
     "modules/gltf/*.cpp" 
     "modules/image/*.cpp"
     "modules/voxel/*.cpp"
@@ -168,6 +169,19 @@ endif()
 add_executable(Spectra src/main.cpp ${IMGUI_SOURCES})
 target_link_libraries(Spectra PRIVATE CrescendoCore)
 target_include_directories(Spectra PRIVATE ${CMAKE_SOURCE_DIR}/deps/imgui ${CMAKE_SOURCE_DIR}/deps/imgui/backends)
+
+if (CRESCENDO_BUILD_LOCAL_PROJECT)
+    if (EMSCRIPTEN)
+        message(FATAL_ERROR "The local gameplay project requires native Spectra")
+    endif()
+    if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/controllers/CMakeLists.txt")
+        message(FATAL_ERROR "The local gameplay project is not available in this checkout")
+    endif()
+    add_subdirectory(src/controllers)
+    target_link_libraries(Spectra PRIVATE CrescendoLocalProject)
+else()
+    target_sources(Spectra PRIVATE src/SpectraEntry.cpp)
+endif()
 
 if (EMSCRIPTEN)
     set_target_properties(Spectra PROPERTIES SUFFIX ".html")

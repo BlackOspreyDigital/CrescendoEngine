@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "material_entity.glsl"
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inColor;
@@ -13,25 +15,6 @@ layout(location = 1) out vec2 fragTexCoord;
 layout(location = 2) out vec3 fragNormal;
 layout(location = 3) out vec3 fragPos;
 layout(location = 6) out flat int outEntityIndex;
-
-struct EntityData {
-    vec4 pos;
-    vec4 rot;
-    vec4 scale;
-    vec4 sphereBounds;
-    vec4 albedoTint;
-    vec4 pbrParams;
-    vec4 volumeParams;
-    vec4 volumeColor;
-    vec4 advancedPbr;  
-    vec4 padding0;
-    vec4 padding1;
-    vec4 padding2;
-};
-
-layout(std430, set = 0, binding = 2) readonly buffer ObjectBuffer { 
-    EntityData entities[];
-};
 
 struct PointLight {
     vec4 positionAndRadius;

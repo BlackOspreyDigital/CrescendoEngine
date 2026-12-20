@@ -1,10 +1,144 @@
 #include "ConfigManager.hpp"
 #include <iostream>
 #include <fstream>
+#include <filesystem>
+#include <string_view>
+#include <algorithm>
 
 #include "deps/toml.hpp"
 
 namespace Crescendo {
+    namespace {
+        std::filesystem::path projectConfigPath(const std::string& projectRoot) {
+            return std::filesystem::path(projectRoot) / "project.crescendo";
+        }
+
+        toml::table readProjectConfig(const std::filesystem::path& path) {
+            std::error_code error;
+            if (!std::filesystem::exists(path, error) && !error) return {};
+            return toml::parse_file(path.string());
+        }
+
+        TextureFilter readFilter(const toml::node* value) {
+            return value && value->value_or(std::string_view{}) == "nearest"
+                ? TextureFilter::Nearest : TextureFilter::Linear;
+        }
+
+        const char* filterName(TextureFilter filter) {
+            return filter == TextureFilter::Nearest ? "nearest" : "linear";
+        }
+
+        template<class Edit>
+        bool editProjectRendering(const std::string& projectRoot, Edit edit) {
+            const auto path = projectConfigPath(projectRoot);
+            try {
+                auto project = readProjectConfig(path);
+                auto* rendering = project["Rendering"].as_table();
+                if (!rendering) {
+                    if (project.contains("Rendering")) return false;
+                    rendering = project.insert("Rendering", toml::table{}).first->second.as_table();
+                }
+                edit(*rendering);
+                std::ofstream file(path);
+                file << project << '\n';
+                file.close();
+                return file.good();
+            } catch (const toml::parse_error& err) {
+                std::cerr << "[Config] Could not update " << path << ": " << err.description() << '\n';
+                return false;
+            }
+        }
+    }
+
+    ProjectLaunchSettings ConfigManager::loadProjectLaunch(const std::string& projectRoot) {
+        if (projectRoot.empty()) return {};
+        const auto path = projectConfigPath(projectRoot);
+        try {
+            const auto project = readProjectConfig(path);
+            return {project["Project"]["name"].value_or(std::string{}),
+                    project["Project"]["startup_scene"].value_or(std::string{})};
+        } catch (const toml::parse_error& err) {
+            std::cerr << "[Config] Could not read " << path << ": " << err.description() << '\n';
+            return {};
+        }
+    }
+
+    TextureFiltering ConfigManager::loadTextureFiltering(const std::string& projectRoot) {
+        const auto path = projectConfigPath(projectRoot);
+        try {
+            const auto project = readProjectConfig(path);
+            if (const auto* rendering = project["Rendering"].as_table()) {
+                return {readFilter(rendering->get("texture_filter")), readFilter(rendering->get("mip_filter"))};
+            }
+        } catch (const toml::parse_error& err) {
+            std::cerr << "[Config] Could not read " << path << ": " << err.description() << '\n';
+        }
+        return {};
+    }
+
+    bool ConfigManager::saveTextureFiltering(const std::string& projectRoot, TextureFiltering filtering) {
+        return editProjectRendering(projectRoot, [&](toml::table& rendering) {
+            rendering.insert_or_assign("texture_filter", filterName(filtering.texture));
+            rendering.insert_or_assign("mip_filter", filterName(filtering.mip));
+        });
+    }
+
+    ShadowSettings ConfigManager::loadShadowSettings(const std::string& projectRoot, float defaultDistance) {
+        ShadowSettings settings;
+        settings.rectangleDistance = defaultDistance;
+        if (projectRoot.empty()) return settings;
+        const auto path = projectConfigPath(projectRoot);
+        try {
+            const auto project = readProjectConfig(path);
+            const auto rendering = project["Rendering"];
+            const int resolution = rendering["shadow_atlas_resolution"].value_or(settings.atlasResolution);
+            if (resolution == 1024 || resolution == 2048 || resolution == 4096) settings.atlasResolution = resolution;
+            settings.rectangleDistance = std::clamp(rendering["rectangle_shadow_distance"].value_or(defaultDistance), 1.0f, 1000.0f);
+            settings.rectangleEdgeBlend = std::clamp(rendering["rectangle_shadow_edge_blend"].value_or(settings.rectangleEdgeBlend), 0.0f, 0.5f);
+        } catch (const toml::parse_error& err) {
+            std::cerr << "[Config] Could not read " << path << ": " << err.description() << '\n';
+        }
+        return settings;
+    }
+
+    bool ConfigManager::saveShadowSettings(const std::string& projectRoot, const ShadowSettings& shadows) {
+        return editProjectRendering(projectRoot, [&](toml::table& rendering) {
+            rendering.insert_or_assign("shadow_atlas_resolution", shadows.atlasResolution);
+            rendering.insert_or_assign("rectangle_shadow_distance", shadows.rectangleDistance);
+            rendering.insert_or_assign("rectangle_shadow_edge_blend", shadows.rectangleEdgeBlend);
+        });
+    }
+
+    RetroRenderingSettings ConfigManager::loadRetroRendering(const std::string& projectRoot) {
+        RetroRenderingSettings settings;
+        if (projectRoot.empty()) return settings;
+        const auto path = projectConfigPath(projectRoot);
+        try {
+            const auto project = readProjectConfig(path);
+            const auto retro = project["Rendering"]["Retro"];
+            settings.enabled = retro["enabled"].value_or(settings.enabled);
+            settings.renderHeight = std::clamp(retro["render_height"].value_or(settings.renderHeight), 120, 1080);
+            settings.nearestUpscaling = retro["nearest_upscaling"].value_or(settings.nearestUpscaling);
+            settings.orderedDither = retro["ordered_dither"].value_or(settings.orderedDither);
+            settings.quantize5Bit = retro["quantize_5bit"].value_or(settings.quantize5Bit);
+        } catch (const toml::parse_error& err) {
+            std::cerr << "[Config] Could not read " << path << ": " << err.description() << '\n';
+        }
+        return settings;
+    }
+
+    bool ConfigManager::saveRetroRendering(const std::string& projectRoot, const RetroRenderingSettings& settings) {
+        if (projectRoot.empty()) return false;
+        return editProjectRendering(projectRoot, [&](toml::table& rendering) {
+            if (!rendering["Retro"].is_table()) rendering.insert_or_assign("Retro", toml::table{});
+            auto& retro = *rendering["Retro"].as_table();
+            retro.insert_or_assign("enabled", settings.enabled);
+            retro.insert_or_assign("render_height", settings.renderHeight);
+            retro.insert_or_assign("nearest_upscaling", settings.nearestUpscaling);
+            retro.insert_or_assign("ordered_dither", settings.orderedDither);
+            retro.insert_or_assign("quantize_5bit", settings.quantize5Bit);
+        });
+    }
 
     EngineConfig ConfigManager::loadConfig(const std::string& filepath) {
         EngineConfig config; // start with defaults defined in struct

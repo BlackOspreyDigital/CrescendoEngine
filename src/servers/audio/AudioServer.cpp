@@ -102,7 +102,6 @@ namespace Crescendo {
         }
         ma_engine_set_volume(m_engine, m_masterVolume);
         std::cout << "[Audio] MiniAudio Initialized Successfully (Master Volume: " << (int)(m_masterVolume * 100.0f) << "%)." << std::endl;
-        GenerateProceduralSounds(true);
         return true;
     }
 
@@ -114,11 +113,9 @@ namespace Crescendo {
     }
 
     void AudioServer::Shutdown() {
-        if (m_ambientSound) {
-            ma_sound_uninit(m_ambientSound);
-            delete m_ambientSound;
-            m_ambientSound = nullptr;
-        }
+        StopVehicleEngine();
+        StopTireScrub();
+        ClearAmbientSound();
         StopSequencer();
         
         // Wipe all 3D emitters before killing the engine!
@@ -132,18 +129,26 @@ namespace Crescendo {
     }
 
     bool AudioServer::LoadAmbientSound(const std::string& filepath, float volume) {
-        if (!m_engine) return false;
-        if (!m_ambientSound) m_ambientSound = new ma_sound;
-
-        // Initialize the sound as a dedicated object we can control
-        if (ma_sound_init_from_file(m_engine, filepath.c_str(), 0, NULL, NULL, m_ambientSound) != MA_SUCCESS) {
-            std::cerr << "[Audio] Failed to load ambient sound: " << filepath << std::endl;
+        if (!m_engine || filepath.empty()) return false;
+        auto* sound = new ma_sound;
+        if (ma_sound_init_from_file(m_engine, filepath.c_str(), 0, nullptr, nullptr, sound) != MA_SUCCESS) {
+            delete sound;
+            std::cerr << "[Audio] Failed to load ambient sound: " << filepath << '\n';
             return false;
         }
 
-        ma_sound_set_volume(m_ambientSound, volume);
-        ma_sound_set_looping(m_ambientSound, MA_TRUE); // Force it to loop 
+        ma_sound_set_volume(sound, volume);
+        ma_sound_set_looping(sound, MA_TRUE);
+        ClearAmbientSound();
+        m_ambientSound = sound;
         return true;
+    }
+
+    void AudioServer::ClearAmbientSound() {
+        if (!m_ambientSound) return;
+        ma_sound_uninit(m_ambientSound);
+        delete m_ambientSound;
+        m_ambientSound = nullptr;
     }
 
     void AudioServer::PlayAmbientSound() {
@@ -161,6 +166,75 @@ namespace Crescendo {
         // We will wire the volume parameter up later when we build sound groups, 
         // but this fires the sound immediately in MiniAudio!
         ma_engine_play_sound(m_engine, filepath.c_str(), NULL);
+    }
+
+    void AudioServer::StartVehicleEngine(const std::string& filepath, float idlePitch) {
+        if (!m_engine || m_vehicleEngineSound) return;
+        auto* sound = new ma_sound;
+        if (ma_sound_init_from_file(m_engine, filepath.c_str(), MA_SOUND_FLAG_NO_SPATIALIZATION,
+                                    nullptr, nullptr, sound) != MA_SUCCESS) {
+            std::cerr << "[Audio] Failed to load vehicle engine loop: " << filepath << '\n';
+            delete sound;
+            return;
+        }
+        m_vehicleEngineSound = sound;
+        m_vehiclePitch = idlePitch;
+        m_vehicleVolume = 0.14f;
+        ma_sound_set_looping(sound, MA_TRUE);
+        ma_sound_set_pitch(sound, m_vehiclePitch);
+        ma_sound_set_volume(sound, m_vehicleVolume);
+        ma_sound_set_fade_in_milliseconds(sound, 0.0f, 1.0f, 80);
+        if (ma_sound_start(sound) != MA_SUCCESS) StopVehicleEngine();
+    }
+
+    void AudioServer::UpdateVehicleEngine(float pitch, float load, float delta) {
+        if (!m_vehicleEngineSound) return;
+        const float blend = -std::expm1(-14.0f * delta);
+        m_vehiclePitch += (pitch - m_vehiclePitch) * blend;
+        m_vehicleVolume += (0.14f + 0.17f * load - m_vehicleVolume) * blend;
+        ma_sound_set_pitch(m_vehicleEngineSound, m_vehiclePitch);
+        ma_sound_set_volume(m_vehicleEngineSound, m_vehicleVolume);
+    }
+
+    void AudioServer::StopVehicleEngine() {
+        if (!m_vehicleEngineSound) return;
+        ma_sound_stop(m_vehicleEngineSound);
+        ma_sound_uninit(m_vehicleEngineSound);
+        delete m_vehicleEngineSound;
+        m_vehicleEngineSound = nullptr;
+    }
+
+    void AudioServer::StartTireScrub(const std::string& filepath) {
+        if (!m_engine || m_tireScrubSound) return;
+        auto* sound = new ma_sound;
+        if (ma_sound_init_from_file(m_engine, filepath.c_str(), MA_SOUND_FLAG_NO_SPATIALIZATION,
+                                    nullptr, nullptr, sound) != MA_SUCCESS) {
+            std::cerr << "[Audio] Failed to load tire scrub loop: " << filepath << '\n';
+            delete sound;
+            return;
+        }
+        m_tireScrubSound = sound;
+        m_tireScrubVolume = 0.0f;
+        ma_sound_set_looping(sound, MA_TRUE);
+        ma_sound_set_volume(sound, 0.0f);
+        if (ma_sound_start(sound) != MA_SUCCESS) StopTireScrub();
+    }
+
+    void AudioServer::UpdateTireScrub(float intensity, float delta) {
+        if (!m_tireScrubSound) return;
+        const float target = intensity * 0.55f;
+        const float rate = target > m_tireScrubVolume ? 28.0f : 14.0f;
+        m_tireScrubVolume += (target - m_tireScrubVolume) * -std::expm1(-rate * delta);
+        if (intensity == 0.0f && m_tireScrubVolume < 0.001f) m_tireScrubVolume = 0.0f;
+        ma_sound_set_volume(m_tireScrubSound, m_tireScrubVolume);
+        ma_sound_set_pitch(m_tireScrubSound, 0.85f + 0.30f * (m_tireScrubVolume / 0.55f));
+    }
+
+    void AudioServer::StopTireScrub() {
+        if (!m_tireScrubSound) return;
+        ma_sound_uninit(m_tireScrubSound);
+        delete m_tireScrubSound;
+        m_tireScrubSound = nullptr;
     }
 
     // --- 3D SPATIAL AUDIO ---

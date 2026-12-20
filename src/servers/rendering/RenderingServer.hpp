@@ -1,10 +1,13 @@
 #pragma once
 
+#include "servers/rendering/MaterialTexturePreview.hpp"
+
 #include <cstdint>
 
 #include "servers/rendering/IRenderer.hpp"
 #include "servers/rendering/RenderTypes.hpp"
 #include "servers/rendering/Vertex.hpp"
+#include "scene/BaseEntity.hpp"
 #include "Material.hpp"
 #include "tiny_obj_loader.h"
 #include <map>
@@ -26,7 +29,7 @@
 #include "core/EngineState.hpp"
 #include "IO/ConfigManager.hpp"
 #include "servers/rendering/vulkan/VulkanResources.hpp" 
-#include "modules/atmosphere/VolumetricAtmosphereModule.hpp"
+#include "modules/atmosphere/AtmosphericClouds.hpp"
 #include "servers/rendering/vulkan/VulkanResources.hpp"
 #include <memory>
 
@@ -43,6 +46,7 @@ namespace Crescendo {
     class Scene;
     class CBaseEntity;
     class CanvasRenderer;
+    struct MaterialSphereState;
 
 
     struct TextureResource {
@@ -58,6 +62,7 @@ namespace Crescendo {
     struct ResourceCache {
         std::unordered_map<std::string, int32_t> textures;
         std::unordered_map<std::string, int32_t> meshes;
+        std::unordered_map<std::string, MaterialTextureSource::TextureIDs> externalMaterialTextures;
     };
 
     struct ViewRenderTargets {
@@ -69,6 +74,9 @@ namespace Crescendo {
         VulkanImage sceneColorMSAA;
         VulkanImage sceneNormalMSAA;
         VulkanImage sceneDepthMSAA;
+        // Receiver response and the matching environment contribution, in that order.
+        std::array<VulkanImage, 2> reflectionTerms;
+        std::array<VulkanImage, 2> reflectionTermsMSAA;
 
         VulkanImage refraction;
         VkImageView refractionView = VK_NULL_HANDLE;
@@ -76,7 +84,6 @@ namespace Crescendo {
         uint32_t refractionMipLevels = 1;
 
         VulkanImage ssr;
-        VkFramebuffer ssrFramebuffer = VK_NULL_HANDLE;
         VkDescriptorSet ssrDescriptorSet = VK_NULL_HANDLE;
 
         VulkanImage bloom;
@@ -88,6 +95,7 @@ namespace Crescendo {
 
         VkSampler sampler = VK_NULL_HANDLE;
         VkDescriptorSet imguiDescriptorSet = VK_NULL_HANDLE;
+        VkDescriptorSet imguiNearestDescriptorSet = VK_NULL_HANDLE;
     };
 
     struct ViewFrameResources {
@@ -97,6 +105,8 @@ namespace Crescendo {
         std::vector<void*> entityStorageBuffersMapped;
         std::vector<VulkanBuffer> foliageStorageBuffers;
         std::vector<void*> foliageStorageBuffersMapped;
+        std::vector<VulkanBuffer> cloudSpriteBuffers;
+        std::vector<void*> cloudSpriteBuffersMapped;
         std::vector<VkDescriptorSet> sceneDescriptorSets;
     };
 
@@ -121,18 +131,19 @@ namespace Crescendo {
     };
     
     struct EntityData {
-        glm::vec4 pos;                          // .w can be used for uniform scale or flags later
-        glm::vec4 rot;                          // .xyz = Euler Angles (Radians), .w = unused
-        glm::vec4 scale;                        // .xyz = Scale, .w = unused
-        glm::vec4 sphereBounds; 
+        glm::vec4 pos;                          // .w = road asphalt or terrain dirt tile size in meters
+        glm::vec4 rot;                          // .xyz = Euler Angles (Radians), .w = occlusion strength
+        glm::vec4 scale;                        // .xyz = Scale, .w = signed road course length
+        glm::vec4 sphereBounds;                 // .xyz = terrain grass/dirt texture IDs and grass tile size, .w = planet radius
         glm::vec4 albedoTint;
         glm::vec4 pbrParams;
         glm::vec4 volumeParams;
         glm::vec4 volumeColor;
         glm::vec4 advancedPbr;                  // x = Clearcoat, y = CoatRough, z = Sheen, w = ormTexID
         glm::vec4 extendedPbr;                  // x = Subsurface, y = Specular, z = SpecularTint, w = Anisotropic
-        glm::vec4 alphaParams;                   // alpha, mode, cutoff, texture UV1 mask
-        glm::vec4 volumeTextures;                // transmission ID, thickness ID, glTF optics flag
+        glm::vec4 alphaParams;                   // alpha, mode, cutoff, texture UV1 mask and surface flags
+        glm::vec4 volumeTextures;                // transmission ID, thickness ID, optics flags, occlusion ID
+        glm::vec4 emissive;                      // rgb = imported emissive radiance, w = texture ID
     };
 
     struct FoliageGPUInstance {
@@ -169,15 +180,42 @@ namespace Crescendo {
         glm::vec4 colorAndIntensity;
     };
 
-    struct AreaLight {
-
+    // std140 array stride rounds the scalar tail up to a vec4.
+    struct alignas(16) SpotCone {
+        glm::vec4 directionAndInnerCos;
+        float outerCos = 0.0f;
     };
+    static_assert(sizeof(SpotCone) == 32);
+
+    struct AreaLight {
+        glm::vec4 center;
+        glm::vec4 rightAndHalfWidth;
+        glm::vec4 upAndHalfHeight;
+        glm::vec4 colorAndIntensity;
+    };
+    static_assert(sizeof(AreaLight) == 64);
 
     struct DirectionalLight {
 
     };
 
+    struct alignas(16) AmbientProbeGPU {
+        glm::vec4 centerAndBlend;
+        glm::vec4 halfSizeAndReflection;
+        glm::vec4 tintAndIntensity;
+        glm::vec4 inverseRotation;
+    };
+    static_assert(sizeof(AmbientProbeGPU) == 64);
+
+    struct alignas(16) WeatherShelterGPU {
+        glm::vec4 center;
+        glm::vec4 halfSize;
+        glm::vec4 inverseRotation;
+    };
+    static_assert(sizeof(WeatherShelterGPU) == 48);
+
     struct GlobalUniforms {
+        static constexpr uint32_t maxAreaLights = 16;
         glm::mat4 viewProj;
         glm::mat4 view;
         glm::mat4 proj;
@@ -190,11 +228,22 @@ namespace Crescendo {
         glm::vec4 fogColor;
         glm::vec4 fogParams;
         glm::vec4 skyColor;
-        glm::vec4 groundColor;
+        glm::vec4 groundColor; // rgb = horizon color, w = sun shadow filter radius in texels
         
-        // --- POINT LIGHTS ---
-        glm::vec4 pointLightParams; 
-        PointLight pointLights[64]; 
+        glm::vec4 pointLightParams; // x = count
+        PointLight pointLights[64];
+        glm::vec4 fogOfWarParams; // x = count, yz = world-space center, w = radius
+        glm::vec4 fogClearSources[64]; // world-space position and radius
+        SpotCone spotCones[64]; // parallel to pointLights; outerCos == 0 for points
+        glm::vec4 areaLightParams; // x = count, y = first area atlas layer, z = edge blend in texels
+        AreaLight areaLights[maxAreaLights]; // center.w = shadow tile + 1, or 0 when unshadowed
+        glm::mat4 areaShadowMatrices[maxAreaLights];
+        glm::vec4 ambientProbeParams; // probe count, shelter count, rain intensity, SSR enabled
+        AmbientProbeGPU ambientProbes[AmbientProbeSettings::maxActive];
+        WeatherShelterGPU weatherShelters[AmbientProbeSettings::maxShelters];
+        glm::vec4 cloudAtlas; // Three camera-relative layer heights, active layer mask
+        glm::vec4 cloudAtmosphere; // Distant sheet X phase, preset (-1 off), twilight, daylight
+        glm::vec4 cloudDeck; // Distant sheet Y phase, size, amount, relative height
     };
 
     struct PushConsts {
@@ -214,7 +263,8 @@ namespace Crescendo {
     }; 
 
     struct SkyboxPushConsts {
-        glm::mat4 invViewProj;  
+        glm::mat4 invViewProj;
+        glm::vec4 atmosphere; // cloud phase, cloud type (-1 off), twilight, daylight (-1 untimed)
     };
 
 
@@ -225,7 +275,7 @@ namespace Crescendo {
        float bloomThreshold;
        float blurRadius;
        float ssaoUVScale;
-       float ssrUVScale;  
+       uint32_t retroEffects;
     };
 
     struct RenderSettings {
@@ -268,10 +318,19 @@ namespace Crescendo {
         bool isInitialized() const override { return true; }
         void shutdown() override;
 
-        void render(Scene* scene, SceneManager* sceneManager, EngineState& engineState) override;
+        void render(Scene* scene, SceneManager* sceneManager, EngineState& engineState, const ProjectFrame& projectFrame) override;
         Camera* GetMainCamera() override { return &mainRenderView.camera; }
-        void calculateCascades(Scene* scene, Camera& camera, float aspectRatio, GlobalUniforms& globalData);
+        void calculateCascades(Camera& camera, float aspectRatio, GlobalUniforms& globalData);
         void SetMSAASamples(VkSampleCountFlagBits newSamples);
+        TextureFiltering GetMaterialTextureFiltering() const { return materialTextureFiltering; }
+        bool SetMaterialTextureFiltering(TextureFiltering filtering);
+        ShadowSettings GetShadowSettings() const { return shadowSettings; }
+        void SetShadowSettings(ShadowSettings settings) { shadowSettings = settings; }
+        int GetActiveShadowAtlasResolution() const { return shadowAtlasResolution; }
+        RetroRenderingSettings GetRetroRendering() const { return retroSettings; }
+        void SetRetroRendering(const RetroRenderingSettings& settings) { retroSettings = settings; }
+        void SetProjectConfig(const std::string& projectRoot) override;
+        void SetRuntimeOnly(bool enabled) { editorUI.SetRuntimeOnly(enabled); }
         
         VkSampleCountFlagBits pendingMsaaSamples = VK_SAMPLE_COUNT_4_BIT;
         bool msaaNeedsRebuild = false;
@@ -281,7 +340,18 @@ namespace Crescendo {
 
         int acquireMesh(const std::string& path, const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices)override;
         bool updateMesh(int meshID, const std::vector<Vertex>& vertices) override;
+        int setProceduralMesh(int meshID, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) override;
         int acquireTexture(const std::string& path)override;
+        int acquireMaterialTexture(const std::string& path, MaterialTextureRole role) override;
+        bool materialTextureIsSrgb(int id) const;
+        int boundBaseColorTexture(const CBaseEntity& material) const;
+        VkDescriptorSet requestMaterialSphere(const CBaseEntity& material, float yaw, float pitch);
+        static constexpr std::size_t materialThumbnailSlots = 5;
+        VkDescriptorSet requestMaterialThumbnail(const CBaseEntity& material, std::size_t slot);
+        uint32_t materialTextureMipLevels(int textureID) const;
+        // Negative mip preserves the thumbnail's automatic sampling.
+        MaterialTexturePreview requestMaterialTexturePreview(int textureID, std::size_t slot, MaterialTextureChannel channel,
+            bool color, int mip = -1);
         void* getImGuiTextureID(const std::string& path) override;
        
         void loadSkybox(const std::string& path, Scene * scene) override;
@@ -290,6 +360,7 @@ namespace Crescendo {
         TextureResource generateCubemapFromHDR(const std::string& hdrPath);
         
         VulkanImage UploadTexture(void* pixels, int width, int height, VkFormat format);
+        VulkanImage uploadMaterialTexture(const uint8_t* pixels, uint32_t width, uint32_t height, MaterialTextureRole role);
         
         VkCommandBuffer beginSingleTimeCommands();
         void endSingleTimeCommands(VkCommandBuffer commandBuffer);
@@ -322,11 +393,11 @@ namespace Crescendo {
         std::vector<MeshResource> meshes;
         int waterTextureID = 0;
         
-        Crescendo::VolumetricAtmosphereModule m_atmosphereModule;
+        AtmosphericCloudField cloudField;
 
 
         // Constants
-        const uint32_t SHADOW_DIM = 2048; 
+        uint32_t shadowAtlasResolution = 2048;
         const uint32_t SHADOW_CASCADES = 4;
 
         // Inside RenderingServer class in RenderingServer.hpp
@@ -357,7 +428,12 @@ namespace Crescendo {
         std::vector<FoliageGPUInstance> m_foliageScratchLOD1;
 
 
+        // Reuse storage sized at allocation time so release does not allocate.
+        std::vector<int> freeProceduralMeshSlots;
+        size_t freeProceduralMeshCount = 0;
+
         // Helpers returning RAII objects
+        MeshResource createMesh(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices);
         VulkanBuffer createVertexBuffer(const std::vector<Vertex>& vertices);
         VulkanBuffer createIndexBuffer(const std::vector<uint32_t>& indices);
 
@@ -389,6 +465,9 @@ namespace Crescendo {
         VkPipeline transparentPipeline = VK_NULL_HANDLE;
         VkPipeline opaquePipeline = VK_NULL_HANDLE;
         VkPipeline skyPipeline = VK_NULL_HANDLE;
+        VkPipeline rainPipeline = VK_NULL_HANDLE;
+        VkPipeline cloudPipeline = VK_NULL_HANDLE;
+        VkPipeline cloudAtlasPipeline = VK_NULL_HANDLE;
         VkPipeline waterPipeline = VK_NULL_HANDLE;
         VkPipeline foliagePipeline = VK_NULL_HANDLE;
         VkPipeline foliageCulledPipeline = VK_NULL_HANDLE;
@@ -408,17 +487,42 @@ namespace Crescendo {
 
         // SSR Pipeline & Resources
         VkPipeline ssrPipeline = VK_NULL_HANDLE;
+        VkPipeline ssrResolvePipeline = VK_NULL_HANDLE;
         VkPipelineLayout ssrPipelineLayout = VK_NULL_HANDLE;
-        VkRenderPass ssrRenderPass = VK_NULL_HANDLE;
 
         VkDescriptorSetLayout ssrDescriptorLayout = VK_NULL_HANDLE;
 
         // --- IMAGES / TEXTURES (RAII) ---
         VulkanImage skyImage;
         VkSampler skySampler = VK_NULL_HANDLE;
+        VulkanImage cloudLightingAtlas;
+        VulkanBuffer cloudCardIndices;
+        VkImageView cloudAtlasAttachment = VK_NULL_HANDLE;
+        VkSampler cloudAtlasSampler = VK_NULL_HANDLE;
+        struct CloudAtlasKey {
+            glm::dvec2 cameraXY;
+            glm::dvec2 windMeters;
+            SkyCloudType preset;
+            glm::vec3 cloudShape; // Coverage, opacity and size. Height affects ray intersections, not the atlas.
+            glm::vec4 sunDirection;
+            glm::vec3 sunColor;
+            glm::vec2 skyLighting;
+            bool operator==(const CloudAtlasKey& other) const {
+                return cameraXY == other.cameraXY && windMeters == other.windMeters && preset == other.preset &&
+                    cloudShape == other.cloudShape && sunDirection == other.sunDirection &&
+                    sunColor == other.sunColor && skyLighting == other.skyLighting;
+            }
+        };
+        std::optional<CloudAtlasKey> cachedCloudAtlas;
         
         VulkanImage textureImage; // Default white texture
         VkSampler textureSampler = VK_NULL_HANDLE;
+        VkSampler materialSampler = VK_NULL_HANDLE;
+        VkSampler nearestPresentationSampler = VK_NULL_HANDLE;
+        TextureFiltering materialTextureFiltering;
+        ShadowSettings shadowSettings;
+        RetroRenderingSettings retroSettings;
+        std::string renderProjectRoot;
         
         std::vector<TextureResource> textureBank;
         std::unordered_map<std::string, int> textureMap;
@@ -430,6 +534,15 @@ namespace Crescendo {
         bool createSkyPipeline();
 
         RenderView mainRenderView;
+        std::unique_ptr<MaterialSphereState> materialSphere;
+        std::unique_ptr<MaterialTexturePreviewState, MaterialTexturePreviewStateDeleter> materialTexturePreview;
+        void recordMaterialTexturePreviews(VkCommandBuffer command);
+        void destroyMaterialTexturePreviews();
+        MaterialSphereState& ensureMaterialSphere();
+        void recordMaterialSphere(VkCommandBuffer command);
+        void destroyMaterialSphere();
+        void invalidateMaterialSphere();
+        void packMaterialData(EntityData& data, const CBaseEntity& material) const;
 
         // --- LIGHTMAP BAKING RESOURCES ---
         const uint32_t LIGHTMAP_SIZE = 2048; 
@@ -507,31 +620,46 @@ namespace Crescendo {
         bool createPostProcessRenderPasses();
         void destroyPostProcessRenderPasses();
         bool createSSRResources(ViewRenderTargets& targets);
-        bool createSSRPipeline();
+        bool createSSRPipeline(bool resolve);
         void updateSSRDescriptors(ViewRenderTargets& targets);
         bool createMaterialPipeline(bool translucent);
         bool createFoliagePipelines();
         bool createFoliageShadowPipeline();
         bool createWaterPipeline();
-        bool createTextureImage();        
-        bool createTextureImage(const std::string& path, VulkanImage& outImage);
+        bool createDefaultTexture();
+        bool createSpeakerTexture();
         int acquireKtxTexture(const std::string& key, const void* bytes, size_t size);
         int registerTexture(const std::string& key, VulkanImage&& image);
+        VulkanImage uploadStagedTexture(VkBuffer staging, uint32_t width, uint32_t height, VkFormat format,
+            const VkBufferImageCopy* regions, uint32_t mipLevels);
         VulkanImage uploadTextureLevels(const void* pixels, VkDeviceSize size, uint32_t width,
             uint32_t height, VkFormat format, const VkBufferImageCopy* regions, uint32_t mipLevels);
         bool createTextureSampler();
+        VkSamplerCreateInfo textureSamplerInfo() const;
+        bool createMaterialSampler(TextureFiltering filtering, VkSampler& sampler) const;
+        void updateMaterialTextureDescriptors(const std::vector<VkDescriptorSet>& sets);
         bool createViewportResources(ViewRenderTargets& targets);
+        bool createCloudLightingResources();
+        void recordCloudLightingAtlas(VkCommandBuffer cmd, VkDescriptorSet sceneSet, VkBuffer sprites,
+                                      VkDeviceSize spriteOffset, uint32_t count, uint32_t layerMask);
+        VkExtent2D viewportRenderExtent(const RetroRenderingSettings& settings) const;
+        void registerViewportTextures(ViewRenderTargets& targets);
+        void unregisterViewportTextures(ViewRenderTargets& targets);
+        bool rebuildViewportTargets(VkExtent2D extent);
+        void updateSceneTargetDescriptors(const ViewFrameResources& frames, const ViewRenderTargets& targets);
         bool createBloomResources(ViewRenderTargets& targets);
         void destroyViewRenderTargets(ViewRenderTargets& targets);
         void beginViewportRendering(
             VkCommandBuffer commandBuffer,
             ViewRenderTargets& targets,
             VkAttachmentLoadOp loadOp,
-            bool writeDepth);
+            bool writeDepth,
+            bool colorOnly = false);
         void endViewportRendering(
             VkCommandBuffer commandBuffer,
             ViewRenderTargets& targets,
-            bool wroteDepth);
+            bool wroteDepth,
+            bool colorOnly = false);
         void transitionSceneImage(
             VkCommandBuffer commandBuffer,
             VkImage image,
@@ -541,7 +669,9 @@ namespace Crescendo {
             VkPipelineStageFlags2 srcStageMask,
             VkAccessFlags2 srcAccessMask,
             VkPipelineStageFlags2 dstStageMask,
-            VkAccessFlags2 dstAccessMask);
+            VkAccessFlags2 dstAccessMask,
+            uint32_t baseMip = 0,
+            uint32_t mipCount = 1);
         bool createBloomPipeline();
         bool createCompositePipeline();
         bool createOutlinePipeline();
@@ -550,7 +680,7 @@ namespace Crescendo {
         void updateCompositeDescriptors(ViewRenderTargets& targets);
         void recreateSwapChain(SDL_Window* window);
         void cleanupSwapChain();
-        void copyBuffer(VkBuffer srcBuffer, VkBuffer dstBuffer, VkDeviceSize size);
+        void copyBuffer(VkBuffer srcBuffer, VkBuffer dstBuffer, VkDeviceSize size, VkAccessFlags dstAccess);
         void copyBufferAsync(VkBuffer srcBuffer, VkBuffer dstBuffer, VkDeviceSize size);
         void copyBufferToImage(VkBuffer buffer, VkImage image, uint32_t width, uint32_t height);
         void renderShadows(Scene* scene, const glm::vec3& lightDir, GlobalUniforms& globalUBO);
@@ -562,13 +692,16 @@ namespace Crescendo {
         // Shadow Resources
         VulkanImage shadowImage; 
         VkImageView shadowImageView = VK_NULL_HANDLE; // Array View (for sampling)
-        std::vector<VkImageView> shadowCascadeViews;  // Individual Layer Views (for rendering)
+        std::vector<VkImageView> shadowCascadeViews;  // Cascade views followed by the local shadow view
         VkSampler shadowSampler = VK_NULL_HANDLE;
         
         VkRenderPass shadowRenderPass = VK_NULL_HANDLE;
         std::vector<VkFramebuffer> shadowFramebuffers; 
         VkPipeline shadowPipeline = VK_NULL_HANDLE;    
         VkPipeline shadowMaskPipeline = VK_NULL_HANDLE;
+        VkPipeline areaShadowPipeline = VK_NULL_HANDLE;
+        VkPipeline areaShadowMaskPipeline = VK_NULL_HANDLE;
+        VkPipeline areaFoliageShadowPipeline = VK_NULL_HANDLE;
         VkPipelineLayout shadowPipelineLayout = VK_NULL_HANDLE;
 
         // Compute IBL

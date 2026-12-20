@@ -11,24 +11,47 @@ namespace Crescendo {
     public:
         std::string GetName() const override { return "Mesh Renderer"; }
 
-        void DrawInspectorUI() override {
-            if (owner) DrawMaterialInspector(*owner);
-        }
+        // glTF POSITION bounds, in the primitive's native vertex space.
+        glm::vec3 meshMin{0.0f};
+        glm::vec3 meshMax{0.0f};
 
         static void DrawMaterialInspector(CBaseEntity& material) {
-            ImGui::ColorEdit3("Albedo", glm::value_ptr(material.albedoColor));
-            ImGui::SliderFloat("Roughness", &material.roughness, 0.0f, 1.0f);
-            ImGui::SliderFloat("Metallic", &material.metallic, 0.0f, 1.0f);
-            ImGui::SliderFloat("Emission", &material.emission, 0.0f, 20.0f);
-            ImGui::SliderFloat("Clearcoat", &material.clearcoat, 0.0f, 1.0f);
-            ImGui::SliderFloat("Coat Roughness", &material.clearcoatRoughness, 0.0f, 1.0f);
-            ImGui::SliderFloat("Sheen", &material.sheen, 0.0f, 1.0f);
-            ImGui::SliderFloat("Specular Weight", &material.specularWeight, 0.0f, 1.0f);
-            ImGui::SliderFloat("Specular Tint", &material.specularTint, 0.0f, 1.0f);
-            ImGui::SliderFloat("Subsurface", &material.subsurface, 0.0f, 1.0f);
-            ImGui::SliderFloat("Anisotropy", &material.anisotropic, 0.0f, 1.0f);
+            const auto field = [](const char* label, auto&& control) {
+                const float labelWidth = ImGui::CalcTextSize(label).x + ImGui::GetStyle().ItemSpacing.x;
+                const float width = ImGui::GetContentRegionAvail().x;
+                ImGui::PushID(label);
+                if (width < labelWidth + 110.0f) {
+                    ImGui::TextWrapped("%s", label);
+                    ImGui::SetNextItemWidth(-1.0f);
+                    control("##Value");
+                } else {
+                    ImGui::SetNextItemWidth(width - labelWidth);
+                    control(label);
+                }
+                ImGui::PopID();
+            };
+            const auto slider = [&](const char* label, float& value, float upper = 1.0f, float lower = 0.0f) {
+                field(label, [&](const char* id) {
+                    ImGui::SliderFloat(id, &value, lower, upper, "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                });
+            };
+            ImGui::SeparatorText("Surface Parameters");
+            field("Albedo", [&](const char* id) { ImGui::ColorEdit3(id, glm::value_ptr(material.albedoColor)); });
+            slider("Roughness", material.roughness);
+            slider("Metallic", material.metallic);
+            if (material.ormTextureID > 0) {
+                ImGui::TextWrapped("Texture multiplies Roughness (G) and Metallic (B).");
+            }
+            slider("Emission", material.emission, 20.0f);
+            slider("Clearcoat", material.clearcoat);
+            slider("Coat Roughness", material.clearcoatRoughness);
+            slider("Sheen", material.sheen);
+            slider("Specular Weight", material.specularWeight);
+            slider("Specular Tint", material.specularTint);
+            slider("Subsurface", material.subsurface);
+            slider("Anisotropy", material.anisotropic);
             ImGui::BeginDisabled(material.normalTextureID <= 0);
-            ImGui::SliderFloat("Normal Strength", &material.normalStrength, 0.0f, 5.0f);
+            slider("Normal Strength", material.normalStrength, 5.0f);
             ImGui::EndDisabled();
             if (material.normalTextureID <= 0 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
                 ImGui::SetTooltip("Requires a normal map");
@@ -36,29 +59,39 @@ namespace Crescendo {
 
             ImGui::Separator();
             ImGui::TextDisabled("Transparency & Volume");
-            const char* modes[] = {"Legacy", "Opaque", "Mask", "Blend"};
+            const char* modes[] = {"Legacy", "Opaque", "Mask", "Blend", "Depth + Blend"};
             int mode = static_cast<int>(material.alphaMode);
-            if (ImGui::Combo("Alpha Mode", &mode, modes, IM_ARRAYSIZE(modes))) {
-                material.alphaMode = static_cast<CBaseEntity::AlphaMode>(mode);
-            }
+            field("Alpha Mode", [&](const char* id) {
+                if (ImGui::Combo(id, &mode, modes, IM_ARRAYSIZE(modes)))
+                    material.alphaMode = static_cast<CBaseEntity::AlphaMode>(mode);
+            });
             const bool masked = material.alphaMode == CBaseEntity::AlphaMode::Mask;
-            ImGui::SliderFloat(masked ? "Mask Alpha Factor" : "Alpha (Opacity)", &material.alpha, 0.0f, 1.0f,
-                "%.3f", ImGuiSliderFlags_AlwaysClamp);
-            if (masked) ImGui::DragFloat("Alpha Cutoff", &material.alphaCutoff, 0.01f, 0.0f, 0.0f, "%.3f");
+            slider(masked ? "Mask Alpha Factor" : "Alpha (Opacity)", material.alpha);
+            if (masked) slider("Alpha Cutoff", material.alphaCutoff);
             ImGui::Checkbox("Double Sided", &material.doubleSided);
-            ImGui::SliderFloat("Transmission (Glass)", &material.transmission, 0.0f, 1.0f,
-                "%.3f", ImGuiSliderFlags_AlwaysClamp);
+            if (material.alphaMode == CBaseEntity::AlphaMode::DepthBlend) {
+                ImGui::TextWrapped("Solid texels write depth; partial opacity blends. Use Blend for glass.");
+                return;
+            }
+            ImGui::Checkbox("Fast Glass", &material.fastGlass);
+            ImGui::SetItemTooltip("Blended albedo tint and environment reflection. No distortion, frosted blur, or volume.");
+            slider("Transmission (Glass)", material.transmission);
             ImGui::SetItemTooltip("How much light passes through the dielectric surface.");
-            if (material.transmission > 0.0f) {
+            if (material.fastGlass || material.transmission > 0.0f) {
                 ImGui::Indent();
-                ImGui::ColorEdit3("Volume Tint", glm::value_ptr(material.attenuationColor));
-                ImGui::DragFloat("Attenuation Distance", &material.attenuationDistance, 0.1f, 0.0f, 10000.0f,
-                    "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                ImGui::SetItemTooltip("World-space distance. Zero disables absorption.");
-                ImGui::DragFloat("Thickness", &material.thickness, 0.01f, 0.0f, 10.0f,
-                    "%.3f", ImGuiSliderFlags_AlwaysClamp);
-                ImGui::SliderFloat("Index of Refraction", &material.ior, 1.0f, 2.5f,
-                    "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                if (!material.fastGlass) {
+                    field("Volume Tint", [&](const char* id) { ImGui::ColorEdit3(id, glm::value_ptr(material.attenuationColor)); });
+                    field("Attenuation Distance", [&](const char* id) {
+                        ImGui::DragFloat(id, &material.attenuationDistance, 0.1f, 0.0f, 10000.0f,
+                            "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                    });
+                    ImGui::SetItemTooltip("World-space distance. Zero disables absorption.");
+                    field("Thickness", [&](const char* id) {
+                        ImGui::DragFloat(id, &material.thickness, 0.01f, 0.0f, 10.0f,
+                            "%.3f", ImGuiSliderFlags_AlwaysClamp);
+                    });
+                }
+                slider("Index of Refraction", material.ior, 2.5f, 1.0f);
                 ImGui::Unindent();
             }
         }
