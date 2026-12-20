@@ -45,8 +45,7 @@ Makefile
 cmake_install.cmake
 install_manifest.txt
 
-# --- Local Regression Assets & Output ---
-/regression/
+# --- Generated Test Output ---
 /tmp/
 /temp/
 /test-output/
@@ -56,11 +55,4 @@ install_manifest.txt
 *.log
 *.tmp
 
-# --- Local Project Content ---
-/project.crescendo
-/tags/
-/data/
-/scenarios/
-/assets/
-/src/controllers/
 *.bin

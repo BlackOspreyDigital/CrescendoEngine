@@ -4,6 +4,8 @@
 
 This audit describes the repository at `main` commit `ff79c89` on 2026-11-20. It is a source and build-graph audit; no engine implementation was changed.
 
+> **Historical status note (Phase 4C.2):** This document records a pre-SDK public-boundary audit. Statements below about in-tree gameplay controllers, legacy gameplay policy, repository-root headers, and local gameplay builds are historical. Phases 3/4 moved public headers under `include/crescendo/`, removed private controllers from `CrescendoCore`, and retired/archived the in-tree gameplay compatibility bridge. See `docs/SDK_DISTRIBUTION.md` for the current SDK architecture and installation model.
+
 Status terms used below:
 
 - **Implemented**: compiled or directly exercised by the current native targets.
@@ -18,7 +20,7 @@ Status terms used below:
 | Compiler | Clang 23.1.4 |
 | CMake / Ninja | CMake 4.5.0 / Ninja 1.13.2 |
 | Native build | `cmake --build build --target CrescendoCore Spectra CrescendoPacker Lemur -j2` passed |
-| Existing behavior test | Standalone `tests/rts_ai_planner_test.cpp` compiled with Clang and passed |
+| Historical behavior test | Private behavior test compiled with Clang and passed; archived in Phase 4C.2 and no longer part of the public SDK workspace |
 | CTest inventory | `ctest --test-dir build -N` reported `Total Tests: 0` |
 | Runtime / GPU validation | Not run; this task changed documentation only and did not exercise a Vulkan surface |
 | Web build | Not run; Emscripten/Dawn availability was not established in this environment |
@@ -36,13 +38,13 @@ flowchart TD
     Engine --> Physics["PhysicsServer\nJolt"]
     Engine --> Audio["AudioServer\nminiaudio"]
     Engine --> Script["ScriptSystem\nLua / sol2"]
-    Engine --> Gameplay["FPS + RTS controllers"]
+    Engine --> Session["ProjectSession (external project factory)"]
     Engine --> SceneManager["SceneManager / SceneSerializer"]
     Engine --> IRenderer["IRenderer"]
 
     IRenderer -->|native| Vulkan["RenderingServer\nVulkan + VMA"]
     IRenderer -->|Emscripten| WebGPU["WebGPURenderer\nDawn/WebGPU"]
-    Vulkan --> Editor["EditorUI / CanvasRenderer / SymbolServer\nImGui + ImGuizmo"]
+    Vulkan --> Editor["EditorUI / CanvasRenderer\nImGui + ImGuizmo"]
     Vulkan --> GPU["Shaders, swapchain, GPU caches"]
 
     AssetLoader["AssetLoader\ntinygltf"] --> Scene
@@ -60,7 +62,7 @@ flowchart TD
 
 ### Build topology
 
-`CMakeLists.txt:62-143` builds one static `CrescendoCore` from all `src/core`, `src/scene`, `src/IO`, `src/servers`, `src/controllers`, selected module directories, and `xatlas`. The target therefore combines runtime, gameplay, editor, platform backend, and asset-loading code. Its dependencies on SDL2, Vulkan, Lua, Jolt, ENet, Ozz, ImGui headers, and native KTX are not optional (`CMakeLists.txt:20-59,96-142`).
+At the audited commit, `CMakeLists.txt:62-143` built one static `CrescendoCore` from `src/core`, `src/scene`, `src/IO`, `src/servers`, selected module directories, and `xatlas`, while combining runtime, editor, platform backend, and asset-loading code. In the current SDK, private gameplay controllers are retired/archived and are not part of `CrescendoCore`; public headers are installed under `include/crescendo/`.
 
 Current executables are:
 
@@ -69,13 +71,13 @@ Current executables are:
 - **CrescendoPacker**: VFS archive writer; it links `CrescendoCore` despite using only `VFSFormat.hpp` (`CMakeLists.txt:228-230`, `src/tools/CrescendoPacker.cpp`).
 - **CrescendoPlayer**: **planned; no target or entry point exists**.
 
-Native builds exclude WebGPU sources; Emscripten builds exclude `RenderingServer.cpp` and KTX (`CMakeLists.txt:82-94`). All selected feature modules and gameplay controllers remain part of `CrescendoCore`; there are no feature options.
+Native builds exclude WebGPU sources; Emscripten builds exclude `RenderingServer.cpp` and KTX (`CMakeLists.txt:82-94`). Selected feature modules remain part of `CrescendoCore`; private gameplay controllers are retired/archived and external projects own their gameplay implementations.
 
 ## Subsystem responsibility matrix
 
 | Subsystem | Status | Current responsibility and interface | Principal dependencies | Ownership / shipping observation |
 |---|---|---|---|---|
-| Engine orchestration | Implemented | Startup, main loop, editor/play transition, subsystem update order, shutdown (`src/core/Engine.hpp`, `Engine.cpp`) | All core servers, scene, controllers, renderer | Value-owns display/physics/audio/scene; `unique_ptr` renderer/script/scene manager. Also owns editor and RTS policy, so it is not yet a neutral runtime host. |
+| Engine orchestration | Implemented | Startup, main loop, editor/play transition, subsystem update order, shutdown (`src/core/Engine.hpp`, `Engine.cpp`) | All core servers, scene, ProjectSession, renderer | Value-owns display/physics/audio/scene; `unique_ptr` renderer/script/scene manager. Project-specific gameplay policy is supplied by external `ProjectSession` factories. |
 | Display and input | Implemented | SDL window/events and global polled input (`DisplayServer`, `Input`) | SDL2, Vulkan surface API, ImGui SDL backend | Display dispatches ImGui events and exposes `VkResult`/`VkSurfaceKHR`; Input reads ImGui mouse wheel. Both are editor/backend-coupled. |
 | Scene model | Implemented | Entity collection, environment state, caches, entity creation/deletion (`src/scene/Scene.hpp`) | Entity/component types, optional raw `PhysicsServer*` | Scene owns entities as raw pointers and deletes only through `DeleteEntity`/`Clear`; entity components use `unique_ptr`. |
 | Entity/component model | Partial | Monolithic entity data plus component extension points (`BaseEntity.hpp`, `Component.hpp`) | Camera, networking pointer, ImGui in concrete components | Components are owned correctly, but `Start`/`Update` and scripts are not called by `Engine`; inspector UI is embedded in runtime component classes. |
@@ -93,11 +95,11 @@ Native builds exclude WebGPU sources; Emscripten builds exclude `RenderingServer
 | Audio | Implemented | Ambient, spatial, one-shot, synthesis (`AudioServer.*`, `SoundSynth.*`) | miniaudio, filesystem | Manually owns `ma_engine`/`ma_sound`; destructor is idempotent in normal use. Runtime paths bypass VFS and procedural presets write under `assets/audio`. |
 | Networking | Partial | ENet host/client and transform packets (`NetworkingServer.*`) | ENet, entity vector | A `node_network` entity stores a raw owning pointer allocated by EditorUI. Entity destruction does not delete it. Only transform packets are processed. |
 | Scripting | Partial | Lua state, entity bindings, script cache (`ScriptSystem.hpp`) | sol2/Lua, BaseEntity | Engine initializes it, but no update path calls `RunEntityScript`; script file loading bypasses VFS. |
-| Gameplay controllers | Implemented application code | FPS, RTS simulation/AI/construction/vehicle control (`src/controllers`) | Engine services, Scene, ImGui, asset paths | Compiled into every `CrescendoCore`; RTSController contains editor/forge/HUD ImGui code and project-specific paths. |
+| Gameplay controllers | Retired/archived application code | External `ProjectSession` implementations own gameplay; legacy application gameplay sources are archived outside the public SDK | External project target, Engine services, Scene, ImGui, asset paths | Not compiled into `CrescendoCore` or installed; external projects supply their own controllers and assets. |
 | Editor UI | Implemented, native Vulkan | Docking, scene editing, inspector, asset browser, tag/audio tools (`servers/interface/EditorUI.*`) | Concrete RenderingServer, Vulkan, SDL, ImGui, filesystem, gameplay, IO, modules | Stored by value inside RenderingServer and initialized for every native run, including future shipping uses. |
 | Voxel module | Implemented CPU generator; partial integration | Generates procedural planet/sphere meshes and component data (`modules/voxel`) | Scene component, shared Vertex | Always compiled. Editor and Vulkan renderer know its concrete component. |
 | Atmosphere module | Planned stub | Declared Vulkan recording surface (`modules/atmosphere`) | Vulkan, Scene, Camera | `Initialize` only returns true; no pipeline is created; `RecordCommands` is a no-op without a pipeline. Always compiled and embedded in RenderingServer. |
-| Blades UI module | Experimental, not built | CPU blade animation using generated icon UV data (`modules/blades_ui`) | GLM | Not included by current CMake. Constructor creates dummy blades; no runtime integration. |
+| Legacy UI prototype | Archived, not built | Historical icon/UI prototype content | GLM | Retired from the public SDK workspace; no runtime integration. |
 | Animation | Planned/incomplete | Header-only data and server declarations (`servers/animation/animation.hpp`) | Ozz, Scene, concrete RenderingServer | No implementation translation unit is compiled; header contains inconsistent `AnimatiorComponent`/`AnimatorComponent` names. Ozz still links publicly. |
 | Project management | Planned placeholder | Empty `ProjectManager.cpp` and misspelled empty `ProjectManger.hpp` | None | No implemented project manifest lifecycle; sample `project.crescendo` is empty. |
 
@@ -108,13 +110,13 @@ Native builds exclude WebGPU sources; Emscripten builds exclude `RenderingServer
 1. **Engine-mediated direct calls.** `Engine::Update` directly coordinates Input, camera, gameplay controllers, physics, networking, and audio (`src/core/Engine.cpp:106-247`). `Engine::Render` passes mutable `Scene*`, `SceneManager*`, and `EngineState&` into the renderer (`Engine.cpp:249-251`).
 2. **Shared mutable scene.** Physics writes entity transforms; networking writes transforms; gameplay creates/deletes entities; renderer reads all entity/material fields into per-frame buffers; EditorUI mutates the same objects. There is no command/event boundary between these systems.
 3. **Raw service pointers.** `Scene::physics`, component `owner`, entity parent/children, controller entity references, and `CBaseEntity::netServer` are non-owning or informally owning raw pointers. Lifetime correctness depends on update order and manual cleanup.
-4. **Global state.** `activeRTSControllerGlobal` and `rtsModeGlobal` are declared in `Engine.hpp:18-19` and consumed by EditorUI. Audio also exposes a process-global singleton pointer (`AudioServer.hpp:18`). VFS is a process-global singleton (`VirtualFileSystem.hpp:23-26`).
+4. **Global state.** At the audited commit, private gameplay globals were declared in `Engine.hpp` and consumed by EditorUI; they were retired with the private controllers in Phase 4C.2. Audio exposes a process-global singleton pointer (`AudioServer.hpp:18`) and VFS is a process-global singleton (`VirtualFileSystem.hpp:23-26`).
 5. **Backend access instead of abstraction.** AssetLoader accepts `IRenderer*`, then statically casts to `RenderingServer` or `WebGPURenderer` and directly mutates device queues, vectors, descriptor sets, and caches (`modules/gltf/AssetLoader.cpp:227-270,372-462`). KTX accepts only `RenderingServer*`.
 6. **Filesystem as an implicit bus.** Spectra, Lemur, serializer, image/audio loaders, shader loading, config, and Packer exchange path strings without one canonical virtual-path contract. Only tinygltf callbacks use VFS.
 
 ### Current dependency cycles and boundary violations
 
-- Core orchestration depends on concrete gameplay controllers, while EditorUI depends back on Engine globals and RTS controller rendering.
+- At the audited commit, core orchestration depended on concrete gameplay controllers and EditorUI depended back on Engine globals/private controller rendering. Private controllers are now retired/archived; EditorUI depends on public session/Engine state instead.
 - Rendering depends on IO (`SceneManager`, `ConfigManager`) and editor UI; EditorUI depends on concrete RenderingServer, asset loaders, IO, networking, gameplay, and voxel code.
 - Scene components include ImGui and render editor controls (`TransformComponent.hpp`, `MeshRendererComponent.hpp`, `PointLightComponent.hpp`).
 - Renderer-neutral headers are not neutral: `RenderTypes.hpp:6-20` aliases `GPUBufferHandle` to Vulkan or WebGPU types, and `Vertex.hpp` exposes Vulkan vertex-input descriptions.
@@ -147,8 +149,7 @@ These are compile-time dependencies, not merely editor call sites, so dead-code 
 - **Temporary submissions:** single-time and “async” command helpers create a fence, submit under `queueMutex`, wait for completion, then free command buffers/pools (`RenderingServer.cpp:3166-3190,4079-4123`). They are synchronous from the caller/worker thread’s perspective; there is no deferred GPU destruction queue.
 - **Resource rebuilds:** EditorUI writes `pendingMsaaSamples` and `msaaNeedsRebuild`; the renderer consumes the request before the next frame and waits device idle before rebuild (`EditorUI.cpp:1332-1334`, `RenderingServer.cpp:3229-3233,5212-5239`). Swapchain recreation similarly waits idle.
 - **Swapchain risk:** initial command buffers and semaphores are sized from swapchain image count (`RenderingServer.cpp:2892-2929`), but recreation only rebuilds swapchain/offscreen resources and descriptors (`RenderingServer.cpp:5091-5166`). A changed image count is not reconciled with command buffers or synchronization vectors.
-- **Gameplay deferral:** RTS construction queues pending spawns and executes them after queue iteration (`RTSController.cpp:3866-3871`), avoiding mutation during iteration.
-- **Symbol queue:** SymbolServer accumulates per-frame symbols and clears after submission (`SymbolServer.hpp:31-41`, `RenderingServer.cpp:4075`).
+- **Historical gameplay deferral:** at the audited commit, private gameplay construction queued pending spawns and executed them after queue iteration; that implementation is now archived outside the public SDK.
 - **Scene mutations:** entity creation/deletion is immediate. There is no scene command buffer, generation-based handle, or deletion notification fan-out.
 
 ## Assets, tags, serialization, VFS, and Packer
@@ -180,12 +181,12 @@ Primary blockers:
 1. No `CrescendoPlayer` target, entry point, runtime startup mode, package selection, or install layout.
 2. Native `RenderingServer` always constructs, initializes, prepares, and renders EditorUI (`RenderingServer.hpp:448`, `RenderingServer.cpp:153-159,3241,4031-4034`).
 3. `IRenderer::render` requires `SceneManager` and mutable `EngineState`; it also exposes tag-editor and ImGui methods (`IRenderer.hpp:23-31`).
-4. `CrescendoCore` always compiles editor, gameplay controllers, tools-facing IO, audio, physics, scripting, networking, and selected modules.
-5. Engine defaults to `EngineState::Editor` and `rtsModeGlobal = true`; play-mode setup embeds game-specific FPS/RTS controller policy (`Engine.hpp:40-57`, `Engine.cpp:27-28,118-244`).
+4. `CrescendoCore` compiles editor, tools-facing IO, audio, physics, scripting, networking, and selected modules; private gameplay controllers are retired/archived and no longer compiled into the public SDK.
+5. Engine defaults to `EngineState::Editor`; external projects provide play-mode policy through `ProjectSession` (`PolicyFor` / `ProjectSessionPolicy`) rather than private controller globals.
 6. Scene authority is split between `Engine::scene` and SceneManager’s active scene.
 7. Packed assets are not mounted at startup, and most runtime asset types bypass VFS.
 8. Runtime components and input/display headers require ImGui/SDL/Vulkan details.
-9. There is no stable public include/install surface; `CrescendoCore` publishes the repository root, `src`, dependency trees, and module directories as include paths (`CMakeLists.txt:98-114`).
+9. The audited commit had no installed public include/install surface. Phases 3/4 added `include/crescendo/`, installed CMake exports, and `find_package(Crescendo CONFIG REQUIRED)`; remaining third-party include propagation is documented in `docs/SDK_DISTRIBUTION.md`.
 
 A first Player should reuse Engine, Scene, IRenderer, RenderingServer, PhysicsServer, AudioServer, and VFS. It should not fork those implementations. The required work is separation and configuration, not a parallel engine.
 
@@ -201,10 +202,10 @@ A first Player should reuse Engine, Scene, IRenderer, RenderingServer, PhysicsSe
 ### Blockers
 
 1. **Backend types leak through common headers.** `RenderTypes.hpp` conditionally embeds Vulkan or WebGPU handles in `MeshResource`; `Vertex.hpp` contains Vulkan declarations. Metal/D3D12 would require editing common data types rather than implementing the existing interface.
-2. **Interface includes editor policy.** `render(Scene*, SceneManager*, EngineState&)`, `SetTagEditorConfig`, `getImGuiTextureID`, and `GetSymbolServer` are not renderer-independent runtime operations.
+2. **Interface includes editor policy.** `render(Scene*, SceneManager*, EngineState&)`, `SetTagEditorConfig`, and `getImGuiTextureID` are not renderer-independent runtime operations.
 3. **AssetLoader bypasses `IRenderer`.** It downcasts and performs backend resource creation/descriptor updates directly. `acquireMesh`/`acquireTexture` already provide the correct existing seam and should become the only asset upload path.
 4. **Display is Vulkan-shaped.** The platform window contract returns Vulkan surface types. Metal needs CAMetalLayer integration; D3D12 needs Win32 handles. Those belong in backend/platform adapters, not the generic DisplayServer interface.
-5. **Vulkan-only “modules” are embedded.** KTX loader, atmosphere, CanvasRenderer, and SymbolServer accept Vulkan types or concrete RenderingServer.
+5. **Vulkan-only “modules” are embedded.** KTX loader, atmosphere, and CanvasRenderer accept Vulkan types or concrete RenderingServer.
 6. **WebGPU is not a conformance proof.** It currently renders a specialized card demo, does not implement general scene rendering, and `acquireTexture` is a fallback. `WebGPURenderer.hpp:155` declares an `override` for `buildChunkMesh`, but no such method exists in the inspected `IRenderer`; the Web build was not run to establish current compilability.
 7. **No backend contract tests.** There is no backend-neutral fixture proving lifecycle, resource acquisition, resize, scene submission, and shutdown behavior.
 
@@ -221,7 +222,7 @@ Metal and D3D12 should not be started until common headers compile without Vulka
 - The current frame submission preserves current-frame fence/image-available indexing and image-index render-finished indexing.
 - VFS access is mutex-protected and Packer already defines a compact versioned header/FAT format.
 - Lemur demonstrates that a lightweight standalone SDK tool can avoid Vulkan/Jolt.
-- The RTS planner has deterministic behavior tests and a reproducible seed, even though the test is not integrated into CTest.
+- At the audited commit, legacy private gameplay behavior had deterministic tests and a reproducible seed; the test was archived with private content in Phase 4C.2.
 
 ## Technical debt and blockers
 
@@ -251,7 +252,7 @@ Metal and D3D12 should not be started until common headers compile without Vulka
 - `RenderingServer.cpp` combines device setup, resource upload, frame graph, asset cache, editor composition, and rebuild logic in more than 5,000 lines.
 - `file(GLOB_RECURSE)` hides target membership changes and makes feature boundaries implicit.
 - Public link/include propagation exports implementation dependencies to SDK consumers.
-- Audio, networking, scripting, Ozz, voxel, atmosphere, KTX, xatlas, and RTS gameplay cannot be disabled independently.
+- Audio, networking, scripting, Ozz, voxel, atmosphere, KTX, xatlas, and other feature modules cannot be disabled independently. Private legacy gameplay is retired/archived and is not part of the public SDK.
 - Empty/stub systems (`ProjectManager`, atmosphere, animation) are compiled or linked as if production-ready.
 - Hard-coded repository/sample-project paths prevent relocatable SDK/player installations.
 
@@ -296,7 +297,7 @@ This preserves working Engine/server/Scene/Vulkan implementations while moving o
 
 ### Phase 0 — freeze and test current contracts
 
-1. Register the existing RTS planner test with CTest.
+1. Preserve/register the archived private behavior test outside the public SDK; the public SDK has no private gameplay test target.
 2. Add deterministic tests for Scene create/delete/cache invalidation and entity/component destruction.
 3. Add Packer/VFS round-trip tests using a temporary project, including malformed header/FAT, duplicate paths, path normalization, and mounted-mode misses.
 4. Add SceneSerializer round-trip tests that fail on lost model/material/component data; define a schema version before changing fields.
@@ -308,18 +309,18 @@ This preserves working Engine/server/Scene/Vulkan implementations while moving o
 
 1. Move `DrawInspectorUI` implementations out of runtime components into CrescendoEditor inspector functions; keep component data unchanged.
 2. Remove ImGui event handling from DisplayServer/Input. Let Spectra forward events to EditorUI explicitly.
-3. Stop constructing EditorUI, CanvasRenderer, and editor SymbolServer inside RenderingServer. Spectra owns and renders the editor pass around the renderer output.
+3. Stop constructing EditorUI and CanvasRenderer inside RenderingServer. Spectra owns and renders the editor pass around the renderer output.
 4. Narrow `IRenderer` to runtime operations. Move `SetTagEditorConfig`, `getImGuiTextureID`, SceneManager, and EngineState interactions to editor/backend adapters.
-5. Move RTS forge/HUD ImGui code to the editor/game executable boundary.
+5. Keep private gameplay/HUD ImGui code outside the public SDK (retired/archived in Phase 4C.2); external projects own their UI.
 
 **Exit condition:** a native runtime target links without ImGui, ImGuizmo, portable-file-dialogs, or EditorUI.
 
 ### Phase 2 — establish one runtime scene and Player boot path
 
 1. Make Engine update/render the SceneManager active scene, or remove runtime SceneManager and let Engine own exactly one scene. Do not retain both authorities.
-2. Add an explicit Engine startup mode (`Editor` or `Player`) instead of defaulting to editor and global RTS mode.
+2. Add an explicit Engine startup mode (`Editor` or `Player`) while keeping default editor startup and external `ProjectSession` policy.
 3. Add `CrescendoPlayer` with `-project` and `-pak` inputs; do not auto-create authoring directories in Player.
-4. Move game-specific FPS/RTS controller selection out of Engine into the executable/project composition layer.
+4. Keep game-specific controller selection in external `ProjectSessionFactory` composition (completed for the public SDK in Phase 4C.2).
 5. Fix teardown and mutation notifications before Player ships: per-instance shutdown state, single Jolt factory owner, physics/network cleanup on entity deletion, and cache refresh after mutation.
 
 **Exit condition:** Player loads one scene, enters Playing state directly, runs without editor code, and shuts down twice safely in a lifecycle test.
@@ -357,7 +358,7 @@ Replace recursive source globs with explicit target source lists and options for
 - `CRESCENDO_ENABLE_KTX` (native Vulkan only)
 - `CRESCENDO_ENABLE_VOXEL`
 - `CRESCENDO_ENABLE_ATMOSPHERE` only after implementation
-- application-owned RTS/FPS gameplay target
+- application-owned gameplay targets supplied by external projects (legacy in-tree gameplay sources archived)
 
 Keep dependencies private unless their types appear in a public header. Remove Ozz, ENet, Jolt, Lua, KTX, xatlas, and ImGui from consumers that disable their owning module.
 

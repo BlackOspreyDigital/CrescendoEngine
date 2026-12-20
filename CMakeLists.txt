@@ -1,16 +1,44 @@
 cmake_minimum_required(VERSION 3.24)
-project("Crescendo SDK")
+project("Crescendo SDK" VERSION 0.1.0 LANGUAGES C CXX)
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 # --- 1. Global Settings & Policies ---
+set(CRESCENDO_SDK_VERSION "${PROJECT_VERSION}")
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-option(CRESCENDO_BUILD_LOCAL_PROJECT "Build Spectra with the local gameplay project" OFF)
+option(CRESCENDO_BUILD_GPU_TESTS "Build display/GPU integration regression tests" OFF)
+option(CRESCENDO_BUILD_SPECTRA "Build the default Spectra executable" ON)
+option(CRESCENDO_BUILD_LEMUR "Build the Lemur standalone tag editor" ON)
+option(CRESCENDO_BUILD_PACKER "Build the CrescendoPacker tool" ON)
+option(CRESCENDO_ENABLE_MARCH_NATIVE "Compile native SDK targets for the build workstation CPU (-march=native and Jolt AVX2)" OFF)
+option(CRESCENDO_DISTRIBUTION_BUILD "Build portable SDK distribution artifacts without Release debug symbols" OFF)
+if(DEFINED BUILD_TESTING)
+    set(_CRESCENDO_BUILD_TESTS_DEFAULT ${BUILD_TESTING})
+else()
+    set(_CRESCENDO_BUILD_TESTS_DEFAULT ON)
+endif()
+option(CRESCENDO_BUILD_TESTS "Build SDK regression tests" ${_CRESCENDO_BUILD_TESTS_DEFAULT})
+if(CRESCENDO_BUILD_TESTS)
+    enable_testing()
+endif()
 
 if(POLICY CMP0177)
   cmake_policy(SET CMP0177 NEW)
+endif()
+
+# Keep workstation source/build paths out of distributed diagnostics and debug
+# information, including third-party targets built in this configure.
+if (NOT EMSCRIPTEN AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options("-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=/crescendo-sdk")
+    add_compile_options("-ffile-prefix-map=${CMAKE_BINARY_DIR}=/crescendo-build")
+    if (NOT CMAKE_CURRENT_BINARY_DIR STREQUAL CMAKE_BINARY_DIR)
+        add_compile_options("-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=/crescendo-build")
+    endif()
 endif()
 
 # --- GLOBAL COMPILER FLAGS ---
@@ -36,19 +64,41 @@ else()
     # Rely on native system packages (e.g., via pacman) for fast desktop builds
     find_package(SDL2 REQUIRED)
     find_package(Vulkan REQUIRED)
+    find_package(glm REQUIRED)
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(LUA REQUIRED lua5.4>=5.4)
+    pkg_check_modules(LUA REQUIRED IMPORTED_TARGET lua5.4>=5.4)
     find_package(Ktx REQUIRED)
 endif()
 
 # Core Physics & Networking
 include(FetchContent)
+# Upstream dependency install rules target the unconditional top-level lib/ and
+# include/ directories; keep SDK-selected artifacts under the config-specific
+# layout and clean upstream extras after installation.
 FetchContent_Declare(JoltPhysics URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.0.0.tar.gz SOURCE_SUBDIR Build)
 set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
 set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
 set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
 set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
 set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
+# Distribution artifacts do not need Jolt's optional debug symbols; local
+# development retains Jolt's default debug-symbol behavior.
+if (CRESCENDO_DISTRIBUTION_BUILD)
+    set(GENERATE_DEBUG_SYMBOLS OFF CACHE BOOL "" FORCE)
+endif()
+# Jolt defaults to AVX2/FMA on the build workstation. Keep the portable SDK
+# baseline SSE2-only unless the caller explicitly opts into native optimization.
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(USE_SSE4_1 ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
+set(USE_SSE4_2 ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
+set(USE_AVX ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
+set(USE_AVX2 ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
+set(USE_AVX512 OFF CACHE BOOL "" FORCE)
+set(USE_LZCNT ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
+set(USE_TZCNT ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
+set(USE_F16C ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
+set(USE_FMADD ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(JoltPhysics)
 
 FetchContent_Declare(enet URL https://github.com/zpl-c/enet/archive/refs/heads/master.tar.gz)
@@ -56,12 +106,81 @@ set(ENET_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(enet)
 
 if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/ozz-animation/CMakeLists.txt")
+    set(ozz_build_tools OFF CACHE BOOL "" FORCE)
+    set(ozz_build_fbx OFF CACHE BOOL "" FORCE)
+    set(ozz_build_gltf OFF CACHE BOOL "" FORCE)
+    set(ozz_build_data OFF CACHE BOOL "" FORCE)
     set(ozz_build_samples OFF CACHE BOOL "" FORCE)
     set(ozz_build_howtos OFF CACHE BOOL "" FORCE)
+    set(ozz_build_tests OFF CACHE BOOL "" FORCE)
+    set(ozz_build_postfix OFF CACHE BOOL "" FORCE)
     add_subdirectory(deps/ozz-animation)
 endif()
 
-# --- 3. CRESCENDO CORE LIBRARY ---
+# Jolt's actual target properties are the source of truth for ABI-affecting
+# definitions and instruction-set options. Export this wrapper so installed
+# consumers receive the build-configured usage requirements.
+add_library(CrescendoJoltRuntime INTERFACE)
+add_library(Crescendo::Jolt ALIAS CrescendoJoltRuntime)
+if (TARGET Jolt)
+    get_target_property(_crescendo_jolt_definitions Jolt INTERFACE_COMPILE_DEFINITIONS)
+    if (_crescendo_jolt_definitions AND NOT _crescendo_jolt_definitions MATCHES "-NOTFOUND$")
+        set_property(TARGET CrescendoJoltRuntime PROPERTY INTERFACE_COMPILE_DEFINITIONS "${_crescendo_jolt_definitions}")
+    endif()
+    get_target_property(_crescendo_jolt_options Jolt INTERFACE_COMPILE_OPTIONS)
+    if (_crescendo_jolt_options AND NOT _crescendo_jolt_options MATCHES "-NOTFOUND$")
+        set_property(TARGET CrescendoJoltRuntime PROPERTY INTERFACE_COMPILE_OPTIONS "${_crescendo_jolt_options}")
+    endif()
+endif()
+target_include_directories(CrescendoJoltRuntime INTERFACE
+    $<BUILD_INTERFACE:${joltphysics_SOURCE_DIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_link_libraries(CrescendoJoltRuntime INTERFACE
+    $<BUILD_INTERFACE:Jolt>
+    $<INSTALL_INTERFACE:Crescendo::JoltLibrary>
+)
+set_target_properties(CrescendoJoltRuntime PROPERTIES EXPORT_NAME Jolt)
+
+# --- 3. CENTRALIZED IMGUI RUNTIME ---
+set(IMGUI_SOURCES
+    deps/imgui/imgui.cpp
+    deps/imgui/imgui_draw.cpp
+    deps/imgui/imgui_tables.cpp
+    deps/imgui/imgui_widgets.cpp
+    deps/imgui/ImGuizmo.cpp
+    deps/imgui/backends/imgui_impl_sdl2.cpp
+)
+
+if (EMSCRIPTEN)
+    list(APPEND IMGUI_SOURCES deps/imgui/backends/imgui_impl_wgpu.cpp)
+else()
+    list(APPEND IMGUI_SOURCES deps/imgui/backends/imgui_impl_vulkan.cpp)
+endif()
+
+add_library(CrescendoImGui STATIC ${IMGUI_SOURCES})
+add_library(Crescendo::ImGui ALIAS CrescendoImGui)
+target_compile_features(CrescendoImGui PUBLIC cxx_std_17)
+target_include_directories(CrescendoImGui PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/backends>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/crescendo/third_party/imgui>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/crescendo/third_party/imgui/backends>
+)
+set_target_properties(CrescendoImGui PROPERTIES EXPORT_NAME ImGui)
+if (EMSCRIPTEN)
+    target_compile_options(CrescendoImGui PRIVATE
+        -pthread
+        --use-port=emdawnwebgpu
+        -Wno-nontrivial-memcall
+        -Wno-deprecated-pragma
+        -sUSE_SDL=2
+    )
+else()
+    target_link_libraries(CrescendoImGui PUBLIC SDL2::SDL2 Vulkan::Vulkan)
+endif()
+
+# --- 4. CRESCENDO CORE LIBRARY ---
 # We compile the engine as a library so multiple tools can link it without recompiling.
 file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS
     "src/core/*.cpp" 
@@ -95,23 +214,34 @@ else()
 endif()
 
 add_library(CrescendoCore STATIC ${CORE_SOURCES})
+add_library(Crescendo::Core ALIAS CrescendoCore)
+target_compile_features(CrescendoCore PUBLIC cxx_std_17)
 
-# Target-specific includes (No more global includes leaking)
-target_include_directories(CrescendoCore PUBLIC 
+# Public headers are under include/crescendo; required third-party public
+# include paths are propagated explicitly. Source-tree implementation paths
+# remain PRIVATE to CrescendoCore.
+target_include_directories(CrescendoCore PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${joltphysics_SOURCE_DIR}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+target_include_directories(CrescendoCore SYSTEM PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/deps>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/crescendo/vendor>
+)
+target_include_directories(CrescendoCore PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/src 
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-    SYSTEM ${CMAKE_CURRENT_SOURCE_DIR}/deps/sol/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/deps/sol/include
     ${CMAKE_CURRENT_SOURCE_DIR}/deps/tinygltf
     ${CMAKE_CURRENT_SOURCE_DIR}/deps/json
     ${CMAKE_CURRENT_SOURCE_DIR}/deps/stb
-    ${CMAKE_CURRENT_SOURCE_DIR}/modules/gltf 
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/gltf
     ${CMAKE_CURRENT_SOURCE_DIR}/modules/image
     ${enet_SOURCE_DIR}/include
-    ${joltphysics_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/deps/ozz-animation/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui 
-    ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/backends
+    ${CMAKE_CURRENT_SOURCE_DIR}/modules/ktx
+    ${LUA_INCLUDE_DIRS}
 )
 
 target_compile_definitions(CrescendoCore PUBLIC 
@@ -133,126 +263,265 @@ if (EMSCRIPTEN)
         -Wno-deprecated-pragma
     )
     target_compile_definitions(CrescendoCore PUBLIC SOL_USING_CXX_LUA=1)
-    target_include_directories(CrescendoCore PUBLIC ${glm_SOURCE_DIR} ${vulkan_headers_SOURCE_DIR}/include ${lua_SOURCE_DIR})
+    target_include_directories(CrescendoCore PUBLIC ${glm_SOURCE_DIR} ${vulkan_headers_SOURCE_DIR}/include)
+    target_include_directories(CrescendoCore PRIVATE ${lua_SOURCE_DIR})
 else()
-    target_compile_options(CrescendoCore PRIVATE -march=native -Wall)
-    target_include_directories(CrescendoCore PUBLIC ${SDL2_INCLUDE_DIRS} ${Vulkan_INCLUDE_DIRS} ${LUA_INCLUDE_DIRS} ${CMAKE_CURRENT_SOURCE_DIR}/modules/ktx)
-    target_link_libraries(CrescendoCore PUBLIC ${LUA_LIBRARIES} SDL2::SDL2 SDL2_image Vulkan::Vulkan dl ktx)
+    set(_crescendo_native_compile_options -Wall)
+    if (CRESCENDO_ENABLE_MARCH_NATIVE AND NOT MSVC)
+        list(APPEND _crescendo_native_compile_options -march=native)
+    endif()
+    target_compile_options(CrescendoCore PRIVATE ${_crescendo_native_compile_options})
+    target_link_libraries(CrescendoCore PUBLIC SDL2::SDL2 Vulkan::Vulkan glm::glm)
+    target_link_libraries(CrescendoCore PRIVATE PkgConfig::LUA KTX::ktx ${CMAKE_DL_LIBS})
 endif()
 
-target_link_libraries(CrescendoCore PUBLIC Threads::Threads Jolt enet_static ozz_animation ozz_base)
-
-
-# --- 4. EXECUTABLE TARGETS (The SDK Suite) ---
-
-set(IMGUI_SOURCES 
-    deps/imgui/imgui.cpp 
-    deps/imgui/imgui_draw.cpp 
-    deps/imgui/imgui_tables.cpp 
-    deps/imgui/imgui_widgets.cpp
-    deps/imgui/ImGuizmo.cpp
-    deps/imgui/backends/imgui_impl_sdl2.cpp
+target_link_libraries(CrescendoCore PUBLIC
+    Threads::Threads
+    CrescendoJoltRuntime
+    Crescendo::ImGui
 )
+target_link_libraries(CrescendoCore PRIVATE
+    $<BUILD_INTERFACE:enet_static> $<INSTALL_INTERFACE:Crescendo::Enet>
+    $<BUILD_INTERFACE:ozz_animation> $<INSTALL_INTERFACE:Crescendo::OzzAnimation>
+    $<BUILD_INTERFACE:ozz_base> $<INSTALL_INTERFACE:Crescendo::OzzBase>
+)
+set_target_properties(CrescendoCore PROPERTIES EXPORT_NAME Core)
 
-if (EMSCRIPTEN)
-    list(APPEND IMGUI_SOURCES deps/imgui/backends/imgui_impl_wgpu.cpp)
-else()
-    list(APPEND IMGUI_SOURCES deps/imgui/backends/imgui_impl_vulkan.cpp)
-endif()
+# --- 5. REUSABLE SPECTRA HOST ---
+# RunSpectra lives here without a main function so external gameplay hosts can
+# provide their own entry point and ProjectSessionFactory.
+add_library(CrescendoSpectraHost STATIC src/main.cpp)
+add_library(Crescendo::SpectraHost ALIAS CrescendoSpectraHost)
+target_compile_features(CrescendoSpectraHost PUBLIC cxx_std_17)
+target_link_libraries(CrescendoSpectraHost PUBLIC Crescendo::Core)
+target_include_directories(CrescendoSpectraHost PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+set_target_properties(CrescendoSpectraHost PROPERTIES EXPORT_NAME SpectraHost)
 
-# [ SPECTRA - 3D WORLD EDITOR ] (Runs the full game engine runtime)
-add_executable(Spectra src/main.cpp ${IMGUI_SOURCES})
-target_link_libraries(Spectra PRIVATE CrescendoCore)
-target_include_directories(Spectra PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/backends)
 
-if (CRESCENDO_BUILD_LOCAL_PROJECT)
-    if (EMSCRIPTEN)
-        message(FATAL_ERROR "The local gameplay project requires native Spectra")
-    endif()
-    if (NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/controllers/CMakeLists.txt")
-        message(FATAL_ERROR "The local gameplay project is not available in this checkout")
-    endif()
-    add_subdirectory(src/controllers)
-    target_link_libraries(Spectra PRIVATE CrescendoLocalProject)
-else()
-    target_sources(Spectra PRIVATE src/SpectraEntry.cpp)
-endif()
+# --- 6. EXECUTABLE TARGETS (The SDK Suite) ---
 
-if (EMSCRIPTEN)
-    set_target_properties(Spectra PROPERTIES SUFFIX ".html")
-    
-    # 1. ADDED THIS: Expose the WebGPU and SDL2 ports during Spectra's COMPILATION phase
-    target_compile_options(Spectra PRIVATE 
-        "-pthread" 
-        "--use-port=emdawnwebgpu" 
-        "-sUSE_SDL=2"
-    )
-
-    # 2. Existing LINK options (with the legacy -sDEFAULT_TO_CXX=1 removed to prevent warnings)
-    target_link_options(Spectra PRIVATE 
-        "-pthread" "-sPTHREAD_POOL_SIZE=8"
-        "--use-port=emdawnwebgpu" "-sUSE_SDL=2"
-        "--shell-file" "${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/examples/libs/emscripten/shell_minimal.html"
-        "-sALLOW_MEMORY_GROWTH=1" "-sINITIAL_MEMORY=134217728"
-        "-sSTACK_SIZE=5242880" "-sEXIT_RUNTIME=0" "-sASYNCIFY" "-g3"
-    )
-else()
+if (NOT EMSCRIPTEN)
     # Keep one native runtime tree, including with multi-config generators.
     set(sdk_runtime_dir "$<1:${CMAKE_CURRENT_BINARY_DIR}/bin>")
-    set_target_properties(Spectra PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
-    set(engine_config "${sdk_runtime_dir}/conf/engine_settings.toml")
-    add_custom_command(
-        OUTPUT "${engine_config}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${sdk_runtime_dir}/conf"
-        COMMAND ${CMAKE_COMMAND} -E copy
-            "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml" "${engine_config}"
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml"
-        VERBATIM
-    )
-
     find_program(GLSLC_EXECUTABLE glslc REQUIRED)
     file(GLOB SHADER_FILES CONFIGURE_DEPENDS "src/shaders/*.vert" "src/shaders/*.frag" "src/shaders/*.comp")
     file(GLOB SHADER_HEADERS CONFIGURE_DEPENDS "src/shaders/*.glsl")
+    set(CRESCENDO_RUNTIME_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/crescendo_runtime/shaders")
+    set(CRESCENDO_RUNTIME_SHADER_OUTPUTS "")
     foreach(SHADER ${SHADER_FILES})
         get_filename_component(SHADER_NAME ${SHADER} NAME)
-        set(SPV_FILE "${sdk_runtime_dir}/shaders/${SHADER_NAME}.spv")
+        set(SPV_FILE "${CRESCENDO_RUNTIME_SHADER_DIR}/${SHADER_NAME}.spv")
         add_custom_command(
             OUTPUT "${SPV_FILE}"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "${sdk_runtime_dir}/shaders"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${CRESCENDO_RUNTIME_SHADER_DIR}"
             COMMAND ${GLSLC_EXECUTABLE} "${SHADER}" -o "${SPV_FILE}"
             DEPENDS ${SHADER} ${SHADER_HEADERS}
             VERBATIM
         )
-        list(APPEND SPECTRA_SHADERS ${SPV_FILE})
+        list(APPEND CRESCENDO_RUNTIME_SHADER_OUTPUTS "${SPV_FILE}")
     endforeach()
-    add_custom_target(SpectraResources DEPENDS "${engine_config}" ${SPECTRA_SHADERS})
-    add_dependencies(Spectra SpectraResources)
+    add_custom_target(CrescendoRuntimeShaders ALL DEPENDS ${CRESCENDO_RUNTIME_SHADER_OUTPUTS})
+    # Compatibility target: callers that depend on SpectraResources still get
+    # the SDK shader build, while executable targets stage resources with the
+    # reusable helper below.
+    add_custom_target(SpectraResources DEPENDS CrescendoRuntimeShaders)
+    set_property(GLOBAL PROPERTY CRESCENDO_RUNTIME_SHADER_OUTPUTS "${CRESCENDO_RUNTIME_SHADER_OUTPUTS}")
+    set_property(GLOBAL PROPERTY CRESCENDO_ENGINE_CONFIG_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml")
+
+    function(crescendo_add_runtime_resources target)
+        if (NOT TARGET "${target}")
+            message(FATAL_ERROR "crescendo_add_runtime_resources: unknown target '${target}'")
+        endif()
+        get_target_property(_crescendo_target_type "${target}" TYPE)
+        if (NOT _crescendo_target_type STREQUAL "EXECUTABLE")
+            message(FATAL_ERROR "crescendo_add_runtime_resources: target '${target}' must be an executable")
+        endif()
+        get_property(_crescendo_shader_outputs GLOBAL PROPERTY CRESCENDO_RUNTIME_SHADER_OUTPUTS)
+        get_property(_crescendo_config_source GLOBAL PROPERTY CRESCENDO_ENGINE_CONFIG_SOURCE)
+        add_dependencies("${target}" CrescendoRuntimeShaders)
+        set(_crescendo_link_depends ${_crescendo_shader_outputs} "${_crescendo_config_source}")
+        set_property(TARGET "${target}" APPEND PROPERTY LINK_DEPENDS ${_crescendo_link_depends})
+        set(_crescendo_stage_commands
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/shaders"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/conf"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_crescendo_config_source}" "$<TARGET_FILE_DIR:${target}>/conf/engine_settings.toml"
+        )
+        foreach(_crescendo_spv IN LISTS _crescendo_shader_outputs)
+            get_filename_component(_crescendo_spv_name "${_crescendo_spv}" NAME)
+            list(APPEND _crescendo_stage_commands
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_crescendo_spv}" "$<TARGET_FILE_DIR:${target}>/shaders/${_crescendo_spv_name}"
+            )
+        endforeach()
+        add_custom_command(TARGET "${target}" POST_BUILD ${_crescendo_stage_commands} VERBATIM)
+    endfunction()
 endif()
+
+# [ SPECTRA - 3D WORLD EDITOR ] (Runs the full game engine runtime)
+if (CRESCENDO_BUILD_SPECTRA)
+    add_executable(Spectra)
+    target_link_libraries(Spectra PRIVATE Crescendo::SpectraHost)
+    target_sources(Spectra PRIVATE src/SpectraEntry.cpp)
+
+    if (EMSCRIPTEN)
+        set_target_properties(Spectra PROPERTIES SUFFIX ".html")
+        target_compile_options(Spectra PRIVATE
+            "-pthread"
+            "--use-port=emdawnwebgpu"
+            "-sUSE_SDL=2"
+        )
+        target_link_options(Spectra PRIVATE
+            "-pthread" "-sPTHREAD_POOL_SIZE=8"
+            "--use-port=emdawnwebgpu" "-sUSE_SDL=2"
+            "--shell-file" "${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/examples/libs/emscripten/shell_minimal.html"
+            "-sALLOW_MEMORY_GROWTH=1" "-sINITIAL_MEMORY=134217728"
+            "-sSTACK_SIZE=5242880" "-sEXIT_RUNTIME=0" "-sASYNCIFY" "-g3"
+        )
+    else()
+        set_target_properties(Spectra PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+        crescendo_add_runtime_resources(Spectra)
+    endif()
+endif()
+
 # [ DESKTOP ONLY SDK TOOLS ]
 if (NOT EMSCRIPTEN)
     # [ LEMUR - STANDALONE TAG EDITOR ]
-    # Lemur uses SDL_Renderer for a lightweight Guerilla workflow (Zero Vulkan/Jolt overhead)
-    set(LEMUR_IMGUI_SOURCES
-        deps/imgui/imgui.cpp
-        deps/imgui/imgui_draw.cpp
-        deps/imgui/imgui_tables.cpp
-        deps/imgui/imgui_widgets.cpp
-        deps/imgui/backends/imgui_impl_sdl2.cpp
-        deps/imgui/backends/imgui_impl_sdlrenderer2.cpp
-    )
-
-    add_executable(Lemur src/tools/lemur/main.cpp src/IO/VirtualFileSystem.cpp ${LEMUR_IMGUI_SOURCES})
-    target_include_directories(Lemur PRIVATE 
-        ${CMAKE_CURRENT_SOURCE_DIR}
-        ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui 
-        ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/backends
-        ${CMAKE_CURRENT_SOURCE_DIR}/deps/json
-        ${SDL2_INCLUDE_DIRS}
-    )
-    target_link_libraries(Lemur PRIVATE SDL2::SDL2)
+    # Lemur keeps its independent SDL_Renderer ImGui backend.
+    if (CRESCENDO_BUILD_LEMUR)
+        set(LEMUR_IMGUI_SOURCES
+            deps/imgui/imgui.cpp
+            deps/imgui/imgui_draw.cpp
+            deps/imgui/imgui_tables.cpp
+            deps/imgui/imgui_widgets.cpp
+            deps/imgui/backends/imgui_impl_sdl2.cpp
+            deps/imgui/backends/imgui_impl_sdlrenderer2.cpp
+        )
+        add_executable(Lemur src/tools/lemur/main.cpp src/IO/VirtualFileSystem.cpp ${LEMUR_IMGUI_SOURCES})
+        target_include_directories(Lemur PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui
+            ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/backends
+            ${CMAKE_CURRENT_SOURCE_DIR}/deps/json
+            ${SDL2_INCLUDE_DIRS}
+        )
+        target_link_libraries(Lemur PRIVATE SDL2::SDL2)
+        set_target_properties(Lemur PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    endif()
 
     # [ CRESCENDO PACKER - VFS COMPILER ]
-    add_executable(CrescendoPacker src/tools/CrescendoPacker.cpp)
-    target_link_libraries(CrescendoPacker PRIVATE CrescendoCore)
-    set_target_properties(Lemur CrescendoPacker PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    if (CRESCENDO_BUILD_PACKER)
+        add_executable(CrescendoPacker src/tools/CrescendoPacker.cpp)
+        target_link_libraries(CrescendoPacker PRIVATE Crescendo::Core)
+        target_include_directories(CrescendoPacker PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        set_target_properties(CrescendoPacker PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    endif()
+endif()
+
+# --- 7. TESTS ---
+if (CRESCENDO_BUILD_TESTS AND NOT EMSCRIPTEN)
+    add_subdirectory(tests)
+endif()
+
+# --- 8. INSTALLATION (Native Linux SDK) ---
+if (NOT EMSCRIPTEN)
+    set(CRESCENDO_INSTALL_CMAKE_DIR "${CMAKE_INSTALL_LIBDIR}/cmake/Crescendo")
+    set(CRESCENDO_INSTALL_LICENSE_DIR "${CMAKE_INSTALL_DATADIR}/crescendo/licenses")
+    set(CRESCENDO_INSTALL_DOC_DIR "${CMAKE_INSTALL_DATADIR}/doc/crescendo")
+    set(CRESCENDO_INSTALL_RESOURCE_DIR "${CMAKE_INSTALL_DATADIR}/crescendo")
+    set(CRESCENDO_INSTALL_LIB_DIR "${CMAKE_INSTALL_LIBDIR}/crescendo/$<CONFIG>")
+
+    install(TARGETS CrescendoCore CrescendoImGui CrescendoSpectraHost
+        EXPORT CrescendoTargets
+        ARCHIVE DESTINATION "${CRESCENDO_INSTALL_LIB_DIR}"
+        LIBRARY DESTINATION "${CRESCENDO_INSTALL_LIB_DIR}"
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}/$<CONFIG>"
+    )
+    install(TARGETS CrescendoJoltRuntime
+        EXPORT CrescendoTargets
+    )
+    install(EXPORT CrescendoTargets
+        NAMESPACE Crescendo::
+        FILE CrescendoTargets.cmake
+        DESTINATION "${CRESCENDO_INSTALL_CMAKE_DIR}"
+    )
+
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CrescendoConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/CrescendoConfig.cmake"
+        INSTALL_DESTINATION "${CRESCENDO_INSTALL_CMAKE_DIR}"
+        PATH_VARS CMAKE_INSTALL_INCLUDEDIR CMAKE_INSTALL_LIBDIR CMAKE_INSTALL_DATADIR
+    )
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/CrescendoConfigVersion.cmake"
+        VERSION "${CRESCENDO_SDK_VERSION}"
+        COMPATIBILITY SameMajorVersion
+    )
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/CrescendoConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/CrescendoConfigVersion.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CrescendoRuntimeResources.cmake"
+        DESTINATION "${CRESCENDO_INSTALL_CMAKE_DIR}"
+    )
+
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/include/crescendo/"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/crescendo"
+        FILES_MATCHING PATTERN "*.hpp"
+    )
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/deps/vk_mem_alloc.h"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/crescendo/vendor"
+    )
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/crescendo/third_party/imgui"
+        FILES_MATCHING PATTERN "*.h"
+    )
+    install(DIRECTORY "${joltphysics_SOURCE_DIR}/Jolt/"
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/Jolt"
+        FILES_MATCHING PATTERN "*.h" PATTERN "*.inl"
+    )
+
+    install(DIRECTORY "${CRESCENDO_RUNTIME_SHADER_DIR}/"
+        DESTINATION "${CRESCENDO_INSTALL_RESOURCE_DIR}/shaders"
+        FILES_MATCHING PATTERN "*.spv"
+    )
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml"
+        DESTINATION "${CRESCENDO_INSTALL_RESOURCE_DIR}/conf"
+    )
+
+    install(FILES "$<TARGET_FILE:Jolt>" DESTINATION "${CRESCENDO_INSTALL_LIB_DIR}" RENAME "libJolt.a")
+    install(FILES "$<TARGET_FILE:enet_static>" DESTINATION "${CRESCENDO_INSTALL_LIB_DIR}" RENAME "libenet.a")
+    install(FILES "$<TARGET_FILE:ozz_animation>" DESTINATION "${CRESCENDO_INSTALL_LIB_DIR}" RENAME "libozz_animation.a")
+    install(FILES "$<TARGET_FILE:ozz_base>" DESTINATION "${CRESCENDO_INSTALL_LIB_DIR}" RENAME "libozz_base.a")
+
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/README.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/SDK_DISTRIBUTION.md"
+        DESTINATION "${CRESCENDO_INSTALL_DOC_DIR}"
+    )
+    install(FILES
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/THIRD_PARTY_NOTICES.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/THIRD_PARTY_LICENSES.md"
+        DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}"
+    )
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+        DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}" RENAME "Crescendo-LICENSE.txt")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/LICENSE.txt"
+        DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}" RENAME "imgui-LICENSE.txt")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/deps/ozz-animation/LICENSE.md"
+        DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}" RENAME "ozz-animation-LICENSE.md")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/deps/sol/LICENSE.txt"
+        DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}" RENAME "sol-LICENSE.txt")
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/deps/gli/manual.md"
+        DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}" RENAME "gli-LICENSE.md")
+    install(FILES "${joltphysics_SOURCE_DIR}/LICENSE"
+        DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}" RENAME "jolt-LICENSE.txt")
+    install(FILES "${enet_SOURCE_DIR}/LICENSE"
+        DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}" RENAME "enet-LICENSE.txt")
+    install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CrescendoInstallCleanup.cmake")
 endif()

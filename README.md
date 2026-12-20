@@ -46,6 +46,8 @@ These systems are at different stages of maturity. Experimental integrations sho
 
 ## The Crescendo SDK
 
+For native Linux installation, `find_package(Crescendo CONFIG REQUIRED)` consumption, runtime resource staging, dependency requirements, and CPU/compatibility notes, see [docs/SDK_DISTRIBUTION.md](docs/SDK_DISTRIBUTION.md).
+
 Crescendo is growing beyond the runtime into an ecosystem of tools for programmers, artists and game developers.
 
 | Tool | Purpose | Status |
@@ -222,7 +224,7 @@ Initialize dependencies with `git submodule update --init --recursive`. For a na
 
 Native executables go in the build directory's `bin/`. To run Spectra elsewhere, keep `shaders/` and `conf/` beside the executable, or set `CRESCENDO_ENGINE_ROOT` to the absolute directory that contains them. Engine resources never fall back to the working directory. On Linux, editor layouts and audio previews use `$XDG_CONFIG_HOME/crescendo` and `$XDG_CACHE_HOME/crescendo`, defaulting to `~/.config/crescendo` and `~/.cache/crescendo`.
 
-For an evidence-based overview of the present architecture, its strengths, limitations and migration priorities, see [the architecture audit](docs/ARCHITECTURE_AUDIT.md). Contributor and coding-agent guidance is maintained in [AGENTS.md](AGENTS.md).
+For the historical pre-SDK architecture audit and migration analysis, see [the architecture audit](docs/ARCHITECTURE_AUDIT.md). Current installation and consumption guidance is in [docs/SDK_DISTRIBUTION.md](docs/SDK_DISTRIBUTION.md). Contributor and coding-agent guidance is maintained in [AGENTS.md](AGENTS.md).
 
 ## Why Crescendo?
 

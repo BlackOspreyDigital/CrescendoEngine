@@ -87,6 +87,23 @@ namespace {
         }
     }
 
+    void DrawSpawnMarker(const CBaseEntity& spawn, const Camera& camera, const glm::mat4& view,
+                         const glm::mat4& projection, ImVec2 pos, ImVec2 size, ImVec4 color) {
+        const glm::vec3 relative = glm::vec3(spawn.origin - camera.Position);
+        const glm::vec4 clip = projection * view * glm::vec4(relative, 1.0f);
+        if (clip.w <= 0.0001f) return;
+        const glm::vec3 ndc = glm::vec3(clip) / clip.w;
+        if (ndc.z < -1.0f || ndc.z > 1.0f) return;
+        const ImVec2 center(pos.x + (0.5f + 0.5f * ndc.x) * size.x,
+                            pos.y + (0.5f - 0.5f * ndc.y) * size.y);
+        ImDrawList* draw = ImGui::GetWindowDrawList();
+        const ImU32 tint = ImGui::ColorConvertFloat4ToU32(color);
+        constexpr float radius = 9.0f;
+        draw->AddLine(ImVec2(center.x - radius, center.y), ImVec2(center.x + radius, center.y), tint, 2.0f);
+        draw->AddLine(ImVec2(center.x, center.y - radius), ImVec2(center.x, center.y + radius), tint, 2.0f);
+        draw->AddCircle(center, radius, tint, 12, 1.5f);
+    }
+
     void DrawLightGuide(const CBaseEntity& light, const Camera& camera, const glm::mat4& view,
                         ImVec2 pos, ImVec2 size, ImVec4 color) {
         const glm::vec3 origin(light.origin - camera.Position);
@@ -440,11 +457,10 @@ namespace {
         ImGui::EndCombo();
     }
 
-    void EditorUI::SetProjectRoot(const std::string& root) {
+    void EditorUI::PrepareProjectChange() {
+        CancelTerrainStroke();
         ResetEditHistory();
-        projectRoot = root;
-        assetRoot = root.empty() ? std::filesystem::path{} : std::filesystem::path(root) / "assets";
-        currentAssetDirectory = assetRoot;
+        historyScene = nullptr;
         treeAssetPath[0] = '\0';
         activeTagPath.clear();
         activeTagData.clear();
@@ -453,9 +469,18 @@ namespace {
         selectedMaterialPreset = -1;
         materialPresetName[0] = '\0';
         materialLibraryStatus.clear();
+        materialTexturePath[0] = '\0';
+        materialTextureError = nullptr;
         retroSettingsError = shadowSettingsError = false;
         pendingRetroHeight = 0;
         textureFilteringError = nullptr;
+    }
+
+    void EditorUI::SetProjectRoot(const std::string& root) {
+        PrepareProjectChange();
+        projectRoot = root;
+        assetRoot = root.empty() ? std::string{} : "project://assets";
+        currentAssetDirectory = assetRoot;
     }
 
     void EditorUI::ResetEditHistory() {
@@ -720,18 +745,12 @@ namespace {
             }
 
             if (ImGui::MenuItem("Player Spawn Point")) {
-                size_t priorCount = scene->entities.size();
-
-                Crescendo::AssetLoader::loadModel(rendererRef, "assets/systemsymbols/playerspawner.glb", scene);
-
-                if (scene->entities.size() > priorCount) {
-                    CBaseEntity* spawner = scene->entities[priorCount];
-
-                    spawner->targetName = "SpawnPoint";
-                    spawner->origin = camera.Position + glm::dvec3(camera.Front * 5.0f);
-
-                    selectedObjectIndex = priorCount; // Auto-select in inspector
-                }
+                CBaseEntity* spawner = scene->CreateEntity("spawn_point");
+                spawner->targetName = "SpawnPoint";
+                spawner->origin = camera.Position + glm::dvec3(camera.Front * 5.0f);
+                spawner->scale = glm::vec3(1.0f);
+                selectedObjectIndex = spawner->index;
+                mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
             }
 
             if (project && engineState == EngineState::Editor) {
@@ -772,15 +791,16 @@ namespace {
         }
         ImGui::DockSpaceOverViewport(dockSpaceId, mainViewport, ImGuiDockNodeFlags_PassthruCentralNode);
 
+        const std::string dialogDirectory = projectRoot.empty() ? std::string(".") : projectRoot;
         const auto loadSky = [&]() {
-            auto selection = pfd::open_file("Load Sky", ".", {"HDR Files", "*.hdr"}).result();
+            auto selection = pfd::open_file("Load Sky", dialogDirectory, {"HDR Files", "*.hdr"}).result();
             if (!selection.empty()) rendererRef->loadSkybox(selection[0], scene);
         };
 
         if (ImGui::BeginMainMenuBar()) {
             if (ImGui::BeginMenu("File")) {
                 if (ImGui::MenuItem("Import Model")) {
-                    auto selection = pfd::open_file("Select a file", ".", std::vector<std::string>{ "All Models", "*.obj *.gltf *.glb", "GLTF", "*.gltf *.glb", "OBJ", "*.obj" }).result();
+                    auto selection = pfd::open_file("Select a file", dialogDirectory, std::vector<std::string>{ "All Models", "*.obj *.gltf *.glb", "GLTF", "*.gltf *.glb", "OBJ", "*.obj" }).result();
                     
                     if (!selection.empty() && rendererRef) {
                         std::string path = selection[0];
@@ -793,7 +813,7 @@ namespace {
                 // Save Project
                 if (ImGui::MenuItem("Save Project", "Ctrl+S")) {
                     // Use pfd::save_file instead of open_file, and declare the 'destination' string!
-                    std::string destination = pfd::save_file("Choose file", ".", std::vector<std::string>{ "JSON Files", "*.json" }).result();
+                    std::string destination = pfd::save_file("Choose file", dialogDirectory, std::vector<std::string>{ "JSON Files", "*.json" }).result();
                     
                     if (!destination.empty()) {
                         // Ensure it ends in json
@@ -806,10 +826,14 @@ namespace {
 
                 // Load Project
                 if (ImGui::MenuItem("Load Project", "Ctrl+O", false, engineState == EngineState::Editor)) {
-                    auto selection = pfd::open_file("Load Project", ".", std::vector<std::string>{ "JSON Map Files", "*.json" }).result();
-                    if (!selection.empty()) {
-                        projectFrame.request = {ProjectRequest::Action::Open, std::move(selection[0])};
-                    }
+        auto selection = pfd::open_file("Load Project", dialogDirectory, std::vector<std::string>{ "JSON Map Files", "*.json" }).result();
+        if (!selection.empty()) {
+            const std::string selectedScene = selection[0];
+            std::string selectedRoot = VirtualFileSystem::DiscoverProjectRootForScene(selectedScene);
+            if (!projectRoot.empty() && VirtualFileSystem::IsPathContained(projectRoot, selectedScene))
+                selectedRoot = projectRoot;
+            projectFrame.request = {ProjectRequest::Action::Open, selectedScene, selectedRoot};
+        }
                 }
 
                 ImGui::Separator();
@@ -825,7 +849,7 @@ namespace {
 
                 if (ImGui::MenuItem("Close Project", nullptr, false,
                                     engineState == EngineState::Editor && !projectRoot.empty())) {
-                    projectFrame.request = {ProjectRequest::Action::Close, {}};
+                    projectFrame.request = {ProjectRequest::Action::Close, {}, {}};
                 }
 
                 if (ImGui::MenuItem("Exit", "Alt+F4")) {
@@ -906,28 +930,51 @@ namespace {
         const bool isPlaying = engineState == EngineState::Playing;
         const bool isPaused = engineState == EngineState::Paused;
         const bool isStopped = engineState == EngineState::Editor;
+        const ImVec2 stateButtonSize(82.0f, 0.0f);
 
+        // Play / Resume: starts from the editor, resumes from Pause, and is an
+        // active-state indicator while the simulation is already running.
         if (isPlaying) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
-        if (ImGui::Button(isPlaying ? "Playing" : "Play")) {
+        ImGui::BeginDisabled(isPlaying);
+        if (ImGui::Button(isPlaying ? "Playing" : (isPaused ? "Resume" : "Play"), stateButtonSize)) {
             engineState = EngineState::Playing;
+            showPauseMenu = false;
         }
+        ImGui::EndDisabled();
         if (isPlaying) ImGui::PopStyleColor();
-        ImGui::SameLine();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(isPlaying ? "Simulation running"
+                : (isPaused ? "Resume simulation (Esc)" : "Start simulation"));
+        }
+        ImGui::SameLine(0.0f, 4.0f);
 
+        // Pause: only changes state while playing; the active highlight marks
+        // the paused state.
         if (isPaused) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
-        ImGui::BeginDisabled(isStopped);
-        if (ImGui::Button("Pause")) {
+        ImGui::BeginDisabled(isStopped || isPaused);
+        if (ImGui::Button("Pause", stateButtonSize)) {
             engineState = EngineState::Paused;
+            showPauseMenu = true;
         }
         ImGui::EndDisabled();
         if (isPaused) ImGui::PopStyleColor();
-        ImGui::SameLine();
-
-        if (isStopped) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
-        if (ImGui::Button("Stop")) {
-            engineState = EngineState::Editor;
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(isPaused ? "Simulation paused (Esc to resume)" : "Pause simulation (Esc)");
         }
+        ImGui::SameLine(0.0f, 4.0f);
+
+        // Stop: returns to the editor; active highlight marks the stopped state.
+        if (isStopped) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
+        ImGui::BeginDisabled(isStopped);
+        if (ImGui::Button("Stop", stateButtonSize)) {
+            engineState = EngineState::Editor;
+            showPauseMenu = false;
+        }
+        ImGui::EndDisabled();
         if (isStopped) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip(isStopped ? "Simulation stopped" : "Stop and return to editor");
+        }
 
         ImGui::End();
         ImGui::PopStyleColor();
@@ -1066,6 +1113,12 @@ namespace {
             
             // 2. Feed ImGuizmo a localized projection matrix to prevent 32-bit jitter
             glm::mat4 gizmoProj = glm::perspective(glm::radians(camera.fov), aspect, 1000.0f, 0.1f);
+            for (CBaseEntity* entity : scene->entities) {
+                if (!entity || entity->className != "spawn_point") continue;
+                DrawSpawnMarker(*entity, camera, view, gizmoProj, viewportPos, viewportSize,
+                                entity->index == selectedObjectIndex ? themePalette.selected
+                                                                     : themePalette.primaryText);
+            }
             
             if (selectedObjectIndex >= 0 && selectedObjectIndex < (int)scene->entities.size()) {
                 CBaseEntity* ent = scene->entities[selectedObjectIndex];
@@ -1706,12 +1759,16 @@ namespace {
         // Top bar for navigation
         if (currentAssetDirectory != assetRoot) {
             if (ImGui::Button("Back")) {
-                currentAssetDirectory = currentAssetDirectory.parent_path();
+                const auto slash = currentAssetDirectory.rfind('/');
+                if (slash == std::string::npos || slash < std::string("project://").size())
+                    currentAssetDirectory = assetRoot;
+                else
+                    currentAssetDirectory.erase(slash);
             }
             ImGui::SameLine();
         }
         if (projectRoot.empty()) ImGui::TextDisabled("No project open");
-        else ImGui::TextUnformatted(currentAssetDirectory.string().c_str());
+        else ImGui::TextUnformatted(currentAssetDirectory.c_str());
         ImGui::Separator();
 
         // Calculate a responsive grid
@@ -1723,13 +1780,13 @@ namespace {
         int columnCount = (int)(panelWidth / cellSize);
         if (columnCount < 1) columnCount = 1;
 
-        std::error_code assetError;
+        std::string assetError;
         if (!currentAssetDirectory.empty() && ImGui::BeginTable("AssetBrowserGrid", columnCount)) {
-            auto entries = std::filesystem::directory_iterator(currentAssetDirectory, assetError);
+            const auto entries = VirtualFileSystem::Get().ListDirectory(currentAssetDirectory, false, &assetError);
             for (const auto& directoryEntry : entries) {
                 ImGui::TableNextColumn();
                 
-                const auto& path = directoryEntry.path();
+                const auto& path = directoryEntry.physicalPath;
                 std::string filenameString = path.filename().string();
                 
                 ImGui::PushID(filenameString.c_str());
@@ -1738,7 +1795,7 @@ namespace {
                 bool isModel = false;
 
                 // --- 1. DETERMINE THE CORRECT ICON ---
-                if (directoryEntry.is_directory()) {
+                if (directoryEntry.isDirectory) {
                     displayIcon = icons.folderIcon;
                 } else {
                     std::string ext = path.extension().string();
@@ -1762,15 +1819,15 @@ namespace {
                 }
 
                 // --- 2. DRAW THE THUMBNAIL BUTTON ---
-                if (directoryEntry.is_directory()) {
+                if (directoryEntry.isDirectory) {
                     ImGui::PushStyleColor(ImGuiCol_Button, WithAlpha(themePalette.background, 0.0f));
                     
                     if (icons.folderIcon) {
                         if (ImGui::ImageButton("##folder", (ImTextureID)icons.folderIcon, ImVec2(thumbnailSize, thumbnailSize))) {
-                            currentAssetDirectory /= path.filename();
+                            currentAssetDirectory = directoryEntry.resourceId;
                         }
                     } else {
-                        if (ImGui::Button("DIR", ImVec2(thumbnailSize, thumbnailSize))) currentAssetDirectory /= path.filename();
+                        if (ImGui::Button("DIR", ImVec2(thumbnailSize, thumbnailSize))) currentAssetDirectory = directoryEntry.resourceId;
                     }
                     ImGui::PopStyleColor();
                 } else {
@@ -1780,22 +1837,22 @@ namespace {
                         
                         if (ImGui::ImageButton("##file", (ImTextureID)displayIcon, ImVec2(thumbnailSize, thumbnailSize))) {
                             if (isModel) { 
-                                Crescendo::AssetLoader::loadModel(rendererRef, path.string(), scene);
+                                Crescendo::AssetLoader::loadModel(rendererRef, directoryEntry.resourceId, scene);
                             }
                         }
                     } else {
                         if (ImGui::Button("FILE", ImVec2(thumbnailSize, thumbnailSize))) {
                             if (isModel) {
-                                Crescendo::AssetLoader::loadModel(rendererRef, path.string(), scene);
+                                Crescendo::AssetLoader::loadModel(rendererRef, directoryEntry.resourceId, scene);
                             }
                         }
                     }
                     ImGui::PopStyleColor();
 
                     // --- 3. DRAG AND DROP SOURCE (Files Only) ---
-                    if (!directoryEntry.is_directory()) {
+                    if (!directoryEntry.isDirectory) {
                         if (ImGui::BeginDragDropSource()) {
-                            std::string pathStr = path.string();
+                            std::string pathStr = directoryEntry.resourceId;
                             ImGui::SetDragDropPayload("ASSET_PATH", pathStr.c_str(), pathStr.size() + 1);
                             ImGui::Text("Import %s", filenameString.c_str());
                             ImGui::EndDragDropSource();
@@ -1809,7 +1866,8 @@ namespace {
             ImGui::EndTable();
         }
 
-        if (assetError) ImGui::TextDisabled("No assets directory available");
+        if (!assetError.empty() || (projectRoot.empty() && currentAssetDirectory.empty()))
+            ImGui::TextDisabled("No assets directory available");
         ImGui::End(); // Close Project Browser
 
         if (showProjectSettingsWindow) {

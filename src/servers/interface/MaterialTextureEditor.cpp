@@ -1,5 +1,6 @@
 #ifndef __EMSCRIPTEN__
 #include "servers/interface/EditorUI.hpp"
+#include "IO/VirtualFileSystem.hpp"
 
 #include "scene/MaterialTextureBindings.hpp"
 #include "servers/rendering/MaterialTexturePreview.hpp"
@@ -115,18 +116,19 @@ namespace Crescendo {
                     if (ImGui::InputTextWithHint("##texturePath", "Project-relative image path", materialTexturePath,
                             sizeof(materialTexturePath))) materialTextureError = nullptr;
                     if (ImGui::Button(thumbnail.texture ? "Replace" : "Assign")) {
-                        const auto path = std::filesystem::path(materialTexturePath).lexically_normal();
-                        if (path.empty() || !path.has_filename() || path.has_root_path() || path == "." || *path.begin() == "..") {
-                            materialTextureError = "Enter an image path relative to the project.";
+                        std::string error;
+                        const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(
+                            materialTexturePath, &error);
+                        if (canonical.empty()) {
+                            materialTextureError = "Enter a project-relative path or project:// reference inside the active project.";
                         } else {
-                            auto relative = path.generic_string();
-                            const int replacement = rendererRef->acquireMaterialTexture(relative, binding.role);
+                            const int replacement = rendererRef->acquireMaterialTexture(canonical, binding.role);
                             if (replacement <= 0) {
                                 materialTextureError = "Could not load this image for the slot. Check the path and format.";
                             } else {
                                 material.*binding.id = id = replacement;
                                 materialTextureMip = 0;
-                                material.materialTextureOverrides[slot] = std::move(relative);
+                                material.materialTextureOverrides[slot] = canonical;
                                 if (auto& source = material.materialTextureSource; source) {
                                     source->slots &= ~(1u << slot);
                                     if (source->slots == 0) source.emplace();

@@ -2,8 +2,9 @@
 #include "core/ScriptSystem.hpp"
 #include <iostream>
 #include <algorithm>
-#include <filesystem>
-#include <utility>
+    #include <filesystem>
+    #include <exception>
+    #include <utility>
 
 #include <Jolt/Core/IssueReporting.h>
 #include "core/Input.hpp"
@@ -30,11 +31,11 @@ namespace Crescendo {
     }
 
     bool Engine::Initialize(const char* title, int width, int height, const std::string& projectPath, bool isTagEditor) {
-        this->currentProjectRoot = projectPath;
         this->isTagEditorMode = isTagEditor;
         this->isRunning = true; 
 
         VirtualFileSystem::Get().SetProjectRoot(projectPath); 
+        this->currentProjectRoot = VirtualFileSystem::Get().GetProjectRoot();
 
         // [CRITICAL] Jolt Physics allocators MUST be registered before anything else!
         JPH::RegisterDefaultAllocator();
@@ -51,7 +52,7 @@ namespace Crescendo {
             renderer = std::make_unique<RenderingServer>();
         #endif
 
-        renderer->SetTagEditorConfig(this->isTagEditorMode, projectPath);
+        renderer->SetTagEditorConfig(this->isTagEditorMode, currentProjectRoot);
         if (!renderer->initialize(&displayServer)) return false;
 
         sceneManager = std::make_unique<SceneManager>(renderer.get());
@@ -85,29 +86,81 @@ namespace Crescendo {
         if (playActive) StopPlay();
         currentState = previousState = EngineState::Editor;
         project.reset();
+        playPolicy = {};
+
+        // Stop all outgoing audio before tearing down assets that may own emitters.
+        audioServer.StopVehicleEngine();
+        audioServer.StopTireScrub();
+        audioServer.StopAmbientSound();
+        audioServer.StopSpatialEmitters();
         audioServer.ClearAmbientSound();
         audioServer.ClearSpatialEmitters();
 
-        // The editor invalidates its selections and undo history before entity destruction.
-        renderer->SetProjectConfig(projectRoot);
-        sceneManager->Clear();
-        physicsServer.ClearEntityBodies();
+        // Invalidate editor selections and pending operations before entities disappear.
+        if (renderer) renderer->PrepareProjectChange();
+        // Synchronize all outstanding GPU work before any component/renderer resource is destroyed.
+        if (renderer) renderer->WaitForGpuIdle();
+        if (sceneManager) sceneManager->Clear();
+
+        // Component destructors may destroy colliders and procedural meshes, so
+        // destroy scene entities while physics and renderer still own those systems.
         scene.Clear();
+        physicsServer.ClearEntityBodies();
+
+        // All GPU references to the outgoing scene are gone; synchronize and release
+        // project renderer resources before changing the active filesystem context.
+        if (renderer) renderer->ReleaseProjectResources();
+        VirtualFileSystem::Get().Unmount();
+        VirtualFileSystem::Get().SetProjectRoot(projectRoot);
+        currentProjectRoot = VirtualFileSystem::Get().GetProjectRoot();
+
         scene.name = "Untitled Scene";
         scene.environment = {};
-        currentProjectRoot = projectRoot;
-        VirtualFileSystem::Get().SetProjectRoot(projectRoot);
-
+        if (renderer) {
+            renderer->SetProjectConfig(currentProjectRoot);
 #ifndef __EMSCRIPTEN__
-        static_cast<RenderingServer&>(*renderer).SetRuntimeOnly(false);
+            static_cast<RenderingServer&>(*renderer).SetRuntimeOnly(false);
 #endif
+        }
     }
 
     bool Engine::OpenProject(const std::string& scenePath, const std::string& projectRoot) {
-        const auto absoluteScene = std::filesystem::absolute(scenePath);
-        ResetProject(projectRoot.empty() ? absoluteScene.parent_path().string() : projectRoot);
+        const std::filesystem::path canonicalScenePath(VirtualFileSystem::CanonicalizePath(scenePath));
+        std::string candidateRoot = projectRoot;
+        if (candidateRoot.empty() && !currentProjectRoot.empty() &&
+            VirtualFileSystem::IsPathContained(currentProjectRoot, canonicalScenePath.generic_string())) {
+            candidateRoot = currentProjectRoot;
+        }
+        if (candidateRoot.empty()) candidateRoot = VirtualFileSystem::DiscoverProjectRootForScene(scenePath);
+        const std::filesystem::path canonicalProjectRoot(VirtualFileSystem::CanonicalizeProjectRoot(candidateRoot));
+        std::error_code error;
+        std::string validationError;
+        if (canonicalScenePath.empty() || !std::filesystem::is_regular_file(canonicalScenePath, error)) {
+            validationError = "Scene file does not exist or is not readable: " + std::string(canonicalScenePath);
+        } else if (canonicalProjectRoot.empty() ||
+                   !std::filesystem::is_directory(canonicalProjectRoot, error)) {
+            validationError = "Project root does not exist or is not a directory: " + candidateRoot;
+        } else if (!VirtualFileSystem::IsPathContained(canonicalProjectRoot.generic_string(),
+                                                       canonicalScenePath.generic_string())) {
+            validationError = "Scene is outside the selected project root: " + canonicalScenePath.string();
+        } else if (!SceneSerializer::ValidateProjectFile(
+                       canonicalScenePath.string(), canonicalProjectRoot.string(), &validationError)) {
+            // ValidateProjectFile populated validationError.
+        }
+        if (!validationError.empty()) {
+            std::cerr << "[Engine] Project open preflight failed: " << validationError << '\n';
+            return false;
+        }
+
+        ResetProject(canonicalProjectRoot.generic_string());
         SceneSerializer serializer(&scene, renderer.get());
-        if (!serializer.Deserialize(absoluteScene.string())) {
+        bool loaded = false;
+        try {
+            loaded = serializer.Deserialize(canonicalScenePath.string());
+        } catch (const std::exception& exception) {
+            std::cerr << "[Engine] Scene restore failed after project teardown: " << exception.what() << '\n';
+        }
+        if (!loaded) {
             std::cerr << "[Engine] Could not open project scene; returning to the empty editor.\n";
             CloseProject();
             return false;
@@ -192,7 +245,7 @@ namespace Crescendo {
         if (isTagEditorMode) return;
         const auto request = std::exchange(projectRequest, {});
         switch (request.action) {
-            case ProjectRequest::Action::Open: OpenProject(request.scenePath); break;
+            case ProjectRequest::Action::Open: OpenProject(request.scenePath, request.projectRoot); break;
             case ProjectRequest::Action::Close: CloseProject(); break;
             case ProjectRequest::Action::None: break;
         }
@@ -300,6 +353,8 @@ namespace Crescendo {
         if (playActive && project) project->Shutdown();
         playActive = false;
         project.reset();
+        audioServer.Shutdown();
+        if (renderer) renderer->WaitForGpuIdle();
         if (sceneManager) { sceneManager.reset(); }
         scene.Clear();
 
@@ -309,6 +364,9 @@ namespace Crescendo {
             renderer->shutdown(); 
             renderer.reset();
         }
+        VirtualFileSystem::Get().Unmount();
+        VirtualFileSystem::Get().SetProjectRoot({});
+        currentProjectRoot.clear();
 
         displayServer.shutdown();
     }

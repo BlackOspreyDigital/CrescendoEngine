@@ -68,26 +68,39 @@ void SetLemurStyle() {
     style.PopupRounding  = 5.0f;
 }
 
-void DrawTagBrowser(const std::string& tagsPath) {
+void DrawTagBrowser(const std::string& tagsUri) {
     ImGui::Begin("Tag Directory");
-    if (fs::exists(tagsPath)) {
-        for (const auto& entry : fs::recursive_directory_iterator(tagsPath)) {
-            if (entry.is_regular_file() && entry.path().extension() == ".json") {
-                std::string relPath = fs::relative(entry.path(), tagsPath).string();
-                bool isSelected = (activeTagPath == entry.path().string());
-                
-                if (ImGui::Selectable(relPath.c_str(), isSelected)) {
-                    activeTagPath = entry.path().string();
-                    std::ifstream f(activeTagPath);
-                    if (f.is_open()) {
+    if (!VirtualFileSystem::Get().HasProject()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Open a project with -project <directory>.");
+        ImGui::End();
+        return;
+    }
+    std::string listError;
+    const auto entries = VirtualFileSystem::Get().ListDirectory(tagsUri, true, &listError);
+    if (!listError.empty()) {
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Could not read tags: %s", listError.c_str());
+    } else if (!VirtualFileSystem::Get().Exists(tagsUri)) {
+        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Missing 'tags/' directory at: %s", tagsUri.c_str());
+    } else {
+        for (const auto& entry : entries) {
+            if (entry.isDirectory || entry.physicalPath.extension() != ".json") continue;
+            std::string relPath = entry.resourceId;
+            const std::string prefix = tagsUri + "/";
+            if (relPath.rfind(prefix, 0) == 0) relPath.erase(0, prefix.size());
+            const bool isSelected = (activeTagPath == entry.resourceId);
+            if (ImGui::Selectable(relPath.c_str(), isSelected)) {
+                activeTagPath = entry.resourceId;
+                const auto bytes = VirtualFileSystem::Get().ReadFile(activeTagPath);
+                if (!bytes.empty()) {
+                    try {
+                        activeTagData = nlohmann::json::parse(std::string(bytes.begin(), bytes.end()));
+                    } catch (const std::exception& error) {
                         activeTagData.clear();
-                        f >> activeTagData;
+                        std::cerr << "[Lemur] Invalid tag JSON in " << activeTagPath << ": " << error.what() << "\n";
                     }
                 }
             }
         }
-    } else {
-        ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Missing 'tags/' directory at: %s", tagsPath.c_str());
     }
     ImGui::End();
 }
@@ -125,10 +138,11 @@ void DrawTagInspector() {
         ImGui::Separator();
         if (ImGui::Button("Save Tag (Ctrl+S)", ImVec2(-1, 30)) || 
            (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_S, false))) {
-            std::ofstream out(activeTagPath);
-            if (out.is_open()) {
-                out << activeTagData.dump(4);
+            const std::string bytes = activeTagData.dump(4);
+            if (VirtualFileSystem::Get().WriteFile(activeTagPath, bytes.data(), bytes.size())) {
                 std::cout << "[Lemur] Saved: " << activeTagPath << std::endl;
+            } else {
+                std::cerr << "[Lemur] Failed to save: " << activeTagPath << "\n";
             }
         }
     } else {
@@ -143,12 +157,14 @@ int main(int argc, char* argv[]) {
     std::cout << "========================================================\n";
 
     std::string projectPath = GetCommandLineArg(argc, argv, "-project");
-    if (projectPath.empty()) projectPath = "./";
-    if (projectPath.back() == '/' || projectPath.back() == '\\') projectPath.pop_back();
-
-    std::string tagsPath = projectPath + "/tags";
-    if (!fs::exists(tagsPath)) {
-        std::cerr << "[Lemur] WARNING: Missing 'tags/' directory at: " << tagsPath << "\n";
+    if (projectPath.empty()) {
+        std::cerr << "[Lemur] -project <directory> is required; implicit cwd project roots are not used.\n";
+        return 1;
+    }
+    VirtualFileSystem::Get().SetProjectRoot(projectPath);
+    const std::string tagsUri = "project://tags";
+    if (!VirtualFileSystem::Get().Exists(tagsUri)) {
+        std::cerr << "[Lemur] WARNING: Missing 'tags/' directory at: " << tagsUri << "\n";
     }
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
@@ -199,7 +215,7 @@ int main(int argc, char* argv[]) {
         ImGuiID dockSpaceId = ImGui::GetID("LemurDockSpace");
         ImGui::DockSpaceOverViewport(dockSpaceId, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
 
-        DrawTagBrowser(tagsPath);
+        DrawTagBrowser(tagsUri);
         DrawTagInspector();
 
         ImGui::Render();

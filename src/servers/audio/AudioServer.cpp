@@ -20,6 +20,12 @@ namespace Crescendo {
             return VirtualFileSystem::PrepareCacheFile("audio/" + name).string();
 #endif
         }
+
+        std::string resolvedAudioFile(const std::string& filepath) {
+            if (filepath.empty()) return {};
+            const auto resolved = VirtualFileSystem::Get().ResolveReadPath(filepath);
+            return resolved.empty() ? filepath : resolved.string();
+        }
     }
 
     AudioServer* AudioServer::s_instance = nullptr;
@@ -36,25 +42,29 @@ namespace Crescendo {
     }
 
     void AudioServer::GenerateProceduralSounds(bool forceOverwrite) {
+        if (!VirtualFileSystem::Get().HasProject()) {
+            std::cerr << "[Audio] Procedural sound generation requires an active project.\n";
+            return;
+        }
         auto WritePreset = [&](const std::string& path, const SynthSoundParams& params) {
-            if (!forceOverwrite && std::filesystem::exists(path)) {
+            if (!forceOverwrite && VirtualFileSystem::Get().Exists(path)) {
                 return;
             }
             auto pcm = SoundSynth::GeneratePCM(params);
             SoundSynth::WriteWavFile(path, pcm);
         };
 
-        WritePreset("assets/audio/cannon.wav", SoundSynth::GetPresetCannon());
-        WritePreset("assets/audio/rocket.wav", SoundSynth::GetPresetRocket());
-        WritePreset("assets/audio/laser.wav", SoundSynth::GetPresetLaser());
-        WritePreset("assets/audio/turret.wav", SoundSynth::GetPresetTurret());
-        WritePreset("assets/audio/explosion.wav", SoundSynth::GetPresetExplosion());
-        WritePreset("assets/audio/shield_hit.wav", SoundSynth::GetPresetShieldHit());
-        WritePreset("assets/audio/footstep.wav", SoundSynth::GetPresetFootstep());
-        WritePreset("assets/audio/ui_select.wav", SoundSynth::GetPresetUISelect());
-        WritePreset("assets/audio/ui_error.wav", SoundSynth::GetPresetUIError());
-        WritePreset("assets/audio/beam.wav", SoundSynth::GetPresetBeam());
-        WritePreset("assets/audio/emp.wav", SoundSynth::GetPresetEMP());
+        WritePreset("project://assets/audio/cannon.wav", SoundSynth::GetPresetCannon());
+        WritePreset("project://assets/audio/rocket.wav", SoundSynth::GetPresetRocket());
+        WritePreset("project://assets/audio/laser.wav", SoundSynth::GetPresetLaser());
+        WritePreset("project://assets/audio/turret.wav", SoundSynth::GetPresetTurret());
+        WritePreset("project://assets/audio/explosion.wav", SoundSynth::GetPresetExplosion());
+        WritePreset("project://assets/audio/shield_hit.wav", SoundSynth::GetPresetShieldHit());
+        WritePreset("project://assets/audio/footstep.wav", SoundSynth::GetPresetFootstep());
+        WritePreset("project://assets/audio/ui_select.wav", SoundSynth::GetPresetUISelect());
+        WritePreset("project://assets/audio/ui_error.wav", SoundSynth::GetPresetUIError());
+        WritePreset("project://assets/audio/beam.wav", SoundSynth::GetPresetBeam());
+        WritePreset("project://assets/audio/emp.wav", SoundSynth::GetPresetEMP());
     }
 
     void AudioServer::PlayPcm(const std::vector<int16_t>& pcm, uint32_t sampleRate, float volume) {
@@ -139,8 +149,9 @@ namespace Crescendo {
 
     bool AudioServer::LoadAmbientSound(const std::string& filepath, float volume) {
         if (!m_engine || filepath.empty()) return false;
+        const std::string path = resolvedAudioFile(filepath);
         auto* sound = new ma_sound;
-        if (ma_sound_init_from_file(m_engine, filepath.c_str(), 0, nullptr, nullptr, sound) != MA_SUCCESS) {
+        if (ma_sound_init_from_file(m_engine, path.c_str(), 0, nullptr, nullptr, sound) != MA_SUCCESS) {
             delete sound;
             std::cerr << "[Audio] Failed to load ambient sound: " << filepath << '\n';
             return false;
@@ -171,16 +182,18 @@ namespace Crescendo {
     // --- ONE SHOT SOUNDS (Footsteps, Impacts) ---
     void AudioServer::PlayOneShot(const std::string& filepath, float volume) {
         if (!m_engine) return;
-        
-        // We will wire the volume parameter up later when we build sound groups, 
+        const std::string path = resolvedAudioFile(filepath);
+        if (path.empty()) return;
+        // We will wire the volume parameter up later when we build sound groups,
         // but this fires the sound immediately in MiniAudio!
-        ma_engine_play_sound(m_engine, filepath.c_str(), NULL);
+        ma_engine_play_sound(m_engine, path.c_str(), NULL);
     }
 
     void AudioServer::StartVehicleEngine(const std::string& filepath, float idlePitch) {
         if (!m_engine || m_vehicleEngineSound) return;
+        const std::string path = resolvedAudioFile(filepath);
         auto* sound = new ma_sound;
-        if (ma_sound_init_from_file(m_engine, filepath.c_str(), MA_SOUND_FLAG_NO_SPATIALIZATION,
+        if (ma_sound_init_from_file(m_engine, path.c_str(), MA_SOUND_FLAG_NO_SPATIALIZATION,
                                     nullptr, nullptr, sound) != MA_SUCCESS) {
             std::cerr << "[Audio] Failed to load vehicle engine loop: " << filepath << '\n';
             delete sound;
@@ -215,8 +228,9 @@ namespace Crescendo {
 
     void AudioServer::StartTireScrub(const std::string& filepath) {
         if (!m_engine || m_tireScrubSound) return;
+        const std::string path = resolvedAudioFile(filepath);
         auto* sound = new ma_sound;
-        if (ma_sound_init_from_file(m_engine, filepath.c_str(), MA_SOUND_FLAG_NO_SPATIALIZATION,
+        if (ma_sound_init_from_file(m_engine, path.c_str(), MA_SOUND_FLAG_NO_SPATIALIZATION,
                                     nullptr, nullptr, sound) != MA_SUCCESS) {
             std::cerr << "[Audio] Failed to load tire scrub loop: " << filepath << '\n';
             delete sound;
@@ -256,11 +270,12 @@ namespace Crescendo {
 
     bool AudioServer::LoadSpatialEmitter(const std::string& filepath, glm::vec3 position, float volume) {
         if (!m_engine) return false;
+        const std::string path = resolvedAudioFile(filepath);
         
         // Allocate a brand new sound for this specific entity
         ma_sound* newEmitter = new ma_sound;
 
-        if (ma_sound_init_from_file(m_engine, filepath.c_str(), 0, NULL, NULL, newEmitter) != MA_SUCCESS) {
+        if (ma_sound_init_from_file(m_engine, path.c_str(), 0, NULL, NULL, newEmitter) != MA_SUCCESS) {
             std::cerr << "[Audio] Failed to load spatial emitter: " << filepath << std::endl;
             delete newEmitter; // Clean up if it fails!
             return false;

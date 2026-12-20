@@ -1,4 +1,5 @@
 #include "SoundSynth.hpp"
+#include "IO/VirtualFileSystem.hpp"
 #include <fstream>
 #include <algorithm>
 #include <cstdlib>
@@ -10,6 +11,28 @@
 #endif
 
 namespace Crescendo {
+
+    namespace {
+        std::filesystem::path resolveSoundReadPath(const std::string& path) {
+            if (path.empty()) return {};
+            if (path.find("://") != std::string::npos)
+                return VirtualFileSystem::Get().ResolveReadPath(path);
+            const std::filesystem::path raw(path);
+            if (raw.is_absolute() || raw.has_root_path())
+                return VirtualFileSystem::ResolveExternalPath(path, false);
+            return VirtualFileSystem::Get().ResolveReadPath(path);
+        }
+
+        std::filesystem::path resolveSoundWritePath(const std::string& path) {
+            if (path.empty()) return {};
+            if (path.find("://") != std::string::npos)
+                return VirtualFileSystem::Get().PrepareWriteFile(path);
+            const std::filesystem::path raw(path);
+            if (raw.is_absolute() || raw.has_root_path())
+                return VirtualFileSystem::ResolveExternalPath(path, true);
+            return VirtualFileSystem::Get().PrepareWriteFile(path);
+        }
+    }
 
     // =========================================================================
     // DSP EFFECTS IMPLEMENTATIONS
@@ -551,10 +574,10 @@ namespace Crescendo {
     }
 
     bool SoundSynth::WriteWavFile(const std::string& path, const std::vector<int16_t>& pcm, uint32_t sampleRate) {
-        std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+        const auto physicalPath = resolveSoundWritePath(path);
+        if (physicalPath.empty()) return false;
 
-        std::ofstream file(path, std::ios::binary | std::ios::trunc);
+        std::ofstream file(physicalPath, std::ios::binary | std::ios::trunc);
         if (!file.is_open()) return false;
 
         uint32_t dataSize = (uint32_t)(pcm.size() * sizeof(int16_t));
@@ -592,7 +615,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetCannon() {
         SynthSoundParams p;
         p.name = "Cannon Blast";
-        p.targetFilepath = "assets/audio/cannon.wav";
+        p.targetFilepath = "project://assets/audio/cannon.wav";
 
         // Heavy chest-thumping bass transient + mid crack
         p.waveform = WaveformType::Sine;
@@ -647,7 +670,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetRocket() {
         SynthSoundParams p;
         p.name = "Rocket Launch";
-        p.targetFilepath = "assets/audio/rocket.wav";
+        p.targetFilepath = "project://assets/audio/rocket.wav";
 
         // Ascending tone + rushing turbulent air
         p.waveform = WaveformType::Triangle;
@@ -700,7 +723,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetLaser() {
         SynthSoundParams p;
         p.name = "Laser Pew";
-        p.targetFilepath = "assets/audio/laser.wav";
+        p.targetFilepath = "project://assets/audio/laser.wav";
 
         // High-tech plasma beam: Exponential drop with FM harmonics
         p.waveform = WaveformType::Sawtooth;
@@ -745,7 +768,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetTurret() {
         SynthSoundParams p;
         p.name = "Turret Pulse";
-        p.targetFilepath = "assets/audio/turret.wav";
+        p.targetFilepath = "project://assets/audio/turret.wav";
 
         // Rapid snappy plasma tap with metallic Gatling bite
         p.waveform = WaveformType::Square;
@@ -784,7 +807,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetExplosion() {
         SynthSoundParams p;
         p.name = "Explosion";
-        p.targetFilepath = "assets/audio/explosion.wav";
+        p.targetFilepath = "project://assets/audio/explosion.wav";
 
         // Heavy detonation thump + dense noise tail
         p.waveform = WaveformType::Sine;
@@ -834,7 +857,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetShieldHit() {
         SynthSoundParams p;
         p.name = "Shield Hit";
-        p.targetFilepath = "assets/audio/shield_hit.wav";
+        p.targetFilepath = "project://assets/audio/shield_hit.wav";
 
         // Resonant harmonic ping + sizzle
         p.waveform = WaveformType::Sine;
@@ -876,7 +899,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetFootstep() {
         SynthSoundParams p;
         p.name = "Footstep";
-        p.targetFilepath = "assets/audio/footstep.wav";
+        p.targetFilepath = "project://assets/audio/footstep.wav";
 
         // Low thud + ground grit crunch
         p.waveform = WaveformType::Sine;
@@ -914,7 +937,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetUISelect() {
         SynthSoundParams p;
         p.name = "UI Select";
-        p.targetFilepath = "assets/audio/ui_select.wav";
+        p.targetFilepath = "project://assets/audio/ui_select.wav";
 
         // Clean, pleasant dual-tone chirp
         p.waveform = WaveformType::Sine;
@@ -942,7 +965,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetUIError() {
         SynthSoundParams p;
         p.name = "UI Error";
-        p.targetFilepath = "assets/audio/ui_error.wav";
+        p.targetFilepath = "project://assets/audio/ui_error.wav";
 
         // Buzzing cautionary dual pulse
         p.waveform = WaveformType::Square;
@@ -975,7 +998,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetBeam() {
         SynthSoundParams p;
         p.name = "Construction Beam";
-        p.targetFilepath = "assets/audio/beam.wav";
+        p.targetFilepath = "project://assets/audio/beam.wav";
 
         // Pulsing harmonic hum with subtle electrical sizzle
         p.waveform = WaveformType::Sawtooth;
@@ -1018,7 +1041,7 @@ namespace Crescendo {
     SynthSoundParams SoundSynth::GetPresetEMP() {
         SynthSoundParams p;
         p.name = "EMP Shockwave";
-        p.targetFilepath = "assets/audio/emp.wav";
+        p.targetFilepath = "project://assets/audio/emp.wav";
 
         // Dramatic wide frequency dive with electrical sizzle
         p.waveform = WaveformType::Sawtooth;
@@ -1310,16 +1333,18 @@ namespace Crescendo {
     }
 
     bool SoundSynth::SavePresetFile(const std::string& filepath, const SynthSoundParams& params) {
-        std::error_code ec;
-        std::filesystem::create_directories(std::filesystem::path(filepath).parent_path(), ec);
-        std::ofstream file(filepath);
+        const auto physicalPath = resolveSoundWritePath(filepath);
+        if (physicalPath.empty()) return false;
+        std::ofstream file(physicalPath);
         if (!file.is_open()) return false;
         file << ToJson(params);
-        return true;
+        return file.good();
     }
 
     bool SoundSynth::LoadPresetFile(const std::string& filepath, SynthSoundParams& outParams) {
-        std::ifstream file(filepath);
+        const auto physicalPath = resolveSoundReadPath(filepath);
+        if (physicalPath.empty()) return false;
+        std::ifstream file(physicalPath);
         if (!file.is_open()) return false;
         std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         return FromJson(content, outParams);

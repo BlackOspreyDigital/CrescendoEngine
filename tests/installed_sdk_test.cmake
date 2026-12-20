@@ -1,0 +1,342 @@
+cmake_minimum_required(VERSION 3.24)
+
+if (NOT DEFINED SDK_SOURCE_DIR OR SDK_SOURCE_DIR STREQUAL "" OR
+    NOT DEFINED SDK_BUILD_DIR OR SDK_BUILD_DIR STREQUAL "" OR
+    NOT DEFINED SDK_CONFIG OR SDK_CONFIG STREQUAL "")
+    message(FATAL_ERROR "installed_sdk_test requires SDK_SOURCE_DIR, SDK_BUILD_DIR, and SDK_CONFIG")
+endif()
+
+get_filename_component(_source_parent "${SDK_SOURCE_DIR}" DIRECTORY)
+string(RANDOM LENGTH 8 _temp_suffix)
+set(_work "${_source_parent}/crescendo_installed_sdk_test_${_temp_suffix}")
+file(MAKE_DIRECTORY "${_work}")
+set(_prefix_orig "${_work}/prefix-original")
+set(_prefix_relocated "${_work}/prefix-relocated")
+set(_consumer_dir "${_work}/consumer")
+set(_consumer_build "${_work}/consumer-build-original")
+set(_consumer_build_relocated "${_work}/consumer-build-relocated")
+
+set(_forbidden_paths
+    "${SDK_SOURCE_DIR}"
+    "${SDK_BUILD_DIR}"
+)
+
+function(_fail message_text)
+    message(FATAL_ERROR "[installed-sdk-test] ${message_text}")
+endfunction()
+
+function(_run_checked label)
+    execute_process(
+        COMMAND ${ARGN}
+        RESULT_VARIABLE _rc
+        OUTPUT_VARIABLE _out
+        ERROR_VARIABLE _err
+    )
+    if (NOT _rc EQUAL 0)
+        _fail("${label} failed (${_rc})\n${_out}\n${_err}")
+    endif()
+endfunction()
+
+function(_require_path path)
+    if (NOT EXISTS "${path}")
+        _fail("Missing expected path: ${path}")
+    endif()
+endfunction()
+
+function(_forbid_text_in_file file label)
+    if (NOT EXISTS "${file}")
+        return()
+    endif()
+    file(READ "${file}" _content)
+    string(REPLACE "${_work}" "<installed-sdk-test-work>" _content "${_content}")
+    foreach(_needle IN LISTS _forbidden_paths)
+        string(FIND "${_content}" "${_needle}" _pos)
+        if (NOT _pos EQUAL -1)
+            _fail("${label} leaks forbidden path '${_needle}': ${file}")
+        endif()
+    endforeach()
+endfunction()
+
+function(_scan_tree_for_paths root pattern label)
+    file(GLOB_RECURSE _files "${root}/${pattern}")
+    foreach(_file IN LISTS _files)
+        _forbid_text_in_file("${_file}" "${label}")
+    endforeach()
+endfunction()
+
+function(_scan_binary_for_strings binary check_retired)
+    if (NOT EXISTS "${binary}")
+        return()
+    endif()
+    if (NOT STRINGS_EXECUTABLE)
+        return()
+    endif()
+    execute_process(
+        COMMAND "${STRINGS_EXECUTABLE}" "${binary}"
+        RESULT_VARIABLE _rc
+        OUTPUT_VARIABLE _strings
+        ERROR_QUIET
+    )
+    if (NOT _rc EQUAL 0)
+        return()
+    endif()
+    foreach(_needle IN LISTS _forbidden_paths)
+        string(FIND "${_strings}" "${_needle}" _pos)
+        if (NOT _pos EQUAL -1)
+            _fail("Installed binary leaks forbidden path '${_needle}': ${binary}")
+        endif()
+    endforeach()
+    if (check_retired)
+        foreach(_retired_identifier IN ITEMS
+            "CrescendoLocalProject"
+            "CrescendoLocalProjectHost"
+            "LocalProjectSession"
+            "LocalProjectHost"
+            "SelectLocalProjectFactory"
+            "src/controllers")
+            string(FIND "${_strings}" "${_retired_identifier}" _pos)
+            if (NOT _pos EQUAL -1)
+                _fail("Installed binary contains retired compatibility identifier '${_retired_identifier}': ${binary}")
+            endif()
+        endforeach()
+        if (NM_EXECUTABLE)
+            execute_process(
+                COMMAND "${NM_EXECUTABLE}" -C "${binary}"
+                RESULT_VARIABLE _nm_rc
+                OUTPUT_VARIABLE _symbols
+                ERROR_QUIET
+            )
+            if (_nm_rc EQUAL 0)
+                foreach(_retired_symbol IN ITEMS
+                    "Crescendo::LocalProjectSession"
+                    "Crescendo::LocalProjectHost"
+                    "Crescendo::SelectLocalProjectFactory")
+                    string(FIND "${_symbols}" "${_retired_symbol}" _pos)
+                    if (NOT _pos EQUAL -1)
+                        _fail("Installed binary contains retired compatibility symbol '${_retired_symbol}': ${binary}")
+                    endif()
+                endforeach()
+            endif()
+        endif()
+    endif()
+endfunction()
+
+find_program(STRINGS_EXECUTABLE strings)
+find_program(NM_EXECUTABLE nm)
+
+# 1. Install the current SDK build into an isolated prefix.
+set(_install_args --install "${SDK_BUILD_DIR}" --prefix "${_prefix_orig}")
+if (NOT SDK_CONFIG STREQUAL "")
+    list(APPEND _install_args --config "${SDK_CONFIG}")
+endif()
+_run_checked("SDK install" "${CMAKE_COMMAND}" ${_install_args})
+
+# 2. Verify configuration-aware layout and cleaned upstream dependency artifacts.
+foreach(_lib
+    libCrescendoCore.a
+    libCrescendoImGui.a
+    libCrescendoSpectraHost.a
+    libJolt.a
+    libenet.a
+    libozz_animation.a
+    libozz_base.a)
+    _require_path("${_prefix_orig}/lib/crescendo/${SDK_CONFIG}/${_lib}")
+endforeach()
+foreach(_required
+    include/crescendo/SpectraHost.hpp
+    include/crescendo/ProjectSession.hpp
+    include/crescendo/AssetLoader.hpp
+    include/crescendo/vendor/vk_mem_alloc.h
+    include/crescendo/third_party/imgui/imgui.h
+    include/Jolt/Jolt.h
+    share/crescendo/conf/engine_settings.toml
+    share/crescendo/licenses/THIRD_PARTY_NOTICES.md
+    share/crescendo/licenses/THIRD_PARTY_LICENSES.md
+    share/crescendo/licenses/jolt-LICENSE.txt
+    share/crescendo/licenses/enet-LICENSE.txt
+    share/crescendo/licenses/imgui-LICENSE.txt
+    share/crescendo/licenses/ozz-animation-LICENSE.md
+    share/crescendo/licenses/sol-LICENSE.txt
+    share/crescendo/licenses/gli-LICENSE.md)
+    _require_path("${_prefix_orig}/${_required}")
+endforeach()
+foreach(_unwanted
+    lib/libJolt.a
+    lib/libenet.a
+    include/enet.h
+    include/ozz
+    include/Jolt/Jolt.cmake
+    lib/cmake/enet
+    bin/tools/gltf2ozz)
+    if (EXISTS "${_prefix_orig}/${_unwanted}")
+        _fail("Unwanted upstream dependency artifact remains installed: ${_prefix_orig}/${_unwanted}")
+    endif()
+endforeach()
+file(GLOB _unwanted_ozz_libs "${_prefix_orig}/lib/libozz*.a")
+if (_unwanted_ozz_libs)
+    _fail("Unwanted top-level Ozz libraries remain installed: ${_unwanted_ozz_libs}")
+endif()
+foreach(_retired_install_path
+    "${_prefix_orig}/src/controllers"
+    "${_prefix_orig}/lib/crescendo/${SDK_CONFIG}/libCrescendoLocalProject.a"
+    "${_prefix_orig}/lib/crescendo/${SDK_CONFIG}/libCrescendoLocalProjectHost.a")
+    if (EXISTS "${_retired_install_path}")
+        _fail("Retired compatibility artifact remains installed: ${_retired_install_path}")
+    endif()
+endforeach()
+file(GLOB_RECURSE _retired_install_matches "${_prefix_orig}/*LocalProject*")
+if (_retired_install_matches)
+    _fail("Retired LocalProject compatibility artifact remains installed: ${_retired_install_matches}")
+endif()
+file(GLOB _installed_shaders "${_prefix_orig}/share/crescendo/shaders/*.spv")
+if (NOT _installed_shaders)
+    _fail("No installed shaders were staged")
+endif()
+
+# Metadata and binary path/private-isolation scans after install.
+_scan_tree_for_paths("${_prefix_orig}/lib/cmake/Crescendo" "*.cmake" "installed CMake metadata")
+_scan_binary_for_strings("${_prefix_orig}/lib/crescendo/${SDK_CONFIG}/libCrescendoCore.a" FALSE)
+_scan_binary_for_strings("${_prefix_orig}/lib/crescendo/${SDK_CONFIG}/libCrescendoImGui.a" FALSE)
+_scan_binary_for_strings("${_prefix_orig}/lib/crescendo/${SDK_CONFIG}/libCrescendoSpectraHost.a" FALSE)
+_scan_binary_for_strings("${_prefix_orig}/lib/crescendo/${SDK_CONFIG}/libJolt.a" FALSE)
+
+# 3. Generate an external consumer and per-header self-containment translation units.
+file(MAKE_DIRECTORY "${_consumer_dir}/src" "${_consumer_dir}/headers")
+file(GLOB_RECURSE _installed_headers "${_prefix_orig}/include/crescendo/*.hpp")
+list(SORT _installed_headers)
+set(_header_sources "")
+set(_header_index 0)
+foreach(_header IN LISTS _installed_headers)
+    file(RELATIVE_PATH _relative_header "${_prefix_orig}/include" "${_header}")
+    set(_header_check "${_consumer_dir}/headers/header_check_${_header_index}.cpp")
+    file(WRITE "${_header_check}" "#include <${_relative_header}>\n")
+    list(APPEND _header_sources "${_header_check}")
+    math(EXPR _header_index "${_header_index} + 1")
+endforeach()
+
+string(REPLACE ";" "\n    " _header_sources_cmake "${_header_sources}")
+file(WRITE "${_consumer_dir}/CMakeLists.txt"
+"cmake_minimum_required(VERSION 3.24)
+project(CrescendoInstalledConsumerRegression CXX)
+
+find_package(Crescendo CONFIG REQUIRED)
+
+add_library(InstalledHeaderSelfContainment OBJECT
+    ${_header_sources_cmake}
+)
+target_link_libraries(InstalledHeaderSelfContainment PRIVATE Crescendo::SpectraHost)
+
+add_executable(InstalledExternalHost src/main.cpp)
+target_include_directories(InstalledExternalHost PRIVATE \"\${CMAKE_CURRENT_SOURCE_DIR}/src\")
+target_link_libraries(InstalledExternalHost PRIVATE Crescendo::SpectraHost)
+crescendo_add_runtime_resources(InstalledExternalHost)
+set_target_properties(InstalledExternalHost PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY \"\${CMAKE_BINARY_DIR}/runtime\"
+)
+")
+
+file(WRITE "${_consumer_dir}/src/main.cpp" [=[
+#include <crescendo/SpectraHost.hpp>
+#include <crescendo/ProjectSession.hpp>
+#include <crescendo/AssetLoader.hpp>
+#include <imgui.h>
+#include <memory>
+
+namespace {
+class InstalledRegressionSession final : public Crescendo::ProjectSession {
+public:
+    Crescendo::ProjectSessionPolicy PolicyFor(const Crescendo::Scene&) const override {
+        return {};
+    }
+    bool Initialize(const Crescendo::ProjectSessionContext&, glm::vec3) override {
+        return true;
+    }
+    void Update(const Crescendo::ProjectSessionContext&, float, float) override {
+        (void)ImGui::GetCurrentContext();
+    }
+    void Shutdown() override {}
+};
+
+std::unique_ptr<Crescendo::ProjectSession> CreateSession(const Crescendo::Scene&) {
+    return std::make_unique<InstalledRegressionSession>();
+}
+}
+
+int main(int argc, char* argv[]) {
+    Crescendo::SpectraHostOptions options;
+    options.windowWidth = 640;
+    options.windowHeight = 480;
+    options.windowTitle = "Installed SDK Regression";
+    return RunSpectra(argc, argv, &CreateSession, options);
+}
+]=])
+
+function(_build_consumer label build_dir prefix)
+    _run_checked("${label} configure"
+        "${CMAKE_COMMAND}" -S "${_consumer_dir}" -B "${build_dir}"
+        "-DCMAKE_BUILD_TYPE=${SDK_CONFIG}"
+        "-DCMAKE_PREFIX_PATH=${prefix}"
+        "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON"
+    )
+    _run_checked("${label} build"
+        "${CMAKE_COMMAND}" --build "${build_dir}" --parallel 2
+    )
+endfunction()
+
+function(_find_built_host build_dir output_var)
+    set(_hosts "${build_dir}/runtime/InstalledExternalHost")
+    if (NOT EXISTS "${_hosts}")
+        file(GLOB_RECURSE _hosts "${build_dir}/runtime/*/InstalledExternalHost")
+    endif()
+    if (NOT _hosts OR NOT EXISTS "${_hosts}")
+        _fail("Built external host was not found under ${build_dir}/runtime")
+    endif()
+    set(${output_var} "${_hosts}" PARENT_SCOPE)
+endfunction()
+
+function(_verify_consumer_outputs label build_dir)
+    set(_staged_configs "${build_dir}/runtime/conf/engine_settings.toml")
+    if (NOT EXISTS "${_staged_configs}")
+        file(GLOB_RECURSE _staged_configs "${build_dir}/runtime/*/conf/engine_settings.toml")
+    endif()
+    if (NOT _staged_configs OR NOT EXISTS "${_staged_configs}")
+        _fail("${label} did not stage engine_settings.toml beside the host")
+    endif()
+    set(_staged_shaders "${build_dir}/runtime/shaders/*.spv")
+    file(GLOB _staged_shaders "${build_dir}/runtime/shaders/*.spv")
+    if (NOT _staged_shaders)
+        file(GLOB_RECURSE _staged_shaders "${build_dir}/runtime/*/shaders/*.spv")
+    endif()
+    if (NOT _staged_shaders)
+        _fail("${label} did not stage compiled shaders beside the host")
+    endif()
+    _forbid_text_in_file("${build_dir}/compile_commands.json" "${label} compile_commands")
+    _find_built_host("${build_dir}" _host)
+    _scan_binary_for_strings("${_host}" TRUE)
+endfunction()
+
+# 4. Build the consumer against the original installed prefix.
+_build_consumer("original installed consumer" "${_consumer_build}" "${_prefix_orig}")
+_verify_consumer_outputs("original installed consumer" "${_consumer_build}")
+
+# 5. Relocate the installed SDK prefix and rebuild the consumer against it.
+_run_checked("copy installed prefix" "${CMAKE_COMMAND}" -E copy_directory "${_prefix_orig}" "${_prefix_relocated}")
+_build_consumer("relocated installed consumer" "${_consumer_build_relocated}" "${_prefix_relocated}")
+_verify_consumer_outputs("relocated installed consumer" "${_consumer_build_relocated}")
+
+file(READ "${_consumer_build_relocated}/compile_commands.json" _relocated_commands)
+string(FIND "${_relocated_commands}" "${_prefix_orig}" _old_prefix_pos)
+if (NOT _old_prefix_pos EQUAL -1)
+    _fail("Relocated consumer still references the original SDK prefix")
+endif()
+
+file(READ "${_consumer_build_relocated}/CMakeFiles/InstalledExternalHost.dir/flags.make" _relocated_flags)
+foreach(_needle IN LISTS _forbidden_paths)
+    string(FIND "${_relocated_flags}" "${_needle}" _pos)
+    if (NOT _pos EQUAL -1)
+        _fail("Relocated consumer flags leak forbidden path '${_needle}'")
+    endif()
+endforeach()
+
+message(STATUS "[installed-sdk-test] Installed SDK consumer validation passed (${SDK_CONFIG})")
+file(REMOVE_RECURSE "${_work}")

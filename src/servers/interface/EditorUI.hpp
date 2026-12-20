@@ -88,6 +88,7 @@ namespace Crescendo {
 
         // --- ADD THESE TO PUBLIC ---
         void SetTagEditorMode(bool mode) { isTagEditor = mode; }
+        void PrepareProjectChange();
         void SetProjectRoot(const std::string& root);
         void SetRuntimeOnly(bool enabled) { runtimeOnly = enabled; }
         void DrawLemurLayout();
@@ -252,8 +253,8 @@ namespace Crescendo {
         int sequencerResizingNote = -1;
 
         // Asset Browser State
-        std::filesystem::path assetRoot;
-        std::filesystem::path currentAssetDirectory;
+        std::string assetRoot;
+        std::string currentAssetDirectory;
 
         // Editor State
         Console gameConsole;

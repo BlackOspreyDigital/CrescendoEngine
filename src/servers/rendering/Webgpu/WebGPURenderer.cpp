@@ -818,12 +818,18 @@ namespace Crescendo {
         queue.Submit(1, &commands);
     }
 
-    void WebGPURenderer::shutdown() {
-        if (surface) surface.Unconfigure();
+    void WebGPURenderer::ReleaseProjectResources() {
         meshes.clear();
         meshMap.clear();
         freeProceduralMeshSlots.clear();
         freeProceduralMeshCount = 0;
+        textureViews.clear();
+        textureMap.clear();
+    }
+
+    void WebGPURenderer::shutdown() {
+        if (surface) surface.Unconfigure();
+        ReleaseProjectResources();
         pipeline = nullptr; depthView = nullptr; depthTexture = nullptr;
         uniformBuffer = nullptr; bindGroup = nullptr; bindGroupLayout = nullptr;
         queue = nullptr; device = nullptr; adapter = nullptr; surface = nullptr; instance = nullptr;

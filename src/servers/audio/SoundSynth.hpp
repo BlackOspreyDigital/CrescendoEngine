@@ -162,7 +162,7 @@ namespace Crescendo {
     // --- SYNTH PARAMETERS STRUCT ---
     struct SynthSoundParams {
         std::string name = "Custom Sound";
-        std::string targetFilepath = "assets/audio/custom.wav";
+        std::string targetFilepath = "project://assets/audio/custom.wav";
 
         // Oscillator 1 (Carrier)
         WaveformType waveform = WaveformType::Sine;

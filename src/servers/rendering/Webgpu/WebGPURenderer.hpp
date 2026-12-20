@@ -152,6 +152,8 @@ namespace Crescendo {
         bool initialized = false;
         bool isInitialized() const override { return this->initialized; }
         void render(Scene* scene, SceneManager* sceneManager, EngineState& state, const ProjectFrame&) override;
+        void PrepareProjectChange() override {}
+        void ReleaseProjectResources() override;
         void shutdown() override;
         // --- Unified Camera Access ---
         Crescendo::Camera mainCamera; // Ensure camera tracking exists

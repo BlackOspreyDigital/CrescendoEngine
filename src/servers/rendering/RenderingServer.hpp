@@ -25,7 +25,6 @@
 #include "servers/camera/Camera.hpp"
 
 #include "servers/interface/EditorUI.hpp"
-#include "servers/interface/SymbolServer.hpp"
 #include "core/EngineState.hpp"
 #include "IO/ConfigManager.hpp"
 #include "servers/rendering/vulkan/VulkanResources.hpp" 
@@ -330,6 +329,9 @@ namespace Crescendo {
         RetroRenderingSettings GetRetroRendering() const { return retroSettings; }
         void SetRetroRendering(const RetroRenderingSettings& settings) { retroSettings = settings; }
         void SetProjectConfig(const std::string& projectRoot) override;
+        void PrepareProjectChange() override;
+        void WaitForGpuIdle() override;
+        void ReleaseProjectResources() override;
         void SetRuntimeOnly(bool enabled) { editorUI.SetRuntimeOnly(enabled); }
         
         VkSampleCountFlagBits pendingMsaaSamples = VK_SAMPLE_COUNT_4_BIT;
@@ -346,6 +348,20 @@ namespace Crescendo {
         bool materialTextureIsSrgb(int id) const;
         int boundBaseColorTexture(const CBaseEntity& material) const;
         VkDescriptorSet requestMaterialSphere(const CBaseEntity& material, float yaw, float pitch);
+        struct ProjectResourceStats {
+            std::size_t textureBankEntries = 0;
+            std::size_t textureMapEntries = 0;
+            std::size_t textureCacheEntries = 0;
+            std::size_t meshCacheEntries = 0;
+            std::size_t meshMapEntries = 0;
+            std::size_t meshEntries = 0;
+            std::size_t externalMaterialTextureEntries = 0;
+            std::size_t imguiTextureEntries = 0;
+            bool materialSphere = false;
+            bool materialTexturePreview = false;
+            bool skyDefault = false;
+        };
+        ProjectResourceStats GetProjectResourceStats() const;
         static constexpr std::size_t materialThumbnailSlots = 5;
         VkDescriptorSet requestMaterialThumbnail(const CBaseEntity& material, std::size_t slot);
         uint32_t materialTextureMipLevels(int textureID) const;
@@ -374,13 +390,6 @@ namespace Crescendo {
             1.0f,   // bloomStrength
             1.0f   // bloomThreshold
         };
-        SymbolServer* GetSymbolServer() override { return &symbolServer; }
-
-        // --- SYMBOL SERVER ---
-        SymbolServer symbolServer;
-        VulkanImage speakerTexture;
-        VkDescriptorSetLayout symbolTextureLayout = VK_NULL_HANDLE;
-        VkDescriptorSet symbolTextureSet = VK_NULL_HANDLE;
 
         // --- MSAA CONFIG & RESOURCES ---
 
@@ -494,6 +503,7 @@ namespace Crescendo {
 
         // --- IMAGES / TEXTURES (RAII) ---
         VulkanImage skyImage;
+        bool skyIsDefault = true;
         VkSampler skySampler = VK_NULL_HANDLE;
         VulkanImage cloudLightingAtlas;
         VulkanBuffer cloudCardIndices;
@@ -526,6 +536,10 @@ namespace Crescendo {
         
         std::vector<TextureResource> textureBank;
         std::unordered_map<std::string, int> textureMap;
+        std::unordered_map<std::string, VkDescriptorSet> imGuiTextureCache;
+        void clearImGuiTextureCache();
+        void updateSkyDescriptors();
+        bool installDefaultSky();
 
         VkPipelineLayout bakePipelineLayout = VK_NULL_HANDLE;
         VkPipeline bakePipeline = VK_NULL_HANDLE;
@@ -627,7 +641,6 @@ namespace Crescendo {
         bool createFoliageShadowPipeline();
         bool createWaterPipeline();
         bool createDefaultTexture();
-        bool createSpeakerTexture();
         int acquireKtxTexture(const std::string& key, const void* bytes, size_t size);
         int registerTexture(const std::string& key, VulkanImage&& image);
         VulkanImage uploadStagedTexture(VkBuffer staging, uint32_t width, uint32_t height, VkFormat format,
@@ -675,7 +688,6 @@ namespace Crescendo {
         bool createBloomPipeline();
         bool createCompositePipeline();
         bool createOutlinePipeline();
-        bool createBillboardPipeline();
         bool createHDRImage(const std::string& path, VulkanImage& outImage);
         void updateCompositeDescriptors(ViewRenderTargets& targets);
         void recreateSwapChain(SDL_Window* window);

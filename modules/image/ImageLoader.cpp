@@ -1,4 +1,5 @@
 #include "ImageLoader.hpp"
+#include "IO/VirtualFileSystem.hpp"
 #include <iostream>
 #include <limits>
 #include <glm/gtc/constants.hpp>
@@ -13,9 +14,11 @@ namespace Crescendo {
     }
 
     RawImageData ImageLoader::loadStandardTexture(const std::string& path) {
+        const auto bytes = VirtualFileSystem::Get().ReadFile(path);
         RawImageData data;
-        data.pixels = stbi_load(path.c_str(), &data.width, &data.height, &data.channels, STBI_rgb_alpha);
-        
+        if (!bytes.empty() && bytes.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            data = decodeStandardTexture(bytes.data(), bytes.size());
+        }
         if (!data.pixels) {
             std::cerr << "[ImageLoader] Failed to load texture: " << path << std::endl;
         }
@@ -34,8 +37,11 @@ namespace Crescendo {
     RawImageData ImageLoader::loadHDRTexture(const std::string& path) {
         RawImageData data;
         data.isHDR = true;
-        data.hdrPixels = stbi_loadf(path.c_str(), &data.width, &data.height, &data.channels, 4); // Force 4 channels for Vulkan
-        
+        const auto bytes = VirtualFileSystem::Get().ReadFile(path);
+        if (!bytes.empty() && bytes.size() <= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            data.hdrPixels = stbi_loadf_from_memory(static_cast<const stbi_uc*>(static_cast<const void*>(bytes.data())),
+                static_cast<int>(bytes.size()), &data.width, &data.height, &data.channels, 4);
+        }
         if (!data.hdrPixels) {
             std::cerr << "[ImageLoader] Failed to load HDR: " << path << std::endl;
         }
@@ -44,7 +50,10 @@ namespace Crescendo {
 
     bool ImageLoader::extractHDRSunParams(const std::string& path, glm::vec3& outDir, glm::vec3& outColor, float& outIntensity) {
         int width, height, channels;
-        float* data = stbi_loadf(path.c_str(), &width, &height, &channels, 3);
+        const auto bytes = VirtualFileSystem::Get().ReadFile(path);
+        if (bytes.empty() || bytes.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) return false;
+        float* data = stbi_loadf_from_memory(static_cast<const stbi_uc*>(static_cast<const void*>(bytes.data())),
+            static_cast<int>(bytes.size()), &width, &height, &channels, 3);
         if (!data) return false;
 
         float maxLuminance = -1.0f;

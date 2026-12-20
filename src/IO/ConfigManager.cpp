@@ -2,18 +2,21 @@
 #include <iostream>
 #include <fstream>
 #include <filesystem>
+#include <sstream>
 #include <string_view>
 #include <algorithm>
 
+#include "IO/VirtualFileSystem.hpp"
 #include "deps/toml.hpp"
 
 namespace Crescendo {
     namespace {
-        std::filesystem::path projectConfigPath(const std::string& projectRoot) {
-            return std::filesystem::path(projectRoot) / "project.crescendo";
-        }
+        constexpr std::string_view projectConfigUri = "project://project.crescendo";
 
-        toml::table readProjectConfig(const std::filesystem::path& path) {
+        toml::table readProjectConfig(const std::string& projectRoot) {
+            if (projectRoot.empty() || !VirtualFileSystem::Get().HasProject()) return {};
+            const auto path = VirtualFileSystem::Get().ResolveReadPath(projectConfigUri);
+            if (path.empty()) return {};
             std::error_code error;
             if (!std::filesystem::exists(path, error) && !error) return {};
             return toml::parse_file(path.string());
@@ -30,21 +33,21 @@ namespace Crescendo {
 
         template<class Edit>
         bool editProjectRendering(const std::string& projectRoot, Edit edit) {
-            const auto path = projectConfigPath(projectRoot);
+            if (projectRoot.empty() || !VirtualFileSystem::Get().HasProject()) return false;
             try {
-                auto project = readProjectConfig(path);
+                auto project = readProjectConfig(projectRoot);
                 auto* rendering = project["Rendering"].as_table();
                 if (!rendering) {
                     if (project.contains("Rendering")) return false;
                     rendering = project.insert("Rendering", toml::table{}).first->second.as_table();
                 }
                 edit(*rendering);
-                std::ofstream file(path);
-                file << project << '\n';
-                file.close();
-                return file.good();
+                std::ostringstream output;
+                output << project << '\n';
+                const std::string bytes = output.str();
+                return VirtualFileSystem::Get().WriteFile(projectConfigUri, bytes.data(), bytes.size());
             } catch (const toml::parse_error& err) {
-                std::cerr << "[Config] Could not update " << path << ": " << err.description() << '\n';
+                std::cerr << "[Config] Could not update " << projectConfigUri << ": " << err.description() << '\n';
                 return false;
             }
         }
@@ -52,26 +55,24 @@ namespace Crescendo {
 
     ProjectLaunchSettings ConfigManager::loadProjectLaunch(const std::string& projectRoot) {
         if (projectRoot.empty()) return {};
-        const auto path = projectConfigPath(projectRoot);
         try {
-            const auto project = readProjectConfig(path);
+            const auto project = readProjectConfig(projectRoot);
             return {project["Project"]["name"].value_or(std::string{}),
                     project["Project"]["startup_scene"].value_or(std::string{})};
         } catch (const toml::parse_error& err) {
-            std::cerr << "[Config] Could not read " << path << ": " << err.description() << '\n';
+            std::cerr << "[Config] Could not read " << projectConfigUri << ": " << err.description() << '\n';
             return {};
         }
     }
 
     TextureFiltering ConfigManager::loadTextureFiltering(const std::string& projectRoot) {
-        const auto path = projectConfigPath(projectRoot);
         try {
-            const auto project = readProjectConfig(path);
+            const auto project = readProjectConfig(projectRoot);
             if (const auto* rendering = project["Rendering"].as_table()) {
                 return {readFilter(rendering->get("texture_filter")), readFilter(rendering->get("mip_filter"))};
             }
         } catch (const toml::parse_error& err) {
-            std::cerr << "[Config] Could not read " << path << ": " << err.description() << '\n';
+            std::cerr << "[Config] Could not read " << projectConfigUri << ": " << err.description() << '\n';
         }
         return {};
     }
@@ -87,16 +88,15 @@ namespace Crescendo {
         ShadowSettings settings;
         settings.rectangleDistance = defaultDistance;
         if (projectRoot.empty()) return settings;
-        const auto path = projectConfigPath(projectRoot);
         try {
-            const auto project = readProjectConfig(path);
+            const auto project = readProjectConfig(projectRoot);
             const auto rendering = project["Rendering"];
             const int resolution = rendering["shadow_atlas_resolution"].value_or(settings.atlasResolution);
             if (resolution == 1024 || resolution == 2048 || resolution == 4096) settings.atlasResolution = resolution;
             settings.rectangleDistance = std::clamp(rendering["rectangle_shadow_distance"].value_or(defaultDistance), 1.0f, 1000.0f);
             settings.rectangleEdgeBlend = std::clamp(rendering["rectangle_shadow_edge_blend"].value_or(settings.rectangleEdgeBlend), 0.0f, 0.5f);
         } catch (const toml::parse_error& err) {
-            std::cerr << "[Config] Could not read " << path << ": " << err.description() << '\n';
+            std::cerr << "[Config] Could not read " << projectConfigUri << ": " << err.description() << '\n';
         }
         return settings;
     }
@@ -112,9 +112,8 @@ namespace Crescendo {
     RetroRenderingSettings ConfigManager::loadRetroRendering(const std::string& projectRoot) {
         RetroRenderingSettings settings;
         if (projectRoot.empty()) return settings;
-        const auto path = projectConfigPath(projectRoot);
         try {
-            const auto project = readProjectConfig(path);
+            const auto project = readProjectConfig(projectRoot);
             const auto retro = project["Rendering"]["Retro"];
             settings.enabled = retro["enabled"].value_or(settings.enabled);
             settings.renderHeight = std::clamp(retro["render_height"].value_or(settings.renderHeight), 120, 1080);
@@ -122,7 +121,7 @@ namespace Crescendo {
             settings.orderedDither = retro["ordered_dither"].value_or(settings.orderedDither);
             settings.quantize5Bit = retro["quantize_5bit"].value_or(settings.quantize5Bit);
         } catch (const toml::parse_error& err) {
-            std::cerr << "[Config] Could not read " << path << ": " << err.description() << '\n';
+            std::cerr << "[Config] Could not read " << projectConfigUri << ": " << err.description() << '\n';
         }
         return settings;
     }

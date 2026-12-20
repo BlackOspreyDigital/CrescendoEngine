@@ -8,6 +8,7 @@
 // In Desktop builds, RenderingServer.cpp defines STB_IMAGE_IMPLEMENTATION to avoid duplicate symbols.
 
 #include "AssetLoader.hpp"
+#include <crescendo/VirtualFileSystem.hpp>
 #include "servers/physics/PhysicsServer.hpp"
 #include "scene/components/TransformComponent.hpp"
 #include "scene/components/MeshRendererComponent.hpp"
@@ -130,9 +131,15 @@ namespace Crescendo {
         return s;
     }
 
-    static std::string assetCacheKey(const std::string& path) {
-        auto location = std::filesystem::path(VirtualFileSystem::Get().GetProjectRoot()) / normalizePath(path);
-        return std::filesystem::absolute(location).lexically_normal().generic_string();
+    static std::string canonicalProjectPath(const std::string& path, std::string* error = nullptr) {
+        if (path.empty()) return {};
+        return VirtualFileSystem::Get().CanonicalProjectReference(path, error);
+    }
+
+    static std::string assetCacheKey(const std::string& path, std::string_view interpretation = {}) {
+        const auto normalized = normalizePath(path);
+        const auto identity = VirtualFileSystem::Get().CacheIdentity(normalized, interpretation);
+        return identity.empty() ? normalized : identity;
     }
 
     static std::string meshCacheKey(const std::string& modelKey, int mesh, int primitive) {
@@ -237,32 +244,53 @@ namespace Crescendo {
 
     void AssetLoader::loadModel(IRenderer* renderer, const std::string& filePath, Scene* scene,
         GltfOrientation orientation) {
-        // Let the VFS handle existence checks natively inside loadGLTF
-        if (filePath.find(".glb") != std::string::npos || filePath.find(".gltf") != std::string::npos) {
-            loadGLTF(renderer, filePath, scene, orientation);
-        } else if (filePath.find(".obj") != std::string::npos) {
+        std::string error;
+        const std::string canonical = canonicalProjectPath(filePath, &error);
+        if (canonical.empty()) {
+            std::cerr << "[Loader] Invalid model path '" << filePath << "': "
+                      << (error.empty() ? "not a project reference" : error) << '\n';
+            return;
+        }
+        if (canonical.find(".glb") != std::string::npos || canonical.find(".gltf") != std::string::npos) {
+            loadGLTF(renderer, canonical, scene, orientation);
+        } else if (canonical.find(".obj") != std::string::npos) {
             std::cout << "[Loader] OBJ loading not yet refactored." << std::endl;
         }
     }
 
     bool AssetLoader::restoreModel(IRenderer* renderer, const std::string& filePath, Scene* scene,
         const std::vector<CBaseEntity*>& entities) {
-        return loadGLTF(renderer, filePath, scene, GltfOrientation::ZUp, &entities);
+        std::string error;
+        const std::string canonical = canonicalProjectPath(filePath, &error);
+        if (canonical.empty()) {
+            std::cerr << "[Loader] Invalid model path '" << filePath << "': "
+                      << (error.empty() ? "not a project reference" : error) << '\n';
+            return false;
+        }
+        return loadGLTF(renderer, canonical, scene, GltfOrientation::ZUp, &entities);
     }
 
     std::optional<AssetLoader::TextureIDs> AssetLoader::loadMaterialTextures(IRenderer* renderer,
         const MaterialTextureSource& source) {
         if (source.modelPath.empty()) return TextureIDs{};
+        std::string referenceError;
+        MaterialTextureSource canonicalSource = source;
+        canonicalSource.modelPath = canonicalProjectPath(source.modelPath, &referenceError);
+        if (canonicalSource.modelPath.empty()) {
+            std::cerr << "[Loader] Invalid project texture source '" << source.modelPath << "': "
+                      << (referenceError.empty() ? "not a project reference" : referenceError) << '\n';
+            return std::nullopt;
+        }
 #ifndef __EMSCRIPTEN__
         auto& backend = *static_cast<RenderingServer*>(renderer);
-        const auto key = meshCacheKey(assetCacheKey(source.modelPath), source.mesh, source.primitive);
+        const auto key = meshCacheKey(assetCacheKey(canonicalSource.modelPath), canonicalSource.mesh, canonicalSource.primitive);
         if (const auto loaded = backend.meshMap.find(key); loaded != backend.meshMap.end())
             return backend.meshes[loaded->second].importedMaterialTextures;
         if (const auto cached = backend.cache.externalMaterialTextures.find(key);
             cached != backend.cache.externalMaterialTextures.end()) return cached->second;
 #endif
-        MaterialRequest request{source};
-        if (!loadGLTF(renderer, source.modelPath, nullptr, GltfOrientation::AsAuthored, nullptr, &request))
+        MaterialRequest request{canonicalSource};
+        if (!loadGLTF(renderer, canonicalSource.modelPath, nullptr, GltfOrientation::AsAuthored, nullptr, &request))
             return std::nullopt;
 #ifndef __EMSCRIPTEN__
         backend.cache.externalMaterialTextures.emplace(key, request.ids);
@@ -270,9 +298,17 @@ namespace Crescendo {
         return request.ids;
     }
 
-    bool AssetLoader::loadGLTF(IRenderer* renderer, const std::string& filePath, Scene* scene,
+    bool AssetLoader::loadGLTF(IRenderer* renderer, const std::string& rawFilePath, Scene* scene,
         GltfOrientation orientation, const std::vector<CBaseEntity*>* restoreEntities, MaterialRequest* materialOnly) {
         if (!scene && !materialOnly) return false;
+        std::string pathError;
+        const std::string canonicalFilePath = canonicalProjectPath(rawFilePath, &pathError);
+        if (canonicalFilePath.empty()) {
+            std::cerr << "[GLTF Error] Invalid model path '" << rawFilePath << "': "
+                      << (pathError.empty() ? "not a project reference" : pathError) << '\n';
+            return false;
+        }
+        const std::string& filePath = canonicalFilePath;
 
         tinygltf::Model model;
         tinygltf::TinyGLTF loader;
@@ -379,9 +415,9 @@ namespace Crescendo {
             if (image.as_is != basis) return 0;
             const auto* suffix = role == MaterialTextureRole::Color ? "#srgb"
                 : role == MaterialTextureRole::Normal && !basis ? "#normal" : "#linear";
-            const auto key = (image.uri.empty()
-                ? modelKey + "#image/" + std::to_string(index)
-                : assetCacheKey(baseDir + decodeUri(image.uri))) + suffix;
+                const auto key = image.uri.empty()
+                    ? assetCacheKey(filePath, "image/" + std::to_string(index) + suffix)
+                    : assetCacheKey(baseDir + decodeUri(image.uri), suffix);
             const auto cached = backend.cache.textures.find(key);
             if (cached != backend.cache.textures.end()) return cached->second;
             if (backend.textureMap.size() + 1 >= backend.MAX_TEXTURES) return 0;

@@ -8,7 +8,7 @@ namespace Crescendo {
     class CBaseEntity;
     class IRenderer;
 
-    void WriteMaterial(nlohmann::json& record, const CBaseEntity& entity);
+    bool WriteMaterial(nlohmann::json& record, const CBaseEntity& entity, std::string* error = nullptr);
     bool RestoreMaterial(const nlohmann::json& record, CBaseEntity& entity, IRenderer& renderer);
 
     namespace MaterialLibrary {

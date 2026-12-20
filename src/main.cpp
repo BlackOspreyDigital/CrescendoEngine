@@ -1,9 +1,10 @@
 #include <iostream>
 #include <string>
 #include <filesystem>
+#include <crescendo/SpectraHost.hpp>
+#include <crescendo/VirtualFileSystem.hpp>
 #include "core/Engine.hpp"
 #include "IO/ConfigManager.hpp"
-#include "SpectraMain.hpp"
 
 namespace fs = std::filesystem;
 
@@ -18,6 +19,11 @@ std::string GetCommandLineArg(int argc, char* argv[], const std::string& flag) {
 }
 
 int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectFactory) {
+    return RunSpectra(argc, argv, projectFactory, Crescendo::SpectraHostOptions{});
+}
+
+int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectFactory,
+               const Crescendo::SpectraHostOptions& options) {
     // --- BOOT SEQUENCE ---
     std::cout << "========================================================\n";
     std::cout << " CRESCENDO SDK - SPECTRA EDITOR (v1.0)\n";
@@ -36,15 +42,22 @@ int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectF
         std::cout << "[Boot] Target Project Directory: " << projectPath << '\n';
     }
 
+    // The explicit command-line project root is authoritative before Engine starts.
+    if (!projectPath.empty()) VirtualFileSystem::Get().SetProjectRoot(projectPath);
     const auto project = Crescendo::ConfigManager::loadProjectLaunch(projectPath);
     Crescendo::Engine engine(projectFactory);
-    std::string title = "Spectra - Crescendo Engine";
+    std::string title = options.windowTitle;
+    if (title.empty()) {
+        title = "Spectra - Crescendo Engine";
 #ifndef __EMSCRIPTEN__
-    if (!gameScene.empty()) title = project.name.empty() ? "Crescendo Game" : project.name;
+        if (!gameScene.empty()) title = project.name.empty() ? "Crescendo Game" : project.name;
 #endif
+    }
+    const int windowWidth = options.windowWidth > 0 ? options.windowWidth : 1920;
+    const int windowHeight = options.windowHeight > 0 ? options.windowHeight : 1080;
 
     // Boot up the engine and core servers, passing the project path
-    if (!engine.Initialize(title.c_str(), 1920, 1080, projectPath)) {
+    if (!engine.Initialize(title.c_str(), windowWidth, windowHeight, projectPath)) {
         std::cerr << "Failed to initialize Crescendo Engine!" << std::endl;
         return -1;
     }
@@ -52,11 +65,12 @@ int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectF
 #ifndef __EMSCRIPTEN__
     if (!gameScene.empty()) {
         if (!engine.StartGame(gameScene)) return -1;
-    } else
+        } else
 #endif
-    if (!project.startupScene.empty()) {
-        engine.OpenProject((fs::path(projectPath) / project.startupScene).string(), projectPath);
-    }
+        if (options.loadProjectStartupScene && !project.startupScene.empty()) {
+            if (!engine.OpenProject((fs::path(projectPath) / project.startupScene).string(), projectPath))
+                engine.CloseProject();
+        }
     engine.Run();
     engine.Shutdown();
 

@@ -7,19 +7,210 @@
 #include "scene/components/RoadSplineComponent.hpp"
 #include "scene/components/TerrainComponent.hpp"
 #include "IO/MaterialLibrary.hpp"
+#include "IO/VirtualFileSystem.hpp"
 #include "servers/physics/PhysicsServer.hpp"
 #include "deps/json/json.hpp"
 #include <algorithm>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <unordered_map>
 
 using json = nlohmann::json;
 
 namespace Crescendo {
+    namespace {
+        std::string canonicalReference(const std::string& reference, const char* field, const char* owner, bool& valid) {
+            if (reference.empty()) return {};
+            std::string error;
+            const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(reference, &error);
+            if (canonical.empty()) {
+                std::cerr << "[Serializer] Invalid " << field << " '" << reference << "' on '"
+                    << (owner ? owner : "") << "': " << error << '\n';
+                valid = false;
+            }
+            return canonical;
+        }
+
+        bool readCandidateSceneFile(const std::filesystem::path& path, std::string& contents) {
+            std::ifstream file(path, std::ios::binary);
+            if (!file.is_open()) return false;
+            contents.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+            return true;
+        }
+
+        bool readSceneFile(const std::string& filepath, std::string& contents) {
+            auto& vfs = VirtualFileSystem::Get();
+            if (filepath.find("://") != std::string::npos) {
+                const auto bytes = vfs.ReadFile(filepath);
+                if (bytes.empty()) return false;
+                contents.assign(bytes.begin(), bytes.end());
+                return true;
+            }
+            const std::string projectUri = vfs.CanonicalProjectReference(filepath);
+            if (!projectUri.empty()) {
+                const auto bytes = vfs.ReadFile(projectUri);
+                if (bytes.empty()) return false;
+                contents.assign(bytes.begin(), bytes.end());
+                return true;
+            }
+            const auto external = VirtualFileSystem::ResolveExternalPath(filepath);
+            if (external.empty()) return false;
+            std::ifstream file(external, std::ios::binary);
+            if (!file.is_open()) return false;
+            contents.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+            return true;
+        }
+
+        bool writeSceneFile(const std::string& filepath, const std::string& contents) {
+            auto& vfs = VirtualFileSystem::Get();
+            if (filepath.find("://") != std::string::npos)
+                return vfs.WriteFile(filepath, contents.data(), contents.size());
+            const std::string projectUri = vfs.CanonicalProjectReference(filepath);
+            if (!projectUri.empty())
+                return vfs.WriteFile(projectUri, contents.data(), contents.size());
+            const auto external = VirtualFileSystem::ResolveExternalPath(filepath);
+            if (external.empty()) return false;
+            std::ofstream file(external, std::ios::binary | std::ios::trunc);
+            if (!file.is_open()) return false;
+            file.write(contents.data(), static_cast<std::streamsize>(contents.size()));
+            return file.good();
+        }
+    }
 
     SceneSerializer::SceneSerializer(Scene* scene, IRenderer* renderer) 
         : m_Scene(scene), m_Renderer(renderer) {
+    }
+
+    bool SceneSerializer::ValidateFile(const std::string& filepath, std::string* error) {
+        auto fail = [&](const std::string& message) {
+            if (error) *error = message;
+            return false;
+        };
+        std::string contents;
+        if (!readSceneFile(filepath, contents)) return fail("Could not open scene file: " + filepath);
+        json inData;
+        try {
+            inData = json::parse(contents);
+        } catch (const json::exception& exception) {
+            return fail("Invalid scene JSON: " + std::string(exception.what()));
+        }
+        if (!inData.contains("Entities") || !inData.at("Entities").is_array())
+            return fail("Scene file has no Entities array: " + filepath);
+        if (error) error->clear();
+        return true;
+    }
+
+    bool SceneSerializer::ValidateProjectFile(const std::string& filepath, const std::string& projectRoot,
+        std::string* error) {
+        auto fail = [&](const std::string& message) {
+            if (error) *error = message;
+            return false;
+        };
+        const std::string canonicalRoot = VirtualFileSystem::CanonicalizeProjectRoot(projectRoot);
+        if (canonicalRoot.empty()) return fail("Candidate project root is not a valid directory: " + projectRoot);
+        std::error_code directoryError;
+        if (!std::filesystem::is_directory(canonicalRoot, directoryError))
+            return fail("Candidate project root is not a directory: " + projectRoot);
+
+        std::string sceneError;
+        const auto scene = VirtualFileSystem::ResolveProjectReferenceForRoot(canonicalRoot, filepath, &sceneError);
+        if (!scene) return fail("Could not resolve scene file in candidate project: " + sceneError);
+        std::error_code sceneFileError;
+        if (!std::filesystem::is_regular_file(scene.physicalPath, sceneFileError))
+            return fail("Scene file does not exist or is not readable: " + scene.physicalPath.string());
+
+        std::string contents;
+        if (!readCandidateSceneFile(scene.physicalPath, contents))
+            return fail("Could not open scene file: " + scene.physicalPath.string());
+        json inData;
+        try {
+            inData = json::parse(contents);
+        } catch (const json::exception& exception) {
+            return fail("Invalid scene JSON: " + std::string(exception.what()));
+        }
+        if (!inData.contains("Entities") || !inData.at("Entities").is_array())
+            return fail("Scene file has no Entities array: " + scene.physicalPath.string());
+
+        const auto validateReference = [&](const std::string& raw, const char* field,
+                                           const std::string& owner, bool required) {
+            if (raw.empty()) return true;
+            std::string referenceError;
+            const auto resolved = VirtualFileSystem::ResolveProjectReferenceForRoot(canonicalRoot, raw, &referenceError);
+            if (!resolved) {
+                return fail(std::string("Invalid ") + field + " '" + raw + "' on '" + owner + "': " + referenceError);
+            }
+            if (required) {
+                std::error_code fileError;
+                if (!std::filesystem::is_regular_file(resolved.physicalPath, fileError)) {
+                    return fail(std::string("Required ") + field + " is missing on '" + owner + "': " + raw);
+                }
+            }
+            return true;
+        };
+
+        for (const auto& item : inData.at("Entities")) {
+            // Preserve existing post-teardown handling for structurally invalid
+            // entity records; preflight here is limited to serialized references.
+            if (!item.is_object()) continue;
+            const std::string owner = item.value("TargetName", std::string("<unnamed>"));
+
+            if (item.contains("ModelPath")) {
+                if (!item.at("ModelPath").is_string())
+                    return fail("Malformed ModelPath on '" + owner + "'");
+                if (!validateReference(item.at("ModelPath").get<std::string>(), "ModelPath", owner, true))
+                    return false;
+            }
+
+            const auto material = item.find("Material");
+            if (material != item.end() && material->is_object()) {
+                if (const auto overrides = material->find("TextureOverrides");
+                    overrides != material->end() && overrides->is_object()) {
+                    for (const auto& [key, value] : overrides->items()) {
+                        if (!value.is_string()) continue;
+                        // Missing override files intentionally fall back to the
+                        // imported binding; invalid/escaping references are rejected.
+                        if (!validateReference(value.get<std::string>(), key.c_str(), owner, false))
+                            return false;
+                    }
+                }
+                if (const auto source = material->find("TextureSource");
+                    source != material->end() && source->is_object()) {
+                    const auto modelPath = source->find("ModelPath");
+                    if (modelPath == source->end() || !modelPath->is_string() || modelPath->get_ref<const std::string&>().empty()) {
+                        return fail("Material TextureSource has no ModelPath on '" + owner + "'");
+                    }
+                    if (!validateReference(modelPath->get<std::string>(), "TextureSource.ModelPath", owner, true))
+                        return false;
+                }
+            }
+
+            const auto heightfield = item.find("Heightfield");
+            if (heightfield != item.end() && heightfield->is_object()) {
+                const auto surface = heightfield->find("Surface");
+                if (surface != heightfield->end() && surface->is_object()) {
+                    for (const char* key : {"GrassTexture", "DirtTexture"}) {
+                        const auto layer = surface->find(key);
+                        if (layer == surface->end() || !layer->is_string()) continue;
+                        // Terrain textures degrade to untextured layers when absent.
+                        if (!validateReference(layer->get<std::string>(), key, owner, false)) return false;
+                    }
+                }
+            }
+
+            const auto road = item.find("RoadSpline");
+            if (road != item.end() && road->is_object()) {
+                const auto asphalt = road->find("Asphalt");
+                if (asphalt != road->end() && asphalt->is_string()) {
+                    // Missing asphalt texture falls back to an untextured road.
+                    if (!validateReference(asphalt->get<std::string>(), "Asphalt", owner, false)) return false;
+                }
+            }
+        }
+
+        if (error) error->clear();
+        return true;
     }
 
     bool SceneSerializer::Serialize(const std::string& filepath) {
@@ -65,8 +256,11 @@ namespace Crescendo {
             json entityJson;
             entityJson["TargetName"]                    = ent->targetName;
             entityJson["ClassName"]                     = ent->className;
-            if (!ent->modelPath.empty() && ent->modelMesh >= 0 && ent->modelPrimitive >= 0) {
-                entityJson["ModelPath"] = ent->modelPath;
+            bool referencesValid = true;
+            const std::string modelPath = canonicalReference(ent->modelPath, "ModelPath", ent->targetName.c_str(), referencesValid);
+            if (!referencesValid) return false;
+            if (!modelPath.empty() && ent->modelMesh >= 0 && ent->modelPrimitive >= 0) {
+                entityJson["ModelPath"] = modelPath;
                 entityJson["Mesh"] = ent->modelMesh;
                 entityJson["Primitive"] = ent->modelPrimitive;
             }
@@ -78,7 +272,11 @@ namespace Crescendo {
             entityJson["Transform"]["Rotation"]         = { ent->angles.x, ent->angles.y, ent->angles.z };
             entityJson["Transform"]["Scale"]            = { ent->scale.x, ent->scale.y, ent->scale.z };
 
-            WriteMaterial(entityJson, *ent);
+            std::string materialError;
+            if (!WriteMaterial(entityJson, *ent, &materialError)) {
+                std::cerr << "[Serializer] " << materialError << " on '" << ent->targetName << "'\n";
+                return false;
+            }
 
             if (ent->className == "light_spot") {
                 entityJson["SpotLight"] = {
@@ -118,9 +316,12 @@ namespace Crescendo {
                     const auto w = field.surfaceWeights[i];
                     if (w != glm::vec2(0.0f)) weights.push_back({i, w.x, w.y});
                 }
+                const std::string grassTexture = canonicalReference(field.grassTexture, "GrassTexture", ent->targetName.c_str(), referencesValid);
+                const std::string dirtTexture = canonicalReference(field.dirtTexture, "DirtTexture", ent->targetName.c_str(), referencesValid);
+                if (!referencesValid) return false;
                 entityJson["Heightfield"]["Surface"] = {
-                    {"GrassTexture", field.grassTexture}, {"GrassTileMeters", field.grassTileMeters},
-                    {"DirtTexture", field.dirtTexture}, {"DirtTileMeters", field.dirtTileMeters},
+                    {"GrassTexture", grassTexture}, {"GrassTileMeters", field.grassTileMeters},
+                    {"DirtTexture", dirtTexture}, {"DirtTileMeters", field.dirtTileMeters},
                     {"Weights", std::move(weights)}
                 };
                 if (field.surfaceAnchor) {
@@ -137,9 +338,11 @@ namespace Crescendo {
                     if (point.bankDegrees != 0.0) entry.push_back(point.bankDegrees);
                     points.push_back(std::move(entry));
                 }
+                const std::string asphalt = canonicalReference(road.asphalt, "Asphalt", ent->targetName.c_str(), referencesValid);
+                if (!referencesValid) return false;
                 entityJson["RoadSpline"] = {
                     {"Points", std::move(points)}, {"Width", road.width},
-                    {"MetersPerTile", road.metersPerTile}, {"Asphalt", road.asphalt},
+                    {"MetersPerTile", road.metersPerTile}, {"Asphalt", asphalt},
                     {"EdgeLines", road.edgeLines}, {"CornerCurbs", road.cornerCurbs},
                     {"ClosedLoop", road.closedLoop}, {"StartFinish", road.startFinish}, {"TurnBarriers", road.turnBarriers}
                 };
@@ -149,10 +352,7 @@ namespace Crescendo {
         }
 
         // Write to file with pretty-printing (4 spaces)
-        std::ofstream file(filepath);
-        if (file.is_open()) {
-            file << outData.dump(4);
-            file.close();
+        if (writeSceneFile(filepath, outData.dump(4))) {
             std::cout << "[Serializer] Successfully saved scene to " << filepath << std::endl;
             return true;
         }
@@ -163,8 +363,8 @@ namespace Crescendo {
 
 
     bool SceneSerializer::Deserialize(const std::string &filepath) {
-        std::ifstream file(filepath);
-        if (!file.is_open()) {
+        std::string contents;
+        if (!readSceneFile(filepath, contents)) {
             std::cerr << "[Serializer] Failed to open " << filepath << " for reading!" << std::endl;
             return false;
         }
@@ -172,7 +372,7 @@ namespace Crescendo {
         json inData;
         EnvironmentSettings savedEnvironment;
         try {
-            file >> inData;
+            inData = json::parse(contents);
             if (const auto env = inData.find("Environment"); env != inData.end()) {
                 if (const auto fog = env->find("Fog"); fog != env->end()) {
                     savedEnvironment.enableFog = fog->value("Enabled", savedEnvironment.enableFog);
@@ -245,7 +445,17 @@ namespace Crescendo {
         for (size_t i = 0; i < records.size(); ++i) {
             const auto &item = (*entities)[i];
             const auto className = item.value("ClassName", "prop_static");
-            const auto modelPath = item.value("ModelPath", "");
+            std::string modelPath = item.value("ModelPath", "");
+            if (!modelPath.empty()) {
+                std::string referenceError;
+                const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(modelPath, &referenceError);
+                if (canonical.empty()) {
+                    std::cerr << "[Serializer] Invalid ModelPath '" << modelPath << "' on '"
+                        << item.value("TargetName", "") << "': " << referenceError << '\n';
+                    restored = false;
+                }
+                modelPath = canonical;
+            }
             const bool hasPrimitive = !modelPath.empty() && item.contains("Mesh") && item.contains("Primitive");
             CBaseEntity *ent = nullptr;
 
@@ -390,8 +600,21 @@ namespace Crescendo {
                         field.heights[index] = change.at(1).get<float>();
                     }
                     if (const auto layers = data.find("Surface"); layers != data.end()) {
+                        const auto canonicalizeLayer = [&](const char* key, std::string& value) {
+                            if (value.empty()) return;
+                            std::string referenceError;
+                            const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(value, &referenceError);
+                            if (canonical.empty()) {
+                                std::cerr << "[Serializer] Invalid " << key << " '" << value << "' on '"
+                                    << ent->targetName << "': " << referenceError << '\n';
+                                restored = false;
+                            }
+                            value = canonical;
+                        };
                         field.grassTexture = layers->value("GrassTexture", field.grassTexture);
                         field.dirtTexture = layers->value("DirtTexture", field.dirtTexture);
+                        canonicalizeLayer("GrassTexture", field.grassTexture);
+                        canonicalizeLayer("DirtTexture", field.dirtTexture);
                         field.grassTileMeters = layers->value("GrassTileMeters", field.grassTileMeters);
                         field.dirtTileMeters = layers->value("DirtTileMeters", field.dirtTileMeters);
                         if (const auto anchor = layers->find("Anchor"); anchor != layers->end())
@@ -429,6 +652,16 @@ namespace Crescendo {
                     settings.width = data->value("Width", settings.width);
                     settings.metersPerTile = data->value("MetersPerTile", settings.metersPerTile);
                     settings.asphalt = data->value("Asphalt", settings.asphalt);
+                    if (!settings.asphalt.empty()) {
+                        std::string referenceError;
+                        const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(settings.asphalt, &referenceError);
+                        if (canonical.empty()) {
+                            std::cerr << "[Serializer] Invalid Asphalt '" << settings.asphalt << "' on '"
+                                << ent->targetName << "': " << referenceError << '\n';
+                            restored = false;
+                        }
+                        settings.asphalt = canonical;
+                    }
                     settings.edgeLines = data->value("EdgeLines", settings.edgeLines);
                     settings.cornerCurbs = data->value("CornerCurbs", settings.cornerCurbs);
                     settings.closedLoop = data->value("ClosedLoop", settings.closedLoop);

@@ -13,6 +13,12 @@ namespace Crescendo {
     
         bool Serialize(const std::string& filepath);
         bool Deserialize(const std::string& filepath);
+        // Read-only preflight used before replacing the active project.
+        static bool ValidateFile(const std::string& filepath, std::string* error = nullptr);
+        // Validate scene structure and serialized project references against a
+        // candidate project root without changing the active VFS context.
+        static bool ValidateProjectFile(const std::string& filepath, const std::string& projectRoot,
+            std::string* error = nullptr);
 
     private:
         Scene* m_Scene;

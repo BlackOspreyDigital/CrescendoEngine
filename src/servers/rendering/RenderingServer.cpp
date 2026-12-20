@@ -147,7 +147,7 @@ namespace Crescendo {
         if (!createDescriptorSetLayout()) return false;
         if (!createDescriptorPool()) return false;
         if (!createShadowResources()) return false; 
-        if (!createDefaultTexture() || !createSpeakerTexture()) return false;
+        if (!createDefaultTexture()) return false;
         // ---------------------------------------------------------
         // 1. MOVING TO MODULES ( VOXELS & TERRAIN )
         // ---------------------------------------------------------
@@ -159,16 +159,10 @@ namespace Crescendo {
         // 2. FIRE THE LASER (Bake the Cubemap so skyImage exists!)
         // ---------------------------------------------------------
 
-        // Default HDR is a 1x1 pitch-black dummy cubemap to satisfy vulkan descriptor requirements
-        // 6 faces * 1 pixel per face * 4 channels (R16G16B16A16) = 48 bytes ( low impact on vram compared to heavy HDR )
-        uint8_t dummyPixels[48] = {0}; 
-        TextureResource skyCubemap = UploadCubemap(dummyPixels, sizeof(dummyPixels), 1, 1, 1);
-        
-        if (skyCubemap.image.handle != VK_NULL_HANDLE) {
-             skyImage = std::move(skyCubemap.image);
-        } else {
-             std::cerr << "[Fatal] Engine could not generate dummy sky cubemap!" << std::endl;
-             return false;
+        // Default HDR is a 1x1 pitch-black dummy cubemap to satisfy vulkan descriptor requirements.
+        if (!installDefaultSky()) {
+            std::cerr << "[Fatal] Engine could not generate dummy sky cubemap!" << std::endl;
+            return false;
         }
 
         RenderView& renderView = mainRenderView;
@@ -190,16 +184,6 @@ namespace Crescendo {
         std::cout << "[Rendering] 3D target: " << targets.extent.width << "x" << targets.extent.height << '\n';
 
         // --- Graphics Pipelines ---
-        if (!symbolServer.Initialize(
-                device,
-                SCENE_COLOR_FORMAT,
-                SCENE_NORMAL_FORMAT,
-                SCENE_DEPTH_FORMAT,
-                msaaSamples,
-                descriptorSetLayout,
-                symbolTextureLayout)) {
-            return false;
-        }
         if (!createGraphicsPipeline()) return false;
         if (!createWaterPipeline()) return false;       
         if (!createMaterialPipeline(true) || !createMaterialPipeline(false)) return false;
@@ -218,7 +202,6 @@ namespace Crescendo {
         
         // --- wireframe view ---
         if (!createOutlinePipeline()) return false;
-        // if (!createBillboardPipeline()) return false;
 
         if (!createFramebuffers()) return false;
 
@@ -805,40 +788,6 @@ namespace Crescendo {
         return true;
     }
 
-    bool RenderingServer::createSpeakerTexture() {
-        constexpr char mask[][17] = {
-            "................",
-            "................",
-            "........#.......",
-            ".......##....#..",
-            "......###.....#.",
-            "..#######..#...#",
-            "..#######...#..#",
-            "..#######...#..#",
-            "..#######...#..#",
-            "..#######..#...#",
-            "..#######.....#.",
-            "......###....#..",
-            ".......##.......",
-            "........#.......",
-            "................",
-            "................",
-        };
-        constexpr uint32_t width = sizeof(mask[0]) - 1;
-        constexpr uint32_t height = sizeof(mask) / sizeof(mask[0]);
-        uint8_t pixels[width * height * 4];
-        for (uint32_t y = 0, i = 0; y < height; ++y) {
-            for (uint32_t x = 0; x < width; ++x) {
-                pixels[i++] = 255;
-                pixels[i++] = 255;
-                pixels[i++] = 255;
-                pixels[i++] = mask[y][x] == '#' ? 255 : 0;
-            }
-        }
-        speakerTexture = UploadTexture(pixels, width, height, VK_FORMAT_R8G8B8A8_UNORM);
-        return speakerTexture.view != VK_NULL_HANDLE;
-    }
-
     bool RenderingServer::createHDRImage(const std::string& path, VulkanImage& outImage) {
         RawImageData imgData = ImageLoader::loadHDRTexture(path);
         if (!imgData.hdrPixels) return false;
@@ -890,34 +839,12 @@ namespace Crescendo {
         TextureResource newSky = generateCubemapFromHDR(path);
         
         if (newSky.image.handle != VK_NULL_HANDLE) {
-            skyImage.destroy(); 
+            VulkanImage previousSky = std::move(skyImage);
             skyImage = std::move(newSky.image);
-
+            skyIsDefault = false;
+            updateSkyDescriptors();
+            previousSky.destroy();
            
-            for (size_t i = 0; i < mainRenderView.frames.sceneDescriptorSets.size(); ++i) {
-                VkDescriptorImageInfo skyInfo{};
-                skyInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-                skyInfo.imageView = skyImage.view;
-                skyInfo.sampler = skySampler;
-
-                VkWriteDescriptorSet skyWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-                skyWrite.dstSet = mainRenderView.frames.sceneDescriptorSets[i];
-                skyWrite.dstBinding = 1;
-                skyWrite.dstArrayElement = 0;
-                skyWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-                skyWrite.descriptorCount = 1;
-                skyWrite.pImageInfo = &skyInfo;
-
-                VkDescriptorImageInfo reflectionInfo = skyInfo;
-                reflectionInfo.sampler = textureSampler;
-                VkWriteDescriptorSet reflectionWrite = skyWrite;
-                reflectionWrite.dstBinding = 7;
-                reflectionWrite.pImageInfo = &reflectionInfo;
-                const VkWriteDescriptorSet writes[] = {skyWrite, reflectionWrite};
-                vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
-            }
-           
-            
             std::cout << "[Engine] Successfully generated and loaded new HDR Cubemap: " << path << std::endl;
 
             // Activate image-based lighting only after the cubemap was replaced successfully.
@@ -1188,18 +1115,6 @@ namespace Crescendo {
         ssrLayoutInfo.bindingCount = static_cast<uint32_t>(ssrBindings.size());
         ssrLayoutInfo.pBindings = ssrBindings.data();
 
-        // --- SYMBOL TEXTURE LAYOUT ---
-        VkDescriptorSetLayoutBinding symbolBinding{};
-        symbolBinding.binding = 0;
-        symbolBinding.descriptorCount = 1;
-        symbolBinding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        symbolBinding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
-
-        VkDescriptorSetLayoutCreateInfo symbolLayoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        symbolLayoutInfo.bindingCount = 1;
-        symbolLayoutInfo.pBindings = &symbolBinding;
-        vkCreateDescriptorSetLayout(device, &symbolLayoutInfo, nullptr, &symbolTextureLayout);
-        
         if (vkCreateDescriptorSetLayout(device, &ssrLayoutInfo, nullptr, &ssrDescriptorLayout) != VK_SUCCESS) {
             return false;
         }
@@ -1494,35 +1409,18 @@ namespace Crescendo {
 
         if (vkAllocateDescriptorSets(device, &ssrAlloc, &targets.ssrDescriptorSet) != VK_SUCCESS) return false;
 
-        // --- SYMBOL DESCRIPTOR SET ---
-        VkDescriptorSetAllocateInfo symbolAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        symbolAlloc.descriptorPool = descriptorPool;
-        symbolAlloc.descriptorSetCount = 1;
-        symbolAlloc.pSetLayouts = &symbolTextureLayout;
-        if (vkAllocateDescriptorSets(device, &symbolAlloc, &symbolTextureSet) != VK_SUCCESS) return false;
-
-        VkDescriptorImageInfo symbolInfo{};
-        symbolInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        symbolInfo.imageView = speakerTexture.view;
-        symbolInfo.sampler = textureSampler;
-
-        VkWriteDescriptorSet symbolWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        symbolWrite.dstSet = symbolTextureSet;
-        symbolWrite.dstBinding = 0;
-        symbolWrite.dstArrayElement = 0;
-        symbolWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        symbolWrite.descriptorCount = 1;
-        symbolWrite.pImageInfo = &symbolInfo;
-        vkUpdateDescriptorSets(device, 1, &symbolWrite, 0, nullptr);
-
-
         return true;
     }
 
     int RenderingServer::acquireMesh(const std::string& path, const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+        const bool procedural = path == "PROCEDURAL";
+        const std::string key = procedural ? std::string{} : VirtualFileSystem::Get().CacheIdentity(path, "mesh");
+        if (!procedural && key.empty()) return 0;
+
         // 1. Check cache first (unless it's a dynamic procedural mesh)
-        if (path != "PROCEDURAL" && cache.meshes.find(path) != cache.meshes.end()) {
-            return cache.meshes[path];
+        if (!procedural) {
+            const auto cached = cache.meshes.find(key);
+            if (cached != cache.meshes.end()) return cached->second;
         }
 
         MeshResource newMesh = createMesh(vertices, indices);
@@ -1530,9 +1428,9 @@ namespace Crescendo {
         const int meshID = addMesh(std::move(newMesh));
 
         // Cache it so we don't upload the same file twice
-        if (path != "PROCEDURAL") {
-            cache.meshes[path] = meshID;
-            meshMap[path] = meshID;
+        if (!procedural) {
+            cache.meshes[key] = meshID;
+            meshMap[key] = meshID;
         }
 
         return meshID;
@@ -1590,13 +1488,15 @@ namespace Crescendo {
 
     int RenderingServer::acquireTexture(const std::string& path) {
         if (path.empty()) return 0;
-        const auto key = (std::filesystem::path(renderProjectRoot) / path).lexically_normal().string();
+        auto& vfs = VirtualFileSystem::Get();
+        const auto key = vfs.CacheIdentity(path, "#srgb");
+        if (key.empty()) return 0;
         const auto cached = cache.textures.find(key);
         if (cached != cache.textures.end()) return cached->second;
 
         if (textureMap.size() + 1 >= MAX_TEXTURES) return 0;
 
-        const auto bytes = VirtualFileSystem::Get().ReadFile(path);
+        const auto bytes = vfs.ReadFile(path);
         if (bytes.empty()) return 0;
         if (path.size() >= 5 && path.compare(path.size() - 5, 5, ".ktx2") == 0)
             return acquireKtxTexture(key, bytes.data(), bytes.size());
@@ -1619,7 +1519,8 @@ namespace Crescendo {
         const bool srgb = role == MaterialTextureRole::Color;
         const bool authored = path.size() >= 5 && path.compare(path.size() - 5, 5, ".ktx2") == 0;
         const auto* suffix = srgb ? "#srgb" : role == MaterialTextureRole::Normal && !authored ? "#normal" : "#linear";
-        const std::string key = vfs.GetProjectRoot() + "/" + path + suffix;
+        const std::string key = vfs.CacheIdentity(path, suffix);
+        if (key.empty()) return 0;
         if (const auto cached = cache.textures.find(key); cached != cache.textures.end()) return cached->second;
         if (textureMap.size() + 1 >= MAX_TEXTURES) return 0;
         const auto bytes = vfs.ReadFile(path);
@@ -1673,15 +1574,16 @@ namespace Crescendo {
     }
 
     void* RenderingServer::getImGuiTextureID(const std::string& path) {
-        static std::unordered_map<std::string, VkDescriptorSet> imGuiTextureCache;
-        auto it = imGuiTextureCache.find(path);
+        const auto key = VirtualFileSystem::Get().CacheIdentity(path, "imgui");
+        if (key.empty()) return nullptr;
+        const auto it = imGuiTextureCache.find(key);
         if (it != imGuiTextureCache.end()) return (void*)it->second;
 
         int id = acquireTexture(path);
         // Ensure the texture was loaded and exists in the bank
         if (id > 0 && id < textureBank.size() && textureBank[id].image.view != VK_NULL_HANDLE) {
             VkDescriptorSet ds = ImGui_ImplVulkan_AddTexture(textureSampler, textureBank[id].image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            imGuiTextureCache[path] = ds;
+            imGuiTextureCache[key] = ds;
             return (void*)ds;
         }
         return nullptr;
@@ -4618,16 +4520,16 @@ namespace Crescendo {
                 endViewportRendering(commandBuffers[currentFrame], targets, false);
             }
 
-        // 5. EDITOR SYMBOLS & OUTLINES
+        // 5. EDITOR OVERLAYS & OUTLINES
         beginViewportRendering(
             commandBuffers[currentFrame],
             targets,
             VK_ATTACHMENT_LOAD_OP_LOAD,
             false);
-        VkViewport symbolViewport{0.0f, 0.0f, (float)targets.extent.width, (float)targets.extent.height, 0.0f, 1.0f};
-        vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &symbolViewport);
-        VkRect2D symbolScissor{{0, 0}, targets.extent};
-        vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &symbolScissor);
+        VkViewport overlayViewport{0.0f, 0.0f, (float)targets.extent.width, (float)targets.extent.height, 0.0f, 1.0f};
+        vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &overlayViewport);
+        VkRect2D overlayScissor{{0, 0}, targets.extent};
+        vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &overlayScissor);
 
         if (stormWeather && rainIntensity > 0.0f) {
             constexpr uint32_t rainDrops = 24 * 24 * 3; // The grid in rain.vert.
@@ -4667,7 +4569,6 @@ namespace Crescendo {
             drawOutline(drawOutline, scene->entities[selectedIndex]);
         }
 
-        symbolServer.DrawSymbols(commandBuffers[currentFrame], camera.Right, camera.Up, sceneDescriptorSet, symbolTextureSet);
         endViewportRendering(commandBuffers[currentFrame], targets, false);
 
         // =========================================================
@@ -4783,7 +4684,6 @@ namespace Crescendo {
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
             recreateSwapChain(window);
         }
-        symbolServer.ClearSymbols();
         currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
     }
 
@@ -5805,14 +5705,138 @@ namespace Crescendo {
     }
 
     void RenderingServer::SetProjectConfig(const std::string& projectRoot) {
-        editorUI.SetProjectRoot(projectRoot);
-        renderProjectRoot = projectRoot;
-        retroSettings = ConfigManager::loadRetroRendering(projectRoot);
-        shadowSettings = projectRoot.empty() ? ShadowSettings{} : ConfigManager::loadShadowSettings(projectRoot, config.shadowDistance);
-        if (projectRoot.empty()) shadowSettings.rectangleDistance = config.shadowDistance;
-        if (!SetMaterialTextureFiltering(projectRoot.empty() ? TextureFiltering{} : ConfigManager::loadTextureFiltering(projectRoot))) {
+        const std::string activeRoot = VirtualFileSystem::Get().GetProjectRoot();
+        if (!projectRoot.empty() && projectRoot != activeRoot) {
+            std::cerr << "[Rendering] Ignoring mismatched project root '" << projectRoot
+                      << "'; using active VFS project root.\n";
+        }
+        const std::string& root = activeRoot;
+        editorUI.SetProjectRoot(root);
+        renderProjectRoot = root;
+        retroSettings = ConfigManager::loadRetroRendering(root);
+        shadowSettings = root.empty() ? ShadowSettings{} : ConfigManager::loadShadowSettings(root, config.shadowDistance);
+        if (root.empty()) shadowSettings.rectangleDistance = config.shadowDistance;
+        if (!SetMaterialTextureFiltering(root.empty() ? TextureFiltering{} : ConfigManager::loadTextureFiltering(root))) {
             std::cerr << "[Rendering] Failed to apply project texture filtering\n";
         }
+    }
+
+    void RenderingServer::PrepareProjectChange() {
+        editorUI.PrepareProjectChange();
+    }
+
+    void RenderingServer::WaitForGpuIdle() {
+        if (device == VK_NULL_HANDLE) return;
+        std::lock_guard<std::mutex> lock(queueMutex);
+        vkDeviceWaitIdle(device);
+    }
+
+    void RenderingServer::clearImGuiTextureCache() {
+        if (ImGui::GetCurrentContext() != nullptr) {
+            for (auto& entry : imGuiTextureCache) {
+                if (entry.second != VK_NULL_HANDLE) ImGui_ImplVulkan_RemoveTexture(entry.second);
+            }
+        }
+        imGuiTextureCache.clear();
+    }
+
+    void RenderingServer::updateSkyDescriptors() {
+        if (skyImage.view == VK_NULL_HANDLE) return;
+        for (VkDescriptorSet set : mainRenderView.frames.sceneDescriptorSets) {
+            VkDescriptorImageInfo skyInfo{};
+            skyInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            skyInfo.imageView = skyImage.view;
+            skyInfo.sampler = skySampler;
+
+            VkWriteDescriptorSet skyWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            skyWrite.dstSet = set;
+            skyWrite.dstBinding = 1;
+            skyWrite.dstArrayElement = 0;
+            skyWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            skyWrite.descriptorCount = 1;
+            skyWrite.pImageInfo = &skyInfo;
+
+            VkWriteDescriptorSet irradianceWrite = skyWrite;
+            irradianceWrite.dstBinding = 6;
+            irradianceWrite.pImageInfo = &skyInfo;
+
+            VkDescriptorImageInfo reflectionInfo = skyInfo;
+            reflectionInfo.sampler = textureSampler;
+            VkWriteDescriptorSet reflectionWrite = skyWrite;
+            reflectionWrite.dstBinding = 7;
+            reflectionWrite.pImageInfo = &reflectionInfo;
+
+            const VkWriteDescriptorSet writes[] = {skyWrite, irradianceWrite, reflectionWrite};
+            vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+        }
+    }
+
+    bool RenderingServer::installDefaultSky() {
+        uint8_t dummyPixels[48] = {0};
+        TextureResource skyCubemap = UploadCubemap(dummyPixels, sizeof(dummyPixels), 1, 1, 1);
+        if (skyCubemap.image.handle == VK_NULL_HANDLE || skyCubemap.image.view == VK_NULL_HANDLE) {
+            std::cerr << "[Fatal] Engine could not generate dummy sky cubemap!" << std::endl;
+            return false;
+        }
+        VulkanImage previousSky = std::move(skyImage);
+        skyImage = std::move(skyCubemap.image);
+        skyIsDefault = true;
+        updateSkyDescriptors();
+        previousSky.destroy();
+        return true;
+    }
+
+    RenderingServer::ProjectResourceStats RenderingServer::GetProjectResourceStats() const {
+        ProjectResourceStats stats{};
+        for (const auto& texture : textureBank) {
+            if (texture.image.handle != VK_NULL_HANDLE || texture.image.view != VK_NULL_HANDLE) ++stats.textureBankEntries;
+        }
+        stats.textureMapEntries = textureMap.size();
+        stats.textureCacheEntries = cache.textures.size();
+        stats.meshCacheEntries = cache.meshes.size();
+        stats.meshMapEntries = meshMap.size();
+        stats.meshEntries = meshes.size();
+        stats.externalMaterialTextureEntries = cache.externalMaterialTextures.size();
+        stats.imguiTextureEntries = imGuiTextureCache.size();
+        stats.materialSphere = materialSphere != nullptr;
+        stats.materialTexturePreview = materialTexturePreview != nullptr;
+        stats.skyDefault = skyIsDefault;
+        return stats;
+    }
+
+    void RenderingServer::ReleaseProjectResources() {
+        if (device == VK_NULL_HANDLE) return;
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            vkDeviceWaitIdle(device);
+        }
+
+        clearImGuiTextureCache();
+        destroyMaterialSphere();
+        destroyMaterialTexturePreviews();
+
+        std::vector<TextureResource> oldTextures;
+        oldTextures.swap(textureBank);
+        textureBank.resize(MAX_TEXTURES);
+        textureMap.clear();
+        cache.textures.clear();
+        cache.meshes.clear();
+        cache.externalMaterialTextures.clear();
+        meshMap.clear();
+        meshes.clear();
+        freeProceduralMeshSlots.clear();
+        freeProceduralMeshCount = 0;
+        materialBank.clear();
+        materialMap.clear();
+        waterTextureID = 0;
+
+        // Restore valid default bindings before destroying the old image views.
+        updateMaterialTextureDescriptors(mainRenderView.frames.sceneDescriptorSets);
+        for (auto& texture : oldTextures) texture.image.destroy();
+        oldTextures.clear();
+
+        installDefaultSky();
+        renderProjectRoot.clear();
     }
     
 
@@ -5963,7 +5987,6 @@ namespace Crescendo {
         if (outlinePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, outlinePipeline, nullptr); outlinePipeline = VK_NULL_HANDLE; }
         vkDestroyPipeline(device, ssrResolvePipeline, nullptr);
         ssrResolvePipeline = VK_NULL_HANDLE;
-        symbolServer.Cleanup(device);
 
         recreateSwapChain(window);
 
@@ -5974,14 +5997,6 @@ namespace Crescendo {
         createMaterialPipeline(true);
         createWaterPipeline();
         createOutlinePipeline();
-        symbolServer.Initialize(
-            device,
-            SCENE_COLOR_FORMAT,
-            SCENE_NORMAL_FORMAT,
-            SCENE_DEPTH_FORMAT,
-            msaaSamples,
-            descriptorSetLayout,
-            symbolTextureLayout);
 
         std::cout << "[Engine] MSAA successfully changed to " << newSamples << " samples." << std::endl;
     }
@@ -6000,12 +6015,12 @@ namespace Crescendo {
             }
 
 
+            clearImGuiTextureCache();
             unregisterViewportTextures(mainRenderView.targets);
             destroyMaterialSphere();
             destroyMaterialTexturePreviews();
 
             // 1. DESTROY TOP LEVEL
-            symbolServer.Cleanup(device);
             editorUI.Shutdown(device);
             destroyViewFrameResources(mainRenderView.frames);
                     
@@ -6038,7 +6053,6 @@ namespace Crescendo {
             if (foliageShadowPipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, foliageShadowPipelineLayout, nullptr);
             if (ssrPipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, ssrPipelineLayout, nullptr);
             if (computePipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device, computePipelineLayout, nullptr); computePipelineLayout = VK_NULL_HANDLE; }
-            if (symbolTextureLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, symbolTextureLayout, nullptr);
             if (postProcessLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, postProcessLayout, nullptr);
             if (ssrDescriptorLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, ssrDescriptorLayout, nullptr);
             if (computeDescriptorLayout != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device, computeDescriptorLayout, nullptr); computeDescriptorLayout = VK_NULL_HANDLE; }
@@ -6058,7 +6072,6 @@ namespace Crescendo {
             shadowImage.destroy();
             
             // 4. DESTROY EVERY SINGLE IMAGE
-            speakerTexture.destroy();
             skyImage.destroy();
             if (cloudAtlasAttachment != VK_NULL_HANDLE) vkDestroyImageView(device, cloudAtlasAttachment, nullptr);
             if (cloudAtlasSampler != VK_NULL_HANDLE) vkDestroySampler(device, cloudAtlasSampler, nullptr);
@@ -6078,7 +6091,12 @@ namespace Crescendo {
             for (auto& tex : textureBank) tex.image.destroy();
             textureBank.clear();
             textureMap.clear();
+            cache.textures.clear();
+            cache.meshes.clear();
             cache.externalMaterialTextures.clear();
+            meshMap.clear();
+            materialBank.clear();
+            materialMap.clear();
         
             if (bakePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, bakePipeline, nullptr);
             if (bakePipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, bakePipelineLayout, nullptr);

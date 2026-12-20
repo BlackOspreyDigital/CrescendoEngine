@@ -1,0 +1,82 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+find_dependency(Threads)
+find_dependency(SDL2)
+find_dependency(Vulkan)
+find_dependency(glm)
+find_dependency(PkgConfig)
+pkg_check_modules(LUA REQUIRED IMPORTED_TARGET lua5.4>=5.4)
+find_dependency(Ktx)
+
+set(_crescendo_prefix "${PACKAGE_PREFIX_DIR}")
+set(_crescendo_lib_root "${_crescendo_prefix}/@CMAKE_INSTALL_LIBDIR@/crescendo")
+set(_crescendo_include "${_crescendo_prefix}/@CMAKE_INSTALL_INCLUDEDIR@")
+
+# Bundled libraries are installed under a configuration-specific directory.
+# Expose all installed configurations on each imported target so both
+# single-config and multi-config consumers select a matching library.
+function(_crescendo_set_bundled_locations target filename)
+    set(_crescendo_found FALSE)
+    foreach(_crescendo_cfg Debug Release RelWithDebInfo MinSizeRel)
+        set(_crescendo_candidate "${_crescendo_lib_root}/${_crescendo_cfg}/${filename}")
+        if (EXISTS "${_crescendo_candidate}")
+            string(TOUPPER "${_crescendo_cfg}" _crescendo_cfg_upper)
+            set_property(TARGET ${target} APPEND PROPERTY IMPORTED_CONFIGURATIONS ${_crescendo_cfg_upper})
+            set_target_properties(${target} PROPERTIES
+                IMPORTED_LOCATION_${_crescendo_cfg_upper} "${_crescendo_candidate}"
+            )
+            set(_crescendo_found TRUE)
+        endif()
+    endforeach()
+    if (NOT _crescendo_found)
+        set(_crescendo_candidate "${_crescendo_lib_root}/${filename}")
+        if (EXISTS "${_crescendo_candidate}")
+            set_property(TARGET ${target} APPEND PROPERTY IMPORTED_CONFIGURATIONS NOCONFIG)
+            set_target_properties(${target} PROPERTIES
+                IMPORTED_LOCATION_NOCONFIG "${_crescendo_candidate}"
+            )
+            set(_crescendo_found TRUE)
+        endif()
+    endif()
+    if (NOT _crescendo_found)
+        message(FATAL_ERROR
+            "Crescendo package is missing bundled library '${filename}' under '${_crescendo_lib_root}'. "
+            "Install the matching SDK configuration (Debug or Release) into this prefix."
+        )
+    endif()
+endfunction()
+
+if (NOT TARGET Crescendo::JoltLibrary)
+    add_library(Crescendo::JoltLibrary STATIC IMPORTED)
+    set_target_properties(Crescendo::JoltLibrary PROPERTIES
+        INTERFACE_INCLUDE_DIRECTORIES "${_crescendo_include}"
+    )
+    _crescendo_set_bundled_locations(Crescendo::JoltLibrary "libJolt.a")
+endif()
+
+if (NOT TARGET Crescendo::Enet)
+    add_library(Crescendo::Enet STATIC IMPORTED)
+    _crescendo_set_bundled_locations(Crescendo::Enet "libenet.a")
+endif()
+
+if (NOT TARGET Crescendo::OzzBase)
+    add_library(Crescendo::OzzBase STATIC IMPORTED)
+    _crescendo_set_bundled_locations(Crescendo::OzzBase "libozz_base.a")
+endif()
+
+if (NOT TARGET Crescendo::OzzAnimation)
+    add_library(Crescendo::OzzAnimation STATIC IMPORTED)
+    _crescendo_set_bundled_locations(Crescendo::OzzAnimation "libozz_animation.a")
+    set_target_properties(Crescendo::OzzAnimation PROPERTIES
+        INTERFACE_LINK_LIBRARIES Crescendo::OzzBase
+    )
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/CrescendoTargets.cmake")
+
+set(CRESCENDO_INSTALLED_RESOURCE_DIR "${_crescendo_prefix}/@CMAKE_INSTALL_DATADIR@/crescendo")
+include("${CMAKE_CURRENT_LIST_DIR}/CrescendoRuntimeResources.cmake")
+
+check_required_components(Crescendo)

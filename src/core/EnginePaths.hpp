@@ -1,25 +1,25 @@
 #pragma once
 #include <string>
 #include <filesystem>
+#include "IO/VirtualFileSystem.hpp"
 
 namespace Crescendo {
     class EnginePaths {
     public:
         // Set the active project root (e.g. from command line `-project`)
         static void SetProjectRoot(const std::string& root) {
-            s_projectRoot = root;
-            if (!s_projectRoot.empty() && s_projectRoot.back() != '/' && s_projectRoot.back() != '\\') {
-                s_projectRoot += "/";
-            }
+            VirtualFileSystem::Get().SetProjectRoot(root);
         }
 
-        static const std::string& GetProjectRoot() { return s_projectRoot; }
+        static std::string GetProjectRoot() {
+            return VirtualFileSystem::Get().GetProjectRoot();
+        }
 
         // Directory Roots
-        static std::string DataDir()     { return s_projectRoot + "data/"; }
-        static std::string TagsDir()     { return s_projectRoot + "tags/"; }
-        static std::string MapsDir()     { return s_projectRoot + "maps/"; }
-        static std::string ShadersDir() { return s_projectRoot + "shaders/"; }
+        static std::string DataDir()     { return ProjectSubdir("data"); }
+        static std::string TagsDir()     { return ProjectSubdir("tags"); }
+        static std::string MapsDir()     { return ProjectSubdir("maps"); }
+        static std::string ShadersDir() { return ProjectSubdir("shaders"); }
 
         // Resolvers
         static std::string ResolveData(const std::string& subpath) {
@@ -39,7 +39,11 @@ namespace Crescendo {
         }
 
     private:
-        inline static std::string s_projectRoot = "./";
+        static std::string ProjectSubdir(const char* subdir) {
+            const auto root = VirtualFileSystem::Get().GetProjectRoot();
+            if (root.empty()) return {};
+            return (std::filesystem::path(root) / subdir).generic_string() + "/";
+        }
 
         static std::string CleanLeadingSlash(const std::string& path) {
             if (!path.empty() && (path.front() == '/' || path.front() == '\\')) {
