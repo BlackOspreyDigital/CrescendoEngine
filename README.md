@@ -1,4 +1,4 @@
-# Crescendo Engine v.0.9
+# Crescendo Engine
 
 **An [MIT-licensed](LICENSE) modular C++ game engine and SDK by Black Osprey Digital.**
 
@@ -9,6 +9,12 @@ The MIT license applies to first-party Crescendo Engine and SDK code. It does no
 Crescendo is an independently developed, data-driven game engine built around the idea that creators should have control over the technology behind their games. Inspired by the modular development and content-authoring philosophies of Blam and Source, Crescendo brings together real-time rendering, physics, gameplay experimentation and an expanding suite of development tools.
 
 The aim is not to build an engine restricted to a single genre. It is to establish a flexible foundation where different gameplay systems can coexist, evolve independently and be assembled into the experience a developer wants to create.
+
+## Public SDK preview
+
+[**Crescendo SDK v0.1.0-alpha.1**](https://github.com/BlackOspreyDigital/CrescendoEngine/releases/tag/v0.1.0-alpha.1) is the first public SDK release. Download the Linux x86-64 archive and its SHA-256 checksum, verify the download, and extract it into a new directory. Run `bin/SpectraLauncher` from the extracted SDK to create or open a project. See [the SDK guide](docs/SDK_DISTRIBUTION.md) for system dependencies and CMake usage.
+
+The preview was validated on Arch Linux x86-64. Windows is not supported, cross-distribution ABI compatibility is not guaranteed, and public APIs and ABI may change during alpha.
 
 ## Procedural Voxel Module
 
@@ -54,6 +60,7 @@ Crescendo is growing beyond the runtime into an ecosystem of tools for programme
 | --- | --- | --- |
 | **CrescendoCore** | Shared engine library and subsystem foundation. | Active development |
 | **Spectra** | Scene editing, world development and gameplay testing. | Active development |
+| **SpectraLauncher** | Browse projects, generate external hosts, and build or launch them in Debug or Release. | Included in the SDK preview |
 | **Lemur** | Structured entity and tag data authoring. | Prototype |
 | **Crescendo Packer** | Compile project content into runtime archives. | Prototype; overhaul planned |
 | **Crescendo Player** | Lightweight standalone game runtime, without editor dependencies. | Planned |
@@ -168,7 +175,17 @@ flowchart TD
 
 *Target SDK workflow; standalone Player and the full asset cooking pipeline are roadmap objectives.*
 
-## Architecture and development philosophy
+## Architecture status
+
+The [pre-SDK architecture audit](docs/ARCHITECTURE_AUDIT.md) describes the starting point, not the current architecture. The [SDK release acceptance report](docs/SDK_RELEASE_ACCEPTANCE.md) records the findings addressed before publication, the validation results, and the remaining limits. The public preview completes several of the audit's migration goals:
+
+- **Public SDK boundary:** Canonical headers live in `include/crescendo/`. External projects use exported CMake targets, configuration-specific static libraries, and staged runtime resources without needing the engine checkout.
+- **Scene and gameplay ownership:** `Engine` owns the active scene and project lifecycle. Game projects supply their own statically linked gameplay hosts; the old in-tree gameplay bridge and SymbolServer are retired. A standalone editor-free Player is still planned.
+- **Explicit resource roots:** The VFS separates engine resources, project content, user state, and cache data. Engine and project resources do not silently fall back to the working directory.
+- **Independent launcher:** SpectraLauncher does not link CrescendoCore, Vulkan, or Jolt. Its wizard ships Blank, First Person, Third Person, Top Down, RTS, and Vehicle Sandbox templates. Launcher-managed builds use separate Debug and Release directories, support cancellation, and prevent another build from overlapping surviving workers after a launcher crash.
+- **Release validation:** The preview passed 434 regression assertions per configuration and 24 template builds across the original and relocated SDKs. No Vulkan validation errors were logged in the 13 validated engine runs. See the [release notes](https://github.com/BlackOspreyDigital/CrescendoEngine/releases/tag/v0.1.0-alpha.1) for scope and limitations.
+
+## Development philosophy
 
 - **Modular by design:** Gameplay, rendering, physics, audio and tooling should have clearly defined responsibilities.
 - **Data-driven:** Asset definitions and project data should determine how resources are used, rather than requiring constant changes to engine code.
@@ -207,14 +224,12 @@ These are research directions, not claims of completed features. Experiments sho
 
 ## Current development priorities
 
-The immediate milestone is to strengthen the foundation before introducing additional complexity:
+The SDK preview establishes the first public baseline. Remaining priorities are:
 
-1. Establish automated regression testing and clear subsystem contracts.
-2. Resolve scene authority, entity ownership and resource lifecycle concerns.
-3. Separate editor functionality from the shipping runtime.
-4. Formalize asset definitions, dependency tracking and the Packer/VFS contract.
-5. Build Crescendo Player and validate the standalone runtime workflow.
-6. Establish repeatable benchmarks for rendering, loading and memory usage.
+1. Extend regression coverage for subsystem contracts, entity lifetimes, and resource teardown.
+2. Formalize asset definitions, dependency tracking, and the Packer/VFS contract.
+3. Separate editor functionality from the shipping runtime and validate the standalone Crescendo Player workflow.
+4. Establish repeatable benchmarks for rendering, loading, and memory usage.
 
 Development is organized around a stable `main` branch and a separate experimental workflow, with research and major changes validated before integration.
 
