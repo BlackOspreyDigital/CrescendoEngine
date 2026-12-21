@@ -1,0 +1,16 @@
+#include <crescendo/SpectraHost.hpp>
+#include "GameSession.hpp"
+
+#include <memory>
+
+namespace {
+std::unique_ptr<Crescendo::ProjectSession> CreateGameSession(const Crescendo::Scene&) {
+    return std::make_unique<GameSession>();
+}
+}
+
+int main(int argc, char* argv[]) {
+    Crescendo::SpectraHostOptions options;
+    options.windowTitle = "@PROJECT_DISPLAY_NAME_CPP@";
+    return RunSpectra(argc, argv, &CreateGameSession, options);
+}

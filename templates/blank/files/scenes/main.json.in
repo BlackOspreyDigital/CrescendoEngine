@@ -1,0 +1,40 @@
+{
+    "SceneName": "Main",
+    "Environment": {
+        "Fog": {
+            "Enabled": false,
+            "Color": [0.5, 0.6, 0.7],
+            "Density": 0.02,
+            "Falloff": 0.0,
+            "MaxOpacity": 0.0,
+            "StartDistance": 0.0,
+            "Height": 0.0
+        },
+        "Clouds": {
+            "Enabled": false,
+            "ScrollSpeed": 16.0,
+            "Type": 0,
+            "Coverage": 1.0,
+            "Opacity": 1.0,
+            "Size": 1.0,
+            "HeightOffset": 0.0,
+            "WindHeading": 0.0,
+            "RainIntensity": 1.0
+        },
+        "TimeOfDay": {
+            "Enabled": false,
+            "Hours": 12.0
+        }
+    },
+    "Entities": [
+        {
+            "TargetName": "Procedural Sky",
+            "ClassName": "env_sky",
+            "Transform": {
+                "Position": [0.0, 0.0, 0.0],
+                "Rotation": [0.0, 0.0, 0.0],
+                "Scale": [1.0, 1.0, 1.0]
+            }
+        }
+    ]
+}

@@ -1,0 +1,36 @@
+schema_version = 1
+id = "blank"
+version = "1.0"
+display_name = "Blank Project"
+required_capabilities = ["spectra_host", "project_session"]
+description = "Minimal external Crescendo project with a project-owned session."
+startup_scene = "scenes/main.json"
+directories = ["assets"]
+
+[[files]]
+source = "files/CMakeLists.txt.in"
+output = "CMakeLists.txt"
+
+[[files]]
+source = "files/project.crescendo.in"
+output = "project.crescendo"
+
+[[files]]
+source = "files/.gitignore.in"
+output = ".gitignore"
+
+[[files]]
+source = "files/scenes/main.json.in"
+output = "scenes/main.json"
+
+[[files]]
+source = "files/src/main.cpp.in"
+output = "src/main.cpp"
+
+[[files]]
+source = "files/src/GameSession.hpp.in"
+output = "src/GameSession.hpp"
+
+[[files]]
+source = "files/src/GameSession.cpp.in"
+output = "src/GameSession.cpp"

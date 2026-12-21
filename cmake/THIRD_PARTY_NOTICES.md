@@ -8,8 +8,13 @@ licenses and notices are preserved and are not relicensed by Crescendo.
 
 ## Bundled components
 
-- **Dear ImGui / ImGuizmo** - MIT License. Installed notice:
-  `imgui-LICENSE.txt` (source: `deps/imgui/LICENSE.txt`).
+- **Dear ImGui** - MIT License. Installed notice: `imgui-LICENSE.txt`
+  (source: `deps/imgui/LICENSE.txt`).
+- **ImGuizmo** - MIT License. See `THIRD_PARTY_LICENSES.md` and
+  `deps/imgui/ImGuizmo.cpp`.
+- **Dear ImGui embedded fonts** - ProggyClean (MIT) and ProggyVector-minimal
+  (MIT, public domain, and Bitstream Vera License). See
+  `THIRD_PARTY_LICENSES.md` and `deps/imgui/imgui_draw.cpp`.
 - **Jolt Physics** - MIT License. Installed notice: `jolt-LICENSE.txt`
   (source: `build/_deps/joltphysics-src/LICENSE`).
 - **ENet** - MIT License. Installed notice: `enet-LICENSE.txt`
@@ -29,8 +34,12 @@ licenses and notices are preserved and are not relicensed by Crescendo.
   compiled into the SDK runtime.
 - **nlohmann/json** - MIT License. License/notice retained in the original
   headers; compiled into the SDK runtime.
-- **xatlas** - MIT License. License/notice retained in the original source;
-  compiled into the SDK runtime.
+- **xatlas** - MIT License, including thekla_atlas and Fast-BVH components.
+  See `THIRD_PARTY_LICENSES.md` and `deps/xatlas.cpp`.
+- **OpenNL** (included in xatlas) - BSD 3-Clause License. See
+  `THIRD_PARTY_LICENSES.md` and `deps/xatlas.cpp`.
+- **TinyObjLoader** - MIT License. See `THIRD_PARTY_LICENSES.md` and
+  `include/tiny_obj_loader.h`.
 - **miniaudio** - Public-domain or MIT-0. License/notice retained in the
   original header; compiled into the SDK runtime.
 - **toml++** - MIT License. License/notice retained in the original header;
@@ -40,11 +49,9 @@ licenses and notices are preserved and are not relicensed by Crescendo.
 
 ## Combined license texts
 
-`THIRD_PARTY_LICENSES.md` contains MIT and other license texts and copyright
-notices for bundled components whose original headers carry license text
-(VMA, xatlas, tinygltf, nlohmann/json, toml++, stb, miniaudio,
-portable-file-dialogs), in addition to the separate component license files
-installed in this directory.
+`THIRD_PARTY_LICENSES.md` contains additional bundled component license texts and
+copyright notices alongside the separate component license files installed in
+this directory.
 
 ## System-discovered native dependencies
 

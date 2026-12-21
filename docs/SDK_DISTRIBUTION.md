@@ -58,27 +58,34 @@ cmake -S . -B build \
 cmake --build build --parallel "$(nproc)"
 ```
 
-Standalone behavior builds `Spectra`, `Lemur`, and `CrescendoPacker` by default.
+Standalone behavior builds `Spectra`, `SpectraLauncher`, `Lemur`, and
+`CrescendoPacker` by default.
 They can be disabled individually with:
 
 - `CRESCENDO_BUILD_SPECTRA=OFF`
+- `CRESCENDO_BUILD_LAUNCHER=OFF`
 - `CRESCENDO_BUILD_LEMUR=OFF`
 - `CRESCENDO_BUILD_PACKER=OFF`
 - `CRESCENDO_BUILD_TESTS=OFF`
 
 ## Install the SDK
 
-Use a user-selected prefix; root privileges are not required:
+Install into a fresh, dedicated directory you own. Do not install over an older
+SDK or use a shared or system prefix such as `/usr` or `/usr/local`. Choose a
+fresh prefix for each SDK update, then point consumers and the launcher at the
+new prefix. Installation does not remove files from older installs.
 
 ```bash
+sdk_prefix="$(mktemp -d "$HOME/crescendo-sdk.XXXXXXXX")" || exit 1
 cmake -S . -B build-install \
   -DCMAKE_BUILD_TYPE=Release \
   -DCRESCENDO_BUILD_GPU_TESTS=OFF \
   -DCRESCENDO_ENABLE_MARCH_NATIVE=OFF \
   -DCRESCENDO_DISTRIBUTION_BUILD=ON \
-  -DCMAKE_INSTALL_PREFIX="$HOME/crescendo-sdk"
+  -DCMAKE_INSTALL_PREFIX="$sdk_prefix"
 cmake --build build-install --parallel "$(nproc)"
-cmake --install build-install --prefix "$HOME/crescendo-sdk"
+cmake --install build-install --prefix "$sdk_prefix"
+printf 'Crescendo SDK prefix: %s\n' "$sdk_prefix"
 ```
 
 Installed layout (with GNUInstallDirs defaults):
@@ -91,10 +98,14 @@ Installed layout (with GNUInstallDirs defaults):
   include/crescendo/third_party/imgui/ bundled ImGui/ImGuizmo headers
   include/crescendo/vendor/           vk_mem_alloc.h
   include/Jolt/                       bundled Jolt headers
+  bin/Spectra                         installed neutral Spectra editor executable
+  bin/SpectraLauncher                 lightweight SDL2/ImGui project browser
+  bin/shaders/, bin/conf/             runtime resources beside installed Spectra
   lib/crescendo/<Config>/             config-specific SDK and bundled static libraries
   lib/cmake/Crescendo/                CrescendoConfig, targets, version, resource helper
   share/crescendo/shaders/            precompiled engine shaders
   share/crescendo/conf/               engine_settings.toml
+  share/crescendo/templates/          versioned installed project templates
   share/crescendo/licenses/           preserved third-party notices/licenses
   share/doc/crescendo/                README, LICENSE, distribution guide
 ```
@@ -102,10 +113,38 @@ Installed layout (with GNUInstallDirs defaults):
 Libraries are installed under a configuration-specific directory
 (`lib/crescendo/Debug`, `lib/crescendo/Release`, and so on) so installing Debug
 and Release SDK builds into the same prefix does not overwrite one another.
-Unnecessary upstream Jolt/ENet/Ozz install artifacts are removed during
-installation; only the SDK-selected bundled libraries and Jolt headers remain.
+Only the SDK-selected Jolt/ENet/Ozz artifacts are installed: the bundled static
+libraries and Jolt headers. Upstream install rules do not run.
 Jolt's exported usage requirements are generated from the actual Jolt target
 configuration, not duplicated in the package config template.
+
+The launcher resolves the installed `bin/Spectra` executable and
+`share/crescendo/templates` relative to its own location and supports an explicit
+`--sdk-prefix <absolute-prefix>` override. It does not require the working directory
+to be the SDK checkout or a project root. `SpectraLauncher` links SDL2 and its own
+SDL_Renderer ImGui backends only; it does not link `CrescendoCore`, Vulkan, Jolt,
+audio, physics, or rendering servers. The New Project wizard generates external
+project-owned source and CMake files from the installed versioned templates and
+never compiles or executes generated gameplay code.
+
+Installed controller templates include Blank Project, First Person, Third Person,
+Top Down, RTS, and Vehicle Sandbox. Controller templates generate project-owned
+session/controller C++ source and CMake files that consume only public Crescendo
+headers and exported targets. Templates require no private assets, SDK source
+checkout, or external downloads. The generated projects use runtime procedural
+mesh primitives and public PhysicsServer/Jolt APIs because the current scene
+serialization schema has no persistent native primitive-mesh component.
+
+`SpectraLauncher` validates installed SDKs through their CMake package, public
+headers, configuration-specific static libraries, runtime shaders/configuration,
+and reusable Spectra executable. SDK discovery supports an explicit
+`--sdk-prefix`, the previously configured location in
+`user://spectra/launcher-settings.toml`, and launcher-relative installation
+discovery. The launcher never falls back to the SDK source checkout. Build
+actions run argument-vector CMake configure/build processes asynchronously in
+project-owned `build/<Config>` directories, capture stdout/stderr, support
+cancellation, reuse valid incremental build directories, and resolve host
+executables through CMake-generated per-configuration launch metadata.
 
 The SDK does not require root or installation into system directories.
 
@@ -136,12 +175,13 @@ set_target_properties(MyGameHost PROPERTIES
 )
 ```
 
-Configure with the installation prefix:
+Configure with the installation prefix (`sdk_prefix` from the install step above,
+or set it to the chosen prefix in a new shell):
 
 ```bash
 cmake -S /path/to/my-game -B /path/to/my-game/build \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_PREFIX_PATH="$HOME/crescendo-sdk"
+  -DCMAKE_PREFIX_PATH="$sdk_prefix"
 cmake --build /path/to/my-game/build --parallel "$(nproc)"
 ```
 
@@ -213,8 +253,9 @@ reserved `package://`.
   installed consumers should use `find_package(Crescendo CONFIG REQUIRED)`.
 - Installed SDK regression coverage is available as the
   `crescendo_installed_sdk_test` CTest test when `CRESCENDO_BUILD_TESTS=ON`. It
-  installs into a temporary prefix, validates public header self-containment,
-  compiles an external `find_package` consumer, checks source/build path and
+  stages an installation in a temporary prefix, checks launcher and template
+  artifacts and preservation of unrelated files, validates public header
+  self-containment, compiles an external `find_package` consumer, checks source/build path and
   retired-compatibility isolation, relocates the prefix, and rebuilds against the
   relocated installation.
 - WebGPU/Emscripten distribution is not part of Phase 3C/4B and remains deferred;

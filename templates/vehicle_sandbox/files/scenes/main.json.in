@@ -1,0 +1,62 @@
+{
+  "SceneName": "Main",
+  "Environment": {
+    "Fog": {
+      "Enabled": false,
+      "Color": [0.5, 0.6, 0.7],
+      "Density": 0.02,
+      "Falloff": 0.0,
+      "MaxOpacity": 0.0,
+      "StartDistance": 0.0,
+      "Height": 0.0
+    },
+    "Clouds": {
+      "Enabled": false,
+      "ScrollSpeed": 16.0,
+      "Type": 0,
+      "Coverage": 1.0,
+      "Opacity": 1.0,
+      "Size": 1.0,
+      "HeightOffset": 0.0,
+      "WindHeading": 0.0,
+      "RainIntensity": 1.0
+    },
+    "TimeOfDay": {
+      "Enabled": false,
+      "Hours": 12.0
+    }
+  },
+  "Entities": [
+    {
+      "TargetName": "Procedural Sky",
+      "ClassName": "env_sky",
+      "Transform": {
+        "Position": [0.0, 0.0, 0.0],
+        "Rotation": [0.0, 0.0, 0.0],
+        "Scale": [1.0, 1.0, 1.0]
+      }
+    },
+    {
+      "TargetName": "Sun",
+      "ClassName": "light_directional",
+      "Transform": {
+        "Position": [0.0, 0.0, 12.0],
+        "Rotation": [-45.0, 35.0, 0.0],
+        "Scale": [1.0, 1.0, 1.0]
+      },
+      "Material": {
+        "Albedo": [1.0, 0.95, 0.82],
+        "Emission": 1.0
+      }
+    },
+    {
+      "TargetName": "SpawnPoint",
+      "ClassName": "prop_dynamic",
+      "Transform": {
+        "Position": [0.0, 0.0, 0.0],
+        "Rotation": [0.0, 0.0, 0.0],
+        "Scale": [1.0, 1.0, 1.0]
+      }
+    }
+  ]
+}

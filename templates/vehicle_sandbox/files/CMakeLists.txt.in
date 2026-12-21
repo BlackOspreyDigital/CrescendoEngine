@@ -1,0 +1,28 @@
+cmake_minimum_required(VERSION 3.24)
+project(@PROJECT_IDENTIFIER@ CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Crescendo CONFIG REQUIRED)
+
+add_executable(@PROJECT_IDENTIFIER@
+    src/main.cpp
+    src/VehicleSession.cpp
+    src/VehicleController.cpp
+    src/VehicleConfig.cpp
+)
+
+target_include_directories(@PROJECT_IDENTIFIER@ PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(@PROJECT_IDENTIFIER@ PRIVATE Crescendo::SpectraHost)
+
+crescendo_add_runtime_resources(@PROJECT_IDENTIFIER@)
+
+set_target_properties(@PROJECT_IDENTIFIER@ PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runtime"
+)
+
+file(GENERATE
+    OUTPUT "${CMAKE_BINARY_DIR}/crescendo-project-metadata-$<CONFIG>.toml"
+    CONTENT "schema_version = 1\nproject_identifier = \"@PROJECT_IDENTIFIER@\"\nconfiguration = \"$<CONFIG>\"\nexecutable = \"$<TARGET_FILE:@PROJECT_IDENTIFIER@>\"\n"
+)

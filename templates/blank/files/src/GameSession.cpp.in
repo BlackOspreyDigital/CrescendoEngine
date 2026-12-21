@@ -1,0 +1,22 @@
+#include "GameSession.hpp"
+
+Crescendo::ProjectSessionPolicy GameSession::PolicyFor(const Crescendo::Scene& scene) const {
+    (void)scene;
+    return {};
+}
+
+bool GameSession::Initialize(const Crescendo::ProjectSessionContext& context, glm::vec3 spawn) {
+    (void)context;
+    (void)spawn;
+    return true;
+}
+
+void GameSession::Update(const Crescendo::ProjectSessionContext& context,
+                         float fixedDelta, float frameDelta) {
+    (void)context;
+    (void)fixedDelta;
+    (void)frameDelta;
+}
+
+void GameSession::Shutdown() {
+}

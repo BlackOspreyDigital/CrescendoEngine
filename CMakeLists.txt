@@ -13,6 +13,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 option(CRESCENDO_BUILD_GPU_TESTS "Build display/GPU integration regression tests" OFF)
 option(CRESCENDO_BUILD_SPECTRA "Build the default Spectra executable" ON)
+option(CRESCENDO_BUILD_LAUNCHER "Build the lightweight SpectraLauncher application" ON)
 option(CRESCENDO_BUILD_LEMUR "Build the Lemur standalone tag editor" ON)
 option(CRESCENDO_BUILD_PACKER "Build the CrescendoPacker tool" ON)
 option(CRESCENDO_ENABLE_MARCH_NATIVE "Compile native SDK targets for the build workstation CPU (-march=native and Jolt AVX2)" OFF)
@@ -72,10 +73,12 @@ endif()
 
 # Core Physics & Networking
 include(FetchContent)
-# Upstream dependency install rules target the unconditional top-level lib/ and
-# include/ directories; keep SDK-selected artifacts under the config-specific
-# layout and clean upstream extras after installation.
-FetchContent_Declare(JoltPhysics URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.0.0.tar.gz SOURCE_SUBDIR Build)
+# Populate without adding upstream install rules. CMake 3.24 does not yet
+# support FetchContent's EXCLUDE_FROM_ALL option, so add the directories ourselves.
+FetchContent_Declare(JoltPhysics
+    URL https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.0.0.tar.gz
+    SOURCE_SUBDIR disable_build_trick
+)
 set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
 set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
 set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
@@ -100,10 +103,17 @@ set(USE_TZCNT ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
 set(USE_F16C ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
 set(USE_FMADD ${CRESCENDO_ENABLE_MARCH_NATIVE} CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(JoltPhysics)
+add_subdirectory("${joltphysics_SOURCE_DIR}/Build" "${joltphysics_BINARY_DIR}" EXCLUDE_FROM_ALL)
 
-FetchContent_Declare(enet URL https://github.com/zpl-c/enet/archive/refs/heads/master.tar.gz)
-set(ENET_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(enet
+    URL https://codeload.github.com/zpl-c/enet/tar.gz/0f2cd89ece8d2c626d5aaef3a748ea888de388d8
+    URL_HASH SHA256=0ef0e70c2eed367afab82cc92db62dc81baad3a2ceeb185806460d8b358b2128
+    DOWNLOAD_NAME enet-0f2cd89.tar.gz
+    SOURCE_SUBDIR disable_build_trick
+)
+set(ENET_TEST OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(enet)
+add_subdirectory("${enet_SOURCE_DIR}" "${enet_BINARY_DIR}" EXCLUDE_FROM_ALL)
 
 if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/ozz-animation/CMakeLists.txt")
     set(ozz_build_tools OFF CACHE BOOL "" FORCE)
@@ -114,7 +124,7 @@ if (EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/ozz-animation/CMakeLists.txt")
     set(ozz_build_howtos OFF CACHE BOOL "" FORCE)
     set(ozz_build_tests OFF CACHE BOOL "" FORCE)
     set(ozz_build_postfix OFF CACHE BOOL "" FORCE)
-    add_subdirectory(deps/ozz-animation)
+    add_subdirectory(deps/ozz-animation EXCLUDE_FROM_ALL)
 endif()
 
 # Jolt's actual target properties are the source of truth for ABI-affecting
@@ -411,6 +421,50 @@ if (NOT EMSCRIPTEN)
         set_target_properties(Lemur PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
     endif()
 
+    # [ SPECTRA LAUNCHER - LIGHTWEIGHT PROJECT BROWSER ]
+    # The launcher uses SDL2 + ImGui SDL_Renderer only. It intentionally does
+    # not link CrescendoCore, Vulkan, Jolt, audio, physics, or rendering servers.
+    if (CRESCENDO_BUILD_LAUNCHER)
+        set(LAUNCHER_IMGUI_SOURCES
+            deps/imgui/imgui.cpp
+            deps/imgui/imgui_draw.cpp
+            deps/imgui/imgui_tables.cpp
+            deps/imgui/imgui_widgets.cpp
+            deps/imgui/backends/imgui_impl_sdl2.cpp
+            deps/imgui/backends/imgui_impl_sdlrenderer2.cpp
+        )
+        add_executable(SpectraLauncher
+            src/launcher/main.cpp
+            src/launcher/LauncherApp.cpp
+            src/launcher/LauncherPaths.cpp
+            src/launcher/LauncherTheme.cpp
+            src/launcher/BuildOrchestrator.cpp
+            src/launcher/ProcessRunner.cpp
+            src/launcher/ProjectGenerator.cpp
+            src/launcher/ProjectManifest.cpp
+            src/launcher/ProjectTemplates.cpp
+            src/launcher/RecentProjects.cpp
+            src/launcher/SdkDiscovery.cpp
+            src/IO/VirtualFileSystem.cpp
+            ${LAUNCHER_IMGUI_SOURCES}
+        )
+        target_include_directories(SpectraLauncher PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}
+            ${CMAKE_CURRENT_SOURCE_DIR}/include
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/deps
+            ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui
+            ${CMAKE_CURRENT_SOURCE_DIR}/deps/imgui/backends
+            ${SDL2_INCLUDE_DIRS}
+        )
+        target_link_libraries(SpectraLauncher PRIVATE SDL2::SDL2)
+        if (WIN32)
+            target_link_libraries(SpectraLauncher PRIVATE shell32 ole32)
+        endif()
+        target_compile_features(SpectraLauncher PRIVATE cxx_std_17)
+        set_target_properties(SpectraLauncher PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    endif()
+
     # [ CRESCENDO PACKER - VFS COMPILER ]
     if (CRESCENDO_BUILD_PACKER)
         add_executable(CrescendoPacker src/tools/CrescendoPacker.cpp)
@@ -492,6 +546,27 @@ if (NOT EMSCRIPTEN)
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml"
         DESTINATION "${CRESCENDO_INSTALL_RESOURCE_DIR}/conf"
     )
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/templates/"
+        DESTINATION "${CRESCENDO_INSTALL_RESOURCE_DIR}/templates"
+    )
+    file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/templates/"
+        DESTINATION "${CMAKE_BINARY_DIR}/share/crescendo/templates"
+    )
+
+    if (CRESCENDO_BUILD_SPECTRA)
+        install(TARGETS Spectra RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+    if (CRESCENDO_BUILD_LAUNCHER)
+        install(TARGETS SpectraLauncher RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+    # Installed Spectra resolves engine:// relative to its executable directory.
+    install(DIRECTORY "${CRESCENDO_RUNTIME_SHADER_DIR}/"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/shaders"
+        FILES_MATCHING PATTERN "*.spv"
+    )
+    install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml"
+        DESTINATION "${CMAKE_INSTALL_BINDIR}/conf"
+    )
 
     install(FILES "$<TARGET_FILE:Jolt>" DESTINATION "${CRESCENDO_INSTALL_LIB_DIR}" RENAME "libJolt.a")
     install(FILES "$<TARGET_FILE:enet_static>" DESTINATION "${CRESCENDO_INSTALL_LIB_DIR}" RENAME "libenet.a")
@@ -523,5 +598,4 @@ if (NOT EMSCRIPTEN)
         DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}" RENAME "jolt-LICENSE.txt")
     install(FILES "${enet_SOURCE_DIR}/LICENSE"
         DESTINATION "${CRESCENDO_INSTALL_LICENSE_DIR}" RENAME "enet-LICENSE.txt")
-    install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CrescendoInstallCleanup.cmake")
 endif()

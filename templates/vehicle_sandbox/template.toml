@@ -1,0 +1,56 @@
+schema_version = 1
+id = "vehicle_sandbox"
+version = "1.0"
+display_name = "Vehicle Sandbox"
+description = "Primitive-based driving sandbox with project-owned Jolt vehicle mechanics, configurable handling, handbrake, chase camera, and speed/gear/RPM HUD."
+required_capabilities = ["spectra_host", "project_session", "input", "camera", "physics", "renderer", "jolt_vehicle"]
+startup_scene = "scenes/main.json"
+directories = ["assets"]
+
+[[files]]
+source = "files/CMakeLists.txt.in"
+output = "CMakeLists.txt"
+
+[[files]]
+source = "files/project.crescendo.in"
+output = "project.crescendo"
+
+[[files]]
+source = "files/.gitignore.in"
+output = ".gitignore"
+
+[[files]]
+source = "files/scenes/main.json.in"
+output = "scenes/main.json"
+
+[[files]]
+source = "files/src/main.cpp.in"
+output = "src/main.cpp"
+
+[[files]]
+source = "files/src/VehicleConfig.hpp"
+output = "src/VehicleConfig.hpp"
+
+[[files]]
+source = "files/src/VehicleConfig.cpp"
+output = "src/VehicleConfig.cpp"
+
+[[files]]
+source = "files/src/VehicleController.hpp"
+output = "src/VehicleController.hpp"
+
+[[files]]
+source = "files/src/VehicleController.cpp"
+output = "src/VehicleController.cpp"
+
+[[files]]
+source = "files/src/VehicleSession.hpp"
+output = "src/VehicleSession.hpp"
+
+[[files]]
+source = "files/src/VehicleSession.cpp"
+output = "src/VehicleSession.cpp"
+
+[[files]]
+source = "files/src/SceneSupport.hpp"
+output = "src/SceneSupport.hpp"

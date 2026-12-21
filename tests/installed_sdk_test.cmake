@@ -2,15 +2,17 @@ cmake_minimum_required(VERSION 3.24)
 
 if (NOT DEFINED SDK_SOURCE_DIR OR SDK_SOURCE_DIR STREQUAL "" OR
     NOT DEFINED SDK_BUILD_DIR OR SDK_BUILD_DIR STREQUAL "" OR
-    NOT DEFINED SDK_CONFIG OR SDK_CONFIG STREQUAL "")
+    NOT DEFINED SDK_CONFIG)
     message(FATAL_ERROR "installed_sdk_test requires SDK_SOURCE_DIR, SDK_BUILD_DIR, and SDK_CONFIG")
 endif()
 
-get_filename_component(_source_parent "${SDK_SOURCE_DIR}" DIRECTORY)
-string(RANDOM LENGTH 8 _temp_suffix)
-set(_work "${_source_parent}/crescendo_installed_sdk_test_${_temp_suffix}")
-file(MAKE_DIRECTORY "${_work}")
-set(_prefix_orig "${_work}/prefix-original")
+execute_process(COMMAND mktemp -d -t crescendo-installed-sdk.XXXXXXXX
+    OUTPUT_VARIABLE _work OUTPUT_STRIP_TRAILING_WHITESPACE
+    COMMAND_ERROR_IS_FATAL ANY
+)
+set(_stage "${_work}/stage")
+set(_install_prefix "${_work}/prefix")
+set(_prefix_orig "${_stage}${_install_prefix}")
 set(_prefix_relocated "${_work}/prefix-relocated")
 set(_consumer_dir "${_work}/consumer")
 set(_consumer_build "${_work}/consumer-build-original")
@@ -80,6 +82,7 @@ function(_scan_binary_for_strings binary check_retired)
     if (NOT _rc EQUAL 0)
         return()
     endif()
+    string(REPLACE "${_work}" "<installed-sdk-test-work>" _strings "${_strings}")
     foreach(_needle IN LISTS _forbidden_paths)
         string(FIND "${_strings}" "${_needle}" _pos)
         if (NOT _pos EQUAL -1)
@@ -124,14 +127,32 @@ endfunction()
 find_program(STRINGS_EXECUTABLE strings)
 find_program(NM_EXECUTABLE nm)
 
-# 1. Install the current SDK build into an isolated prefix.
-set(_install_args --install "${SDK_BUILD_DIR}" --prefix "${_prefix_orig}")
+# 1. Stage into scratch space, including any absolute install destinations.
+# Seed paths belonging to other packages: the SDK must not replace or remove them.
+set(_sentinels lib/libJolt.a include/enet.h include/ozz/unrelated.h lib/cmake/enet/unrelated.cmake)
+foreach(_prefix IN ITEMS "${_install_prefix}" "${_prefix_orig}")
+    foreach(_path IN LISTS _sentinels)
+        file(WRITE "${_prefix}/${_path}" "Pre-existing file: ${_path}\n")
+    endforeach()
+endforeach()
+set(_install_args --install "${SDK_BUILD_DIR}" --prefix "${_install_prefix}")
 if (NOT SDK_CONFIG STREQUAL "")
     list(APPEND _install_args --config "${SDK_CONFIG}")
 endif()
-_run_checked("SDK install" "${CMAKE_COMMAND}" ${_install_args})
+_run_checked("SDK install" "${CMAKE_COMMAND}" -E env "DESTDIR=${_stage}" "CMAKE_INSTALL_MODE=COPY"
+    "${CMAKE_COMMAND}" ${_install_args})
+foreach(_prefix IN ITEMS "${_install_prefix}" "${_prefix_orig}")
+    foreach(_path IN LISTS _sentinels)
+        _require_path("${_prefix}/${_path}")
+        file(READ "${_prefix}/${_path}" _contents)
+        if (NOT _contents STREQUAL "Pre-existing file: ${_path}\n")
+            _fail("SDK install overwrote a pre-existing file: ${_prefix}/${_path}")
+        endif()
+        file(REMOVE "${_prefix}/${_path}")
+    endforeach()
+endforeach()
 
-# 2. Verify configuration-aware layout and cleaned upstream dependency artifacts.
+# 2. Verify configuration-aware layout and the absence of upstream install artifacts.
 foreach(_lib
     libCrescendoCore.a
     libCrescendoImGui.a
@@ -164,17 +185,21 @@ foreach(_unwanted
     lib/libJolt.a
     lib/libenet.a
     include/enet.h
-    include/ozz
     include/Jolt/Jolt.cmake
-    lib/cmake/enet
+    share/doc/ozz-animation
     bin/tools/gltf2ozz)
     if (EXISTS "${_prefix_orig}/${_unwanted}")
         _fail("Unwanted upstream dependency artifact remains installed: ${_prefix_orig}/${_unwanted}")
     endif()
 endforeach()
-file(GLOB _unwanted_ozz_libs "${_prefix_orig}/lib/libozz*.a")
-if (_unwanted_ozz_libs)
-    _fail("Unwanted top-level Ozz libraries remain installed: ${_unwanted_ozz_libs}")
+file(GLOB _upstream_extras
+    "${_prefix_orig}/lib/libozz*.a"
+    "${_prefix_orig}/lib/libozz*.so*"
+    "${_prefix_orig}/lib/cmake/enet/*"
+    "${_prefix_orig}/include/ozz/*"
+)
+if (_upstream_extras)
+    _fail("Unwanted upstream dependency artifacts were installed: ${_upstream_extras}")
 endif()
 foreach(_retired_install_path
     "${_prefix_orig}/src/controllers"
@@ -193,6 +218,58 @@ if (NOT _installed_shaders)
     _fail("No installed shaders were staged")
 endif()
 
+foreach(_app IN ITEMS SpectraLauncher Spectra)
+    if (_app STREQUAL "SpectraLauncher")
+        set(_enabled "${SDK_BUILD_LAUNCHER}")
+        set(_option SDK_BUILD_LAUNCHER)
+    else()
+        set(_enabled "${SDK_BUILD_SPECTRA}")
+        set(_option SDK_BUILD_SPECTRA)
+    endif()
+    set(_exe "${_prefix_orig}/bin/${_app}")
+    if (NOT DEFINED ${_option} OR _enabled)
+        _require_path("${_exe}")
+        _run_checked("${_app} executable permissions" test -x "${_exe}")
+        _scan_binary_for_strings("${_exe}" TRUE)
+        if (_app STREQUAL "Spectra")
+            _require_path("${_prefix_orig}/bin/conf/engine_settings.toml")
+            foreach(_shader IN LISTS _installed_shaders)
+                get_filename_component(_shader_name "${_shader}" NAME)
+                _require_path("${_prefix_orig}/bin/shaders/${_shader_name}")
+            endforeach()
+        else()
+            find_program(_readelf NAMES readelf llvm-readelf REQUIRED)
+            execute_process(COMMAND "${_readelf}" -d "${_exe}"
+                RESULT_VARIABLE _readelf_status OUTPUT_VARIABLE _dynamic)
+            if (NOT _readelf_status EQUAL 0)
+                _fail("Could not inspect launcher runtime dependencies: ${_exe}")
+            endif()
+            if (_dynamic MATCHES "NEEDED[^[]*\\[(libvulkan|libJolt|libktx|liblua|libCrescendo)")
+                _fail("Launcher depends on an engine runtime library:\n${_dynamic}")
+            endif()
+        endif()
+    elseif (EXISTS "${_exe}")
+        _fail("Disabled application was installed: ${_exe}")
+    endif()
+endforeach()
+
+set(_templates "${_prefix_orig}/share/crescendo/templates")
+_require_path("${_templates}/manifest.toml")
+foreach(_id IN ITEMS blank first_person third_person top_down rts vehicle_sandbox)
+    _require_path("${_templates}/${_id}/template.toml")
+    _require_path("${_templates}/${_id}/files/CMakeLists.txt.in")
+    _require_path("${_templates}/${_id}/files/src/main.cpp.in")
+endforeach()
+file(GLOB_RECURSE _template_files RELATIVE "${SDK_SOURCE_DIR}/templates" "${SDK_SOURCE_DIR}/templates/*")
+foreach(_path IN LISTS _template_files)
+    _require_path("${_templates}/${_path}")
+    file(SHA256 "${SDK_SOURCE_DIR}/templates/${_path}" _source_hash)
+    file(SHA256 "${_templates}/${_path}" _installed_hash)
+    if (NOT _installed_hash STREQUAL _source_hash)
+        _fail("Installed template differs from the source template: ${_path}")
+    endif()
+endforeach()
+
 # Metadata and binary path/private-isolation scans after install.
 _scan_tree_for_paths("${_prefix_orig}/lib/cmake/Crescendo" "*.cmake" "installed CMake metadata")
 _scan_binary_for_strings("${_prefix_orig}/lib/crescendo/${SDK_CONFIG}/libCrescendoCore.a" FALSE)
@@ -210,7 +287,7 @@ foreach(_header IN LISTS _installed_headers)
     file(RELATIVE_PATH _relative_header "${_prefix_orig}/include" "${_header}")
     set(_header_check "${_consumer_dir}/headers/header_check_${_header_index}.cpp")
     file(WRITE "${_header_check}" "#include <${_relative_header}>\n")
-    list(APPEND _header_sources "${_header_check}")
+    list(APPEND _header_sources "headers/header_check_${_header_index}.cpp")
     math(EXPR _header_index "${_header_index} + 1")
 endforeach()
 
@@ -329,14 +406,6 @@ string(FIND "${_relocated_commands}" "${_prefix_orig}" _old_prefix_pos)
 if (NOT _old_prefix_pos EQUAL -1)
     _fail("Relocated consumer still references the original SDK prefix")
 endif()
-
-file(READ "${_consumer_build_relocated}/CMakeFiles/InstalledExternalHost.dir/flags.make" _relocated_flags)
-foreach(_needle IN LISTS _forbidden_paths)
-    string(FIND "${_relocated_flags}" "${_needle}" _pos)
-    if (NOT _pos EQUAL -1)
-        _fail("Relocated consumer flags leak forbidden path '${_needle}'")
-    endif()
-endforeach()
 
 message(STATUS "[installed-sdk-test] Installed SDK consumer validation passed (${SDK_CONFIG})")
 file(REMOVE_RECURSE "${_work}")

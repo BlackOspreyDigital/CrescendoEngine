@@ -1,0 +1,17 @@
+[Project]
+name = "@PROJECT_DISPLAY_NAME_TOML@"
+startup_scene = "@STARTUP_SCENE@"
+
+[Rendering]
+texture_filter = "@TEXTURE_FILTER@"
+mip_filter = "@MIP_FILTER@"
+shadow_atlas_resolution = @SHADOW_ATLAS_RESOLUTION@
+rectangle_shadow_distance = @RECTANGLE_SHADOW_DISTANCE@
+rectangle_shadow_edge_blend = @RECTANGLE_SHADOW_EDGE_BLEND@
+
+[Rendering.Retro]
+enabled = @RETRO_ENABLED@
+render_height = @RETRO_RENDER_HEIGHT@
+nearest_upscaling = @RETRO_NEAREST_UPSCALING@
+ordered_dither = @RETRO_ORDERED_DITHER@
+quantize_5bit = @RETRO_QUANTIZE_5BIT@

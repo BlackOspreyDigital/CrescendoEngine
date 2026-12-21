@@ -1,0 +1,48 @@
+schema_version = 1
+id = "top_down"
+version = "1.0"
+display_name = "Top Down"
+description = "Top-down character controller with planar movement, configurable elevated follow camera, and physics collision."
+required_capabilities = ["spectra_host", "project_session", "input", "camera", "physics", "renderer"]
+startup_scene = "scenes/main.json"
+directories = ["assets"]
+
+[[files]]
+source = "files/CMakeLists.txt.in"
+output = "CMakeLists.txt"
+
+[[files]]
+source = "files/project.crescendo.in"
+output = "project.crescendo"
+
+[[files]]
+source = "files/.gitignore.in"
+output = ".gitignore"
+
+[[files]]
+source = "files/scenes/main.json.in"
+output = "scenes/main.json"
+
+[[files]]
+source = "files/src/main.cpp.in"
+output = "src/main.cpp"
+
+[[files]]
+source = "files/src/GameSession.hpp"
+output = "src/GameSession.hpp"
+
+[[files]]
+source = "files/src/GameSession.cpp"
+output = "src/GameSession.cpp"
+
+[[files]]
+source = "files/src/PlayerController.hpp"
+output = "src/PlayerController.hpp"
+
+[[files]]
+source = "files/src/PlayerController.cpp"
+output = "src/PlayerController.cpp"
+
+[[files]]
+source = "files/src/SceneSupport.hpp"
+output = "src/SceneSupport.hpp"

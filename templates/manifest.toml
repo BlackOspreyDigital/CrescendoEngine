@@ -1,0 +1,37 @@
+schema_version = 1
+
+[[templates]]
+id = "blank"
+display_name = "Blank Project"
+description = "Minimal external Crescendo project with a project-owned session."
+path = "blank"
+
+[[templates]]
+id = "first_person"
+display_name = "First Person"
+description = "First-person character controller with WASD movement, mouse look, jumping, gravity, ground detection, and collision."
+path = "first_person"
+
+[[templates]]
+id = "third_person"
+display_name = "Third Person"
+description = "Third-person character controller with camera-relative movement, orbiting follow camera, jumping, gravity, ground detection, and collision."
+path = "third_person"
+
+[[templates]]
+id = "top_down"
+display_name = "Top Down"
+description = "Top-down character controller with planar movement, configurable elevated follow camera, and physics collision."
+path = "top_down"
+
+[[templates]]
+id = "rts"
+display_name = "RTS"
+description = "Minimal RTS controller with WASD camera navigation, zoom, single and rectangular selection, ground move commands, and generic demonstration units."
+path = "rts"
+
+[[templates]]
+id = "vehicle_sandbox"
+display_name = "Vehicle Sandbox"
+description = "Primitive-based driving sandbox with project-owned Jolt vehicle mechanics, configurable handling, handbrake, chase camera, and speed/gear/RPM HUD."
+path = "vehicle_sandbox"

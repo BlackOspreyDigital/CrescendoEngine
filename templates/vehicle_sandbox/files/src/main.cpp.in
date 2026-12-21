@@ -1,0 +1,16 @@
+#include <crescendo/SpectraHost.hpp>
+#include "VehicleSession.hpp"
+
+#include <memory>
+
+namespace {
+std::unique_ptr<Crescendo::ProjectSession> CreateVehicleSession(const Crescendo::Scene&) {
+    return std::make_unique<VehicleSandbox::VehicleSession>();
+}
+}
+
+int main(int argc, char* argv[]) {
+    Crescendo::SpectraHostOptions options;
+    options.windowTitle = "@PROJECT_DISPLAY_NAME_CPP@";
+    return RunSpectra(argc, argv, &CreateVehicleSession, options);
+}
