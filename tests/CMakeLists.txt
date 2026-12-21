@@ -112,7 +112,7 @@ if (CRESCENDO_BUILD_GPU_TESTS)
     add_executable(crescendo_engine_lifecycle_test
         engine_lifecycle_test.cpp
     )
-    target_link_libraries(crescendo_engine_lifecycle_test PRIVATE Crescendo::Core)
+    target_link_libraries(crescendo_engine_lifecycle_test PRIVATE Crescendo::SpectraHost)
     target_include_directories(crescendo_engine_lifecycle_test PRIVATE
         ${CMAKE_SOURCE_DIR}
         ${CMAKE_SOURCE_DIR}/src

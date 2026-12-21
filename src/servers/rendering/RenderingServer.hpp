@@ -2,7 +2,9 @@
 
 #include "servers/rendering/MaterialTexturePreview.hpp"
 
+#include <array>
 #include <cstdint>
+#include <unordered_map>
 
 #include "servers/rendering/IRenderer.hpp"
 #include "servers/rendering/RenderTypes.hpp"
@@ -21,10 +23,7 @@
 #include <optional>
 #include <glm/glm.hpp>
 #include <SDL2/SDL.h>
-#include <imgui.h>
 #include "servers/camera/Camera.hpp"
-
-#include "servers/interface/EditorUI.hpp"
 #include "core/EngineState.hpp"
 #include "IO/ConfigManager.hpp"
 #include "servers/rendering/vulkan/VulkanResources.hpp" 
@@ -44,7 +43,7 @@ namespace Crescendo {
     class DisplayServer;
     class Scene;
     class CBaseEntity;
-    class CanvasRenderer;
+    class NativePresentation;
     struct MaterialSphereState;
 
 
@@ -294,6 +293,7 @@ namespace Crescendo {
 
     public:
         RenderingServer();
+        explicit RenderingServer(std::unique_ptr<NativePresentation> presentation);
         ~RenderingServer();
 
         int addMesh(MeshResource&& res) {
@@ -332,7 +332,6 @@ namespace Crescendo {
         void PrepareProjectChange() override;
         void WaitForGpuIdle() override;
         void ReleaseProjectResources() override;
-        void SetRuntimeOnly(bool enabled) { editorUI.SetRuntimeOnly(enabled); }
         
         VkSampleCountFlagBits pendingMsaaSamples = VK_SAMPLE_COUNT_4_BIT;
         bool msaaNeedsRebuild = false;
@@ -413,10 +412,6 @@ namespace Crescendo {
 
 
 
-        // 2D Canvas Renderer
-        std::unique_ptr<CanvasRenderer> canvasRenderer;
-
-
     private:
         VkInstance instance = VK_NULL_HANDLE;
         VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
@@ -493,6 +488,11 @@ namespace Crescendo {
         VkRenderPass compositeRenderPass = VK_NULL_HANDLE;
         VkDescriptorSetLayout postProcessLayout = VK_NULL_HANDLE;
         VkPipelineLayout compositePipelineLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout presentSetLayout = VK_NULL_HANDLE;
+        VkDescriptorPool presentPool = VK_NULL_HANDLE;
+        VkPipelineLayout presentPipelineLayout = VK_NULL_HANDLE;
+        VkPipeline presentPipeline = VK_NULL_HANDLE;
+        std::array<VkDescriptorSet, 2> presentSets{};
 
         // SSR Pipeline & Resources
         VkPipeline ssrPipeline = VK_NULL_HANDLE;
@@ -548,6 +548,8 @@ namespace Crescendo {
         bool createSkyPipeline();
 
         RenderView mainRenderView;
+        std::unique_ptr<NativePresentation> presentation;
+        bool presentationInitialized = false;
         std::unique_ptr<MaterialSphereState> materialSphere;
         std::unique_ptr<MaterialTexturePreviewState, MaterialTexturePreviewStateDeleter> materialTexturePreview;
         void recordMaterialTexturePreviews(VkCommandBuffer command);
@@ -574,7 +576,7 @@ namespace Crescendo {
 
         DisplayServer* display_ref;
         SDL_Window* window = nullptr;
-        EditorUI editorUI;         
+
         ResourceCache cache;
         std::vector<Material> materialBank;
         std::map<std::string, uint32_t> materialMap; 
@@ -623,6 +625,7 @@ namespace Crescendo {
         bool createCommandPool();
         bool createCommandBuffers();
         bool createSyncObjects();
+        bool createRenderFinishedSemaphores();
         bool createDescriptorSetLayout();
         bool createDescriptorPool();
         bool createViewFrameResources(
@@ -687,6 +690,11 @@ namespace Crescendo {
             uint32_t mipCount = 1);
         bool createBloomPipeline();
         bool createCompositePipeline();
+        bool createPresentResources();
+        bool createPresentPipeline();
+        void destroyPresentResources();
+        void recordPresent(VkCommandBuffer command, bool nearest) const;
+        void initializePresentation();
         bool createOutlinePipeline();
         bool createHDRImage(const std::string& path, VulkanImage& outImage);
         void updateCompositeDescriptors(ViewRenderTargets& targets);

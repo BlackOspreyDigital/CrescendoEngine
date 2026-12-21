@@ -6,6 +6,7 @@
 #include "deps/json/json.hpp"
 #include "modules/gltf/AssetLoader.hpp"
 #include "servers/audio/SoundSynth.hpp"
+#include "servers/interface/EditorUI.hpp"
 #include "servers/rendering/RenderingServer.hpp"
 
 #include "stb_image_write.h"
@@ -321,7 +322,8 @@ int main() {
     setenv("XDG_CACHE_HOME", (base / "usercache").c_str(), 1);
 
     Engine engine;
-    expect(engine.Initialize("Phase2Harness", 1280, 720, "", false), "engine initialize");
+    expect(engine.Initialize("Phase2Harness", 1280, 720, "",
+                             std::make_unique<RenderingServer>(std::make_unique<EditorUI>())), "engine initialize");
     auto* renderer = native_renderer(engine);
     expect(renderer != nullptr, "native renderer available");
     if (!renderer) return 1;

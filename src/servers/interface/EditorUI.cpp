@@ -1,5 +1,6 @@
 #include "servers/interface/EditorUI.hpp"
 #include "servers/interface/EditorTheme.hpp"
+#include "servers/interface/EditorInspectors.hpp"
 
 #include "IO/SceneSerializer.hpp"
 
@@ -298,7 +299,7 @@ namespace {
     }
 
     // --- CONSTRUCTOR / DESTRUCTOR ---
-    EditorUI::EditorUI() : rendererRef(nullptr), selectedObjectIndex(-1) {
+    EditorUI::EditorUI(bool standaloneGame) : runtimeOnly(standaloneGame) {
         mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
         mCurrentGizmoMode = ImGuizmo::WORLD;
         activeSynthParams = SoundSynth::GetPresetCannon();
@@ -312,16 +313,13 @@ namespace {
         synthWaveformDirty = true;
     }
 
-    EditorUI::~EditorUI() {}
+    EditorUI::~EditorUI() = default;
 
 
     // --- GUI SHUTDOWN ---
     void EditorUI::Initialize(RenderingServer* renderer, SDL_Window* window, VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device, VkQueue graphicsQueue, uint32_t queueFamilyIndex, VkRenderPass renderPass, uint32_t imageCount) {
         this->rendererRef = renderer;
-        
-        g_OriginalCount = std::cout.rdbuf();
-        g_ConsoleStream = new ConsoleOutStream(g_OriginalCount);
-        std::cout.rdbuf(g_ConsoleStream);
+        sceneManager = std::make_unique<SceneManager>(renderer);
 
         VkDescriptorPoolSize pool_sizes[] = {
             { VK_DESCRIPTOR_TYPE_SAMPLER, 1000 },
@@ -347,6 +345,10 @@ namespace {
         if (vkCreateDescriptorPool(device, &pool_info, nullptr, &imguiPool) != VK_SUCCESS) {
             throw std::runtime_error("Failed to create ImGui Descriptor Pool");
         }
+
+        g_OriginalCount = std::cout.rdbuf();
+        g_ConsoleStream = new ConsoleOutStream(g_OriginalCount);
+        std::cout.rdbuf(g_ConsoleStream);
 
         IMGUI_CHECKVERSION();
         ImGui::CreateContext();
@@ -388,7 +390,7 @@ namespace {
     void EditorUI::Shutdown(VkDevice device) {
         ResetEditHistory();
         historyScene = nullptr;
-        vkDeviceWaitIdle(device);
+        sceneManager.reset();
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplSDL2_Shutdown(); 
         if (ImGui::GetCurrentContext()) ImGui::DestroyContext();
@@ -406,6 +408,14 @@ namespace {
         }
     }
     
+    VkDescriptorSet EditorUI::RegisterTexture(VkSampler sampler, VkImageView view) {
+        return ImGui_ImplVulkan_AddTexture(sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    }
+
+    void EditorUI::UnregisterTexture(VkDescriptorSet descriptor) {
+        ImGui_ImplVulkan_RemoveTexture(descriptor);
+    }
+
     void EditorUI::DrawMaterialSphere(const CBaseEntity& material) {
         const float size = std::clamp(ImGui::GetContentRegionAvail().x, 1.0f, 256.0f);
         if (!ImGui::IsRectVisible(ImVec2(size, size))) {
@@ -476,6 +486,10 @@ namespace {
         textureFilteringError = nullptr;
     }
 
+    void EditorUI::ReleaseProjectResources() {
+        sceneManager->Clear();
+    }
+
     void EditorUI::SetProjectRoot(const std::string& root) {
         PrepareProjectChange();
         projectRoot = root;
@@ -503,9 +517,54 @@ namespace {
         }
     }
 
-    void EditorUI::Prepare(Scene* scene, SceneManager* sceneManager, Camera& camera, VkDescriptorSet viewportDescriptor,
+    void EditorUI::DrawPlayToolbar(EngineState& engineState) {
+        const auto& palette = EditorThemeSystem::GetPalette();
+        const auto* viewport = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + 25.0f),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, WithAlpha(palette.raisedSurface, 0.98f));
+        ImGui::Begin("Toolbar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                         ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+
+        const ImVec4 active = WithAlpha(palette.selected, 0.45f);
+        const bool playing = engineState == EngineState::Playing;
+        const bool paused = engineState == EngineState::Paused;
+        const bool stopped = engineState == EngineState::Editor;
+        const ImVec2 size(82.0f, 0.0f);
+
+        if (playing) ImGui::PushStyleColor(ImGuiCol_Button, active);
+        ImGui::BeginDisabled(playing);
+        if (ImGui::Button(playing ? "Playing" : (paused ? "Resume" : "Play"), size))
+            engineState = EngineState::Playing;
+        ImGui::EndDisabled();
+        if (playing) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(playing ? "Simulation running" : (paused ? "Resume simulation" : "Start simulation"));
+
+        ImGui::SameLine(0.0f, 4.0f);
+        if (paused) ImGui::PushStyleColor(ImGuiCol_Button, active);
+        ImGui::BeginDisabled(!playing);
+        if (ImGui::Button("Pause", size)) engineState = EngineState::Paused;
+        ImGui::EndDisabled();
+        if (paused) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(paused ? "Simulation paused" : "Pause simulation");
+
+        ImGui::SameLine(0.0f, 4.0f);
+        if (stopped) ImGui::PushStyleColor(ImGuiCol_Button, active);
+        ImGui::BeginDisabled(stopped);
+        if (ImGui::Button("Stop", size)) engineState = EngineState::Editor;
+        ImGui::EndDisabled();
+        if (stopped) ImGui::PopStyleColor();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(stopped ? "Simulation stopped" : "Stop and return to editor");
+
+        ImGui::End();
+        ImGui::PopStyleColor();
+    }
+
+    void EditorUI::Prepare(Scene* scene, Camera& camera, VkDescriptorSet viewportDescriptor,
                            EngineState& engineState, const ProjectFrame& projectFrame) {
-        if (!sceneManager) scene = nullptr;
         if (historyScene != scene) {
             ResetEditHistory();
             historyScene = scene;
@@ -549,6 +608,8 @@ namespace {
             ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
             ImGui::Begin("##RuntimeView", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
                                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs);
+            // This backdrop must stay behind the toolbar when switching from the editor.
+            ImGui::BringWindowToDisplayBack(ImGui::GetCurrentWindow());
             lastViewportSize = size;
             ImGui::Image((ImTextureID)viewportDescriptor, viewport->Size);
             if (session) session->DrawViewportOverlay(position, size, *ImGui::GetWindowDrawList());
@@ -556,7 +617,9 @@ namespace {
             ImGui::PopStyleVar();
 
             if (!projectFullscreen && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) leavePlay();
-            if (session && session->DrawInterface(*scene, projectRoot, position, size, runtimeOnly)) leavePlay();
+            if (session && engineState == EngineState::Playing &&
+                session->DrawInterface(*scene, projectRoot, position, size, runtimeOnly)) leavePlay();
+            if (!runtimeOnly && engineState != EngineState::Editor) DrawPlayToolbar(engineState);
             ImGui::Render();
             return;
         }
@@ -585,10 +648,8 @@ namespace {
             if (terrainTool == TerrainTool::Extend) terrainTool = TerrainTool::Sculpt;
             if (engineState == EngineState::Playing) {
                 engineState = EngineState::Paused;
-                showPauseMenu = true;
             } else if (engineState == EngineState::Paused) {
                 engineState = EngineState::Playing;
-                showPauseMenu = false;
                 showConsole = false; // Close console when resuming
             }
         } 
@@ -918,67 +979,7 @@ namespace {
             ImGui::EndMainMenuBar();
         }
 
-        // STATE TOOL BAR
-        ImGuiViewport* viewport = ImGui::GetMainViewport();
-        ImGui::SetNextWindowPos(ImVec2(viewport->Pos.x + viewport->Size.x * 0.5f, viewport->Pos.y + 25.0f), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
-        
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, WithAlpha(themePalette.raisedSurface, 0.98f));
-
-        ImGui::Begin("Toolbar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-
-        const ImVec4 activeControl = WithAlpha(themePalette.selected, 0.45f);
-        const bool isPlaying = engineState == EngineState::Playing;
-        const bool isPaused = engineState == EngineState::Paused;
-        const bool isStopped = engineState == EngineState::Editor;
-        const ImVec2 stateButtonSize(82.0f, 0.0f);
-
-        // Play / Resume: starts from the editor, resumes from Pause, and is an
-        // active-state indicator while the simulation is already running.
-        if (isPlaying) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
-        ImGui::BeginDisabled(isPlaying);
-        if (ImGui::Button(isPlaying ? "Playing" : (isPaused ? "Resume" : "Play"), stateButtonSize)) {
-            engineState = EngineState::Playing;
-            showPauseMenu = false;
-        }
-        ImGui::EndDisabled();
-        if (isPlaying) ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip(isPlaying ? "Simulation running"
-                : (isPaused ? "Resume simulation (Esc)" : "Start simulation"));
-        }
-        ImGui::SameLine(0.0f, 4.0f);
-
-        // Pause: only changes state while playing; the active highlight marks
-        // the paused state.
-        if (isPaused) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
-        ImGui::BeginDisabled(isStopped || isPaused);
-        if (ImGui::Button("Pause", stateButtonSize)) {
-            engineState = EngineState::Paused;
-            showPauseMenu = true;
-        }
-        ImGui::EndDisabled();
-        if (isPaused) ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip(isPaused ? "Simulation paused (Esc to resume)" : "Pause simulation (Esc)");
-        }
-        ImGui::SameLine(0.0f, 4.0f);
-
-        // Stop: returns to the editor; active highlight marks the stopped state.
-        if (isStopped) ImGui::PushStyleColor(ImGuiCol_Button, activeControl);
-        ImGui::BeginDisabled(isStopped);
-        if (ImGui::Button("Stop", stateButtonSize)) {
-            engineState = EngineState::Editor;
-            showPauseMenu = false;
-        }
-        ImGui::EndDisabled();
-        if (isStopped) ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip(isStopped ? "Simulation stopped" : "Stop and return to editor");
-        }
-
-        ImGui::End();
-        ImGui::PopStyleColor();
-        // --- END TOOLBAR CODE ---
+        DrawPlayToolbar(engineState);
 
         // --- 3. VIEWPORT WINDOW ---
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
@@ -1564,7 +1565,7 @@ namespace {
                             DrawMaterialSphere(*ent);
                         }
                         DrawMaterialTextures(*ent);
-                        MeshRendererComponent::DrawMaterialInspector(*ent);
+                        DrawMaterialInspector(*ent);
                         ImGui::Spacing();
                     }
                 }
@@ -1577,7 +1578,7 @@ namespace {
                     ImGui::PushID(comp.get());
                     
                     if (ImGui::CollapsingHeader(comp->GetName().c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
-                        comp->DrawInspectorUI();
+                        DrawComponentInspector(*comp);
                         ImGui::Spacing();
                     }
                     

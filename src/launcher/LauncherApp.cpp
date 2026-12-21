@@ -273,7 +273,7 @@ void LauncherApp::DrawFrame() {
             ImGui::TextWrapped("Project created: %s", createdProjectName_.c_str());
             ImGui::PopStyleColor();
             ImGui::BeginDisabled(process_.IsRunning() || pendingOpenAfterBuild_);
-            if (ImGui::Button("Open in Spectra")) {
+            if (ImGui::Button("Open Scene Only")) {
                 const std::string root = createdProjectRoot_;
                 createdProjectRoot_.clear();
                 LaunchSpectra(root);
@@ -441,15 +441,7 @@ void LauncherApp::DrawRecentProjects() {
             ImGui::TextColored(StatusColor(entry.inspection), "%s", StatusLabel(entry.inspection));
 
             ImGui::TableSetColumnIndex(4);
-            if (ImGui::SmallButton("Open")) {
-                if (!entry.inspection.valid) {
-                    statusMessage_ = "Cannot open project: " + entry.inspection.status;
-                    statusIsError_ = true;
-                    statusIsSuccess_ = false;
-                } else {
-                    LaunchSpectra(entry.path);
-                }
-            }
+            if (ImGui::SmallButton("Open")) OpenProject(InspectProject(entry.path));
             ImGui::SameLine();
             if (ImGui::SmallButton(entry.pinned ? "Unpin" : "Pin")) {
                 TogglePinned(entry.path);
@@ -483,6 +475,10 @@ void LauncherApp::DrawSelectedProject() {
     ImGui::TextColored(StatusColor(entry.inspection), "Status: %s", StatusLabel(entry.inspection));
     ImGui::Spacing();
     if (ImGui::Button("Open Project")) OpenSelectedProject();
+    ImGui::SetItemTooltip("Opens the built host for projects with CMake. Use Build and Open if it has not been built.");
+    ImGui::SameLine();
+    if (ImGui::Button("Open Scene Only")) LaunchSpectra(entry.path);
+    ImGui::SetItemTooltip("Opens generic Spectra without loading project gameplay.");
     ImGui::SameLine();
     ImGui::BeginDisabled(build_.IsRunning());
     if (ImGui::Button("Build Project")) BuildSelectedProject(false);
@@ -783,7 +779,7 @@ void LauncherApp::DrawStatusBar() {
             : (statusIsSuccess_ ? Palette().success : Palette().secondaryText);
         ImGui::TextColored(color, "%s", statusMessage_.c_str());
     } else {
-        ImGui::TextColored(Palette().secondaryText, "Ready. Project opening hands off to generic Spectra.");
+        ImGui::TextColored(Palette().secondaryText, "Ready.");
     }
 }
 
@@ -999,13 +995,10 @@ bool LauncherApp::LaunchProjectHost(const std::string& executable,
 }
 
 void LauncherApp::OpenSelectedProject() {
-    if (selectedPath_.empty()) {
-        statusMessage_ = "Select a project before opening it.";
-        statusIsError_ = true;
-        statusIsSuccess_ = false;
-        return;
-    }
-    const ProjectInspection inspection = InspectProject(selectedPath_);
+    OpenProject(InspectProject(selectedPath_));
+}
+
+void LauncherApp::OpenProject(const ProjectInspection& inspection) {
     if (!inspection.valid) {
         statusMessage_ = "Cannot open project: " + inspection.status;
         statusIsError_ = true;
@@ -1013,7 +1006,28 @@ void LauncherApp::OpenSelectedProject() {
         return;
     }
     selectedPath_ = inspection.projectRoot;
-    LaunchSpectra(inspection.projectRoot);
+    std::error_code filesystemError;
+    const bool hasBuild = fs::exists(fs::path(inspection.projectRoot) / "CMakeLists.txt", filesystemError);
+    if (!filesystemError && !hasBuild) {
+        LaunchSpectra(inspection.projectRoot);
+        return;
+    }
+
+    std::string executable;
+    std::string error;
+    if (filesystemError) {
+        error = "Could not inspect CMakeLists.txt: " + filesystemError.message();
+    } else if (pendingOpenAfterBuild_) {
+        error = "Build and Open has reserved the launch slot.";
+    } else if (BuildOrchestrator::ResolveLaunchExecutable(inspection, buildConfiguration_, &executable, &error)) {
+        LaunchProjectHost(executable, inspection.projectRoot, false, {});
+        return;
+    } else {
+        error += " Use Build and Open for gameplay, or Open Scene Only to edit without it.";
+    }
+    statusMessage_ = std::move(error);
+    statusIsError_ = true;
+    statusIsSuccess_ = false;
 }
 
 void LauncherApp::BuildSelectedProject(bool openAfter) {
@@ -1082,15 +1096,7 @@ void LauncherApp::OpenExistingProject() {
         "Open Existing Project", recent_.DefaultBrowseDirectory()).result();
     if (selected.empty()) return;
 
-    const ProjectInspection inspection = InspectProject(selected);
-    if (!inspection.valid) {
-        statusMessage_ = "Invalid project: " + inspection.status;
-        statusIsError_ = true;
-        statusIsSuccess_ = false;
-        return;
-    }
-    selectedPath_ = inspection.projectRoot;
-    LaunchSpectra(inspection.projectRoot);
+    OpenProject(InspectProject(selected));
 }
 
 void LauncherApp::TogglePinned(const std::string& path) {

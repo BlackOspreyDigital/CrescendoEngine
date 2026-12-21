@@ -10,7 +10,8 @@ namespace Crescendo {
         ~DisplayServer() { shutdown(); } // Now it will find shutdown()
         
         bool initialize(const std::string& title, int w, int h);
-        void poll_events(bool& running); // Match the .cpp signature
+        using EventSink = void (*)(const SDL_Event&);
+        void poll_events(bool& running, EventSink sink);
         void shutdown(); // Declare this clearly
 
         VkResult create_window_surface(VkInstance instance, VkSurfaceKHR* surface);

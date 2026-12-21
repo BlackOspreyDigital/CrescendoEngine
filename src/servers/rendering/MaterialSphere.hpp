@@ -7,14 +7,16 @@
 
 namespace Crescendo {
     class CBaseEntity;
+    class NativePresentation;
 
     struct MaterialSphereState {
         struct Frame;
 
-        MaterialSphereState(VkDevice device, std::size_t frameCount);
+        MaterialSphereState(VkDevice device, NativePresentation& presentation, std::size_t frameCount);
         ~MaterialSphereState();
 
         VkDevice device;
+        NativePresentation& presentation;
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
         VkDescriptorPool pool = VK_NULL_HANDLE;
         VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;

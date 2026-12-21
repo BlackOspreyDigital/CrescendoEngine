@@ -158,7 +158,6 @@ set(IMGUI_SOURCES
     deps/imgui/imgui_draw.cpp
     deps/imgui/imgui_tables.cpp
     deps/imgui/imgui_widgets.cpp
-    deps/imgui/ImGuizmo.cpp
     deps/imgui/backends/imgui_impl_sdl2.cpp
 )
 
@@ -208,9 +207,10 @@ file(GLOB_RECURSE CORE_SOURCES CONFIGURE_DEPENDS
 list(FILTER CORE_SOURCES EXCLUDE REGEX "src/tools/.*")
 list(FILTER CORE_SOURCES EXCLUDE REGEX "src/core/CrescendoOS.*")
 list(FILTER CORE_SOURCES EXCLUDE REGEX "src/main.cpp")
+list(FILTER CORE_SOURCES EXCLUDE REGEX "/src/(servers/interface/|IO/SceneManager\\.cpp$)")
 
 if (EMSCRIPTEN)
-    list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/rendering/RenderingServer.cpp")
+    list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/rendering/(RenderingServer|FullscreenPresentation)\\.cpp$")
     
     # Lua WebAssembly compilation
     file(GLOB LUA_SOURCES "${lua_SOURCE_DIR}/*.c")
@@ -288,7 +288,6 @@ endif()
 target_link_libraries(CrescendoCore PUBLIC
     Threads::Threads
     CrescendoJoltRuntime
-    Crescendo::ImGui
 )
 target_link_libraries(CrescendoCore PRIVATE
     $<BUILD_INTERFACE:enet_static> $<INSTALL_INTERFACE:Crescendo::Enet>
@@ -301,9 +300,26 @@ set_target_properties(CrescendoCore PROPERTIES EXPORT_NAME Core)
 # RunSpectra lives here without a main function so external gameplay hosts can
 # provide their own entry point and ProjectSessionFactory.
 add_library(CrescendoSpectraHost STATIC src/main.cpp)
+if (NOT EMSCRIPTEN)
+    target_sources(CrescendoSpectraHost PRIVATE
+        deps/imgui/ImGuizmo.cpp
+        src/IO/SceneManager.cpp
+        src/servers/interface/ConfigManagerAuthoring.cpp
+        src/servers/interface/EditorInspectors.cpp
+        src/servers/interface/EditorTheme.cpp
+        src/servers/interface/EditorUI.cpp
+        src/servers/interface/MaterialLibraryAuthoring.cpp
+        src/servers/interface/MaterialLibraryEditor.cpp
+        src/servers/interface/MaterialTextureEditor.cpp
+        src/servers/interface/RoadEditor.cpp
+        src/servers/interface/SceneSerializerAuthoring.cpp
+        src/servers/interface/TerrainEditor.cpp
+    )
+    target_include_directories(CrescendoSpectraHost PRIVATE ${enet_SOURCE_DIR}/include)
+endif()
 add_library(Crescendo::SpectraHost ALIAS CrescendoSpectraHost)
 target_compile_features(CrescendoSpectraHost PUBLIC cxx_std_17)
-target_link_libraries(CrescendoSpectraHost PUBLIC Crescendo::Core)
+target_link_libraries(CrescendoSpectraHost PUBLIC Crescendo::Core Crescendo::ImGui)
 target_include_directories(CrescendoSpectraHost PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -397,6 +413,11 @@ endif()
 
 # [ DESKTOP ONLY SDK TOOLS ]
 if (NOT EMSCRIPTEN)
+    add_executable(CrescendoPlayer src/PlayerEntry.cpp)
+    target_include_directories(CrescendoPlayer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(CrescendoPlayer PRIVATE Crescendo::Core)
+    set_target_properties(CrescendoPlayer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    crescendo_add_runtime_resources(CrescendoPlayer)
     # [ LEMUR - STANDALONE TAG EDITOR ]
     # Lemur keeps its independent SDL_Renderer ImGui backend.
     if (CRESCENDO_BUILD_LEMUR)
@@ -559,7 +580,8 @@ if (NOT EMSCRIPTEN)
     if (CRESCENDO_BUILD_LAUNCHER)
         install(TARGETS SpectraLauncher RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     endif()
-    # Installed Spectra resolves engine:// relative to its executable directory.
+    install(TARGETS CrescendoPlayer RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    # Installed native hosts resolve engine:// relative to their executable directory.
     install(DIRECTORY "${CRESCENDO_RUNTIME_SHADER_DIR}/"
         DESTINATION "${CMAKE_INSTALL_BINDIR}/shaders"
         FILES_MATCHING PATTERN "*.spv"

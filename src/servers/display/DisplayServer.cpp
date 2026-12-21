@@ -2,7 +2,6 @@
 #ifndef __EMSCRIPTEN__
 #include <SDL2/SDL_vulkan.h>
 #endif
-#include "imgui_impl_sdl2.h"
 #include <iostream>
  #include "core/Input.hpp"
 
@@ -40,13 +39,11 @@ namespace Crescendo {
         return true;
     }
 
-    void DisplayServer::poll_events(bool& running) {
+    void DisplayServer::poll_events(bool& running, EventSink sink) {
         Input::scrollY = 0;
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            if (ImGui::GetCurrentContext() != nullptr) {
-                ImGui_ImplSDL2_ProcessEvent(&event);
-            }
+            if (sink) sink(event);
             
             if (event.type == SDL_MOUSEWHEEL) {
                 Input::scrollY += event.wheel.y;

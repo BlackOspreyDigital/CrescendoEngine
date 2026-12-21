@@ -1,18 +1,14 @@
 #include "ConfigManager.hpp"
-#include <iostream>
-#include <fstream>
-#include <filesystem>
-#include <sstream>
-#include <string_view>
-#include <algorithm>
-
+#include "ConfigManagerDetail.hpp"
 #include "IO/VirtualFileSystem.hpp"
-#include "deps/toml.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <string_view>
 
 namespace Crescendo {
-    namespace {
-        constexpr std::string_view projectConfigUri = "project://project.crescendo";
-
+    namespace ConfigManagerDetail {
         toml::table readProjectConfig(const std::string& projectRoot) {
             if (projectRoot.empty() || !VirtualFileSystem::Get().HasProject()) return {};
             const auto path = VirtualFileSystem::Get().ResolveReadPath(projectConfigUri);
@@ -21,35 +17,15 @@ namespace Crescendo {
             if (!std::filesystem::exists(path, error) && !error) return {};
             return toml::parse_file(path.string());
         }
+    }
+
+    namespace {
+        using ConfigManagerDetail::projectConfigUri;
+        using ConfigManagerDetail::readProjectConfig;
 
         TextureFilter readFilter(const toml::node* value) {
             return value && value->value_or(std::string_view{}) == "nearest"
                 ? TextureFilter::Nearest : TextureFilter::Linear;
-        }
-
-        const char* filterName(TextureFilter filter) {
-            return filter == TextureFilter::Nearest ? "nearest" : "linear";
-        }
-
-        template<class Edit>
-        bool editProjectRendering(const std::string& projectRoot, Edit edit) {
-            if (projectRoot.empty() || !VirtualFileSystem::Get().HasProject()) return false;
-            try {
-                auto project = readProjectConfig(projectRoot);
-                auto* rendering = project["Rendering"].as_table();
-                if (!rendering) {
-                    if (project.contains("Rendering")) return false;
-                    rendering = project.insert("Rendering", toml::table{}).first->second.as_table();
-                }
-                edit(*rendering);
-                std::ostringstream output;
-                output << project << '\n';
-                const std::string bytes = output.str();
-                return VirtualFileSystem::Get().WriteFile(projectConfigUri, bytes.data(), bytes.size());
-            } catch (const toml::parse_error& err) {
-                std::cerr << "[Config] Could not update " << projectConfigUri << ": " << err.description() << '\n';
-                return false;
-            }
         }
     }
 
@@ -77,13 +53,6 @@ namespace Crescendo {
         return {};
     }
 
-    bool ConfigManager::saveTextureFiltering(const std::string& projectRoot, TextureFiltering filtering) {
-        return editProjectRendering(projectRoot, [&](toml::table& rendering) {
-            rendering.insert_or_assign("texture_filter", filterName(filtering.texture));
-            rendering.insert_or_assign("mip_filter", filterName(filtering.mip));
-        });
-    }
-
     ShadowSettings ConfigManager::loadShadowSettings(const std::string& projectRoot, float defaultDistance) {
         ShadowSettings settings;
         settings.rectangleDistance = defaultDistance;
@@ -101,14 +70,6 @@ namespace Crescendo {
         return settings;
     }
 
-    bool ConfigManager::saveShadowSettings(const std::string& projectRoot, const ShadowSettings& shadows) {
-        return editProjectRendering(projectRoot, [&](toml::table& rendering) {
-            rendering.insert_or_assign("shadow_atlas_resolution", shadows.atlasResolution);
-            rendering.insert_or_assign("rectangle_shadow_distance", shadows.rectangleDistance);
-            rendering.insert_or_assign("rectangle_shadow_edge_blend", shadows.rectangleEdgeBlend);
-        });
-    }
-
     RetroRenderingSettings ConfigManager::loadRetroRendering(const std::string& projectRoot) {
         RetroRenderingSettings settings;
         if (projectRoot.empty()) return settings;
@@ -124,19 +85,6 @@ namespace Crescendo {
             std::cerr << "[Config] Could not read " << projectConfigUri << ": " << err.description() << '\n';
         }
         return settings;
-    }
-
-    bool ConfigManager::saveRetroRendering(const std::string& projectRoot, const RetroRenderingSettings& settings) {
-        if (projectRoot.empty()) return false;
-        return editProjectRendering(projectRoot, [&](toml::table& rendering) {
-            if (!rendering["Retro"].is_table()) rendering.insert_or_assign("Retro", toml::table{});
-            auto& retro = *rendering["Retro"].as_table();
-            retro.insert_or_assign("enabled", settings.enabled);
-            retro.insert_or_assign("render_height", settings.renderHeight);
-            retro.insert_or_assign("nearest_upscaling", settings.nearestUpscaling);
-            retro.insert_or_assign("ordered_dither", settings.orderedDither);
-            retro.insert_or_assign("quantize_5bit", settings.quantize5Bit);
-        });
     }
 
     EngineConfig ConfigManager::loadConfig(const std::string& filepath) {
@@ -172,37 +120,5 @@ namespace Crescendo {
         }
 
         return config;
-    }
-
-    void ConfigManager::SaveConfig(const EngineConfig& config, const std::string& filepath) {
-        // construct table in memory
-
-     auto tbl = toml::table{
-            { "Graphics", toml::table{
-                { "msaa_samples", config.msaaSamples },
-                { "enable_ssao", config.enableSSAO },
-                { "enable_ssr", config.enableSSR }
-            }},
-            { "Shadows", toml::table{
-                { "bias_constant", config.shadowBiasConstant },
-                { "bias_slope", config.shadowBiasSlope },
-                { "shadow_distance", config.shadowDistance },
-                { "cascade_split", config.cascadeSplitLambda }
-            }},
-            { "Environment", toml::table{
-                { "sun_intensity", config.sunIntensity },
-                { "sun_color", toml::array{config.sunColor.r, config.sunColor.g, config.sunColor.b} }
-            }}
-        };
-
-        // Write to file
-        std::ofstream file(filepath);
-        if (file.is_open()) {
-            file << tbl;
-            file.close();
-            std::cout << "[Config] Saved configuration to: " << filepath << std::endl;
-        } else {
-            std::cerr << "[Config] Failed to open file for writing: " << filepath << std::endl;
-        }
     }
 }

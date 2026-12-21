@@ -41,6 +41,7 @@ public:
     void ApplyActiveSdkPaths();
     void SelectSdk();
     void LaunchSpectra(const std::string& projectRoot);
+    void OpenProject(const ProjectInspection& inspection);
     bool LaunchProjectHost(const std::string& executable,
                            const std::string& projectRoot,
                            bool gameMode,

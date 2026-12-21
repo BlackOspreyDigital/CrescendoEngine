@@ -1,10 +1,17 @@
 #include <iostream>
 #include <string>
 #include <filesystem>
+#include <memory>
+#include <utility>
 #include <crescendo/SpectraHost.hpp>
 #include <crescendo/VirtualFileSystem.hpp>
 #include "core/Engine.hpp"
 #include "IO/ConfigManager.hpp"
+#include "imgui_impl_sdl2.h"
+#ifndef __EMSCRIPTEN__
+#include "servers/interface/EditorUI.hpp"
+#include "servers/rendering/RenderingServer.hpp"
+#endif
 
 namespace fs = std::filesystem;
 
@@ -45,7 +52,9 @@ int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectF
     // The explicit command-line project root is authoritative before Engine starts.
     if (!projectPath.empty()) VirtualFileSystem::Get().SetProjectRoot(projectPath);
     const auto project = Crescendo::ConfigManager::loadProjectLaunch(projectPath);
-    Crescendo::Engine engine(projectFactory);
+    Crescendo::Engine engine(projectFactory, [](const SDL_Event& event) {
+        if (ImGui::GetCurrentContext() != nullptr) ImGui_ImplSDL2_ProcessEvent(&event);
+    });
     std::string title = options.windowTitle;
     if (title.empty()) {
         title = "Spectra - Crescendo Engine";
@@ -56,8 +65,12 @@ int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectF
     const int windowWidth = options.windowWidth > 0 ? options.windowWidth : 1920;
     const int windowHeight = options.windowHeight > 0 ? options.windowHeight : 1080;
 
-    // Boot up the engine and core servers, passing the project path
-    if (!engine.Initialize(title.c_str(), windowWidth, windowHeight, projectPath)) {
+    std::unique_ptr<Crescendo::IRenderer> nativeRenderer;
+#ifndef __EMSCRIPTEN__
+    nativeRenderer = std::make_unique<Crescendo::RenderingServer>(
+        std::make_unique<Crescendo::EditorUI>(!gameScene.empty()));
+#endif
+    if (!engine.Initialize(title.c_str(), windowWidth, windowHeight, projectPath, std::move(nativeRenderer))) {
         std::cerr << "Failed to initialize Crescendo Engine!" << std::endl;
         return -1;
     }

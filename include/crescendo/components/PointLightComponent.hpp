@@ -1,8 +1,6 @@
 #pragma once
 #include <crescendo/Component.hpp>
 #include <glm/glm.hpp>
-#include <glm/gtc/type_ptr.hpp>
-#include <imgui.h>
 
 namespace Crescendo {
 
@@ -13,11 +11,5 @@ namespace Crescendo {
         float radius = 15.0f;
 
         std::string GetName() const override { return "Point Light"; }
-
-        void DrawInspectorUI() override {
-            ImGui::ColorEdit3("Color", glm::value_ptr(color));
-            ImGui::SliderFloat("Intensity", &intensity, 0.0f, 100.0f);
-            ImGui::SliderFloat("Radius", &radius, 1.0f, 100.0f);
-        }
     };
 }

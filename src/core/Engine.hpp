@@ -16,10 +16,11 @@ namespace Crescendo {
 
     class Engine {
     public:
-        explicit Engine(ProjectSessionFactory projectFactory = nullptr);
+        explicit Engine(ProjectSessionFactory projectFactory = nullptr, DisplayServer::EventSink eventSink = nullptr);
         ~Engine();
 
-        bool Initialize(const char* title, int width, int height, const std::string& projectPath, bool isTagEditor = false);
+        bool Initialize(const char* title, int width, int height, const std::string& projectPath,
+                        std::unique_ptr<IRenderer> nativeRenderer, bool isTagEditor = false);
         bool OpenProject(const std::string& scenePath, const std::string& projectRoot = {});
         void CloseProject();
 #ifndef __EMSCRIPTEN__
@@ -64,8 +65,8 @@ namespace Crescendo {
         bool playActive = false;
         size_t playModeStartEntityCount = 0;
         std::chrono::steady_clock::time_point m_lastUpdate = std::chrono::steady_clock::now();
-        std::unique_ptr<SceneManager> sceneManager;
         ProjectSessionFactory projectFactory;
+        DisplayServer::EventSink eventSink;
         std::unique_ptr<ProjectSession> project;
         ProjectSessionPolicy playPolicy;
         ProjectRequest projectRequest;

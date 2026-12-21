@@ -1,8 +1,8 @@
 #ifndef __EMSCRIPTEN__
 #include "servers/rendering/MaterialTexturePreview.hpp"
 
-#include "backends/imgui_impl_vulkan.h"
 #include "scene/MaterialTextureBindings.hpp"
+#include "servers/rendering/NativePresentation.hpp"
 #include "servers/rendering/RenderingServer.hpp"
 #include "servers/rendering/vulkan/VulkanUtils.hpp"
 
@@ -19,7 +19,7 @@ namespace Crescendo {
         constexpr std::size_t slotCount = thumbnailCount + 1; // One enlarged popup at a time.
         constexpr uint32_t thumbnailSide = 112;
         constexpr uint32_t popupSide = 320;
-        // Store the value ImGui should send to the swapchain, without 8-bit linear quantization.
+        // Store the value the host should send to the swapchain, without 8-bit linear quantization.
         constexpr VkFormat previewFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 
         struct PreviewPushConstants {
@@ -62,6 +62,7 @@ namespace Crescendo {
 
     struct MaterialTexturePreviewState {
         VkDevice device;
+        NativePresentation& presentation;
         VkSampler sampler = VK_NULL_HANDLE;
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
         VkDescriptorPool pool = VK_NULL_HANDLE;
@@ -69,12 +70,13 @@ namespace Crescendo {
         VkPipeline pipeline = VK_NULL_HANDLE;
         std::vector<std::array<PreviewSlot, slotCount>> frames;
 
-        MaterialTexturePreviewState(VkDevice device, std::size_t frameCount) : device(device), frames(frameCount) {}
+        MaterialTexturePreviewState(VkDevice device, NativePresentation& presentation, std::size_t frameCount)
+            : device(device), presentation(presentation), frames(frameCount) {}
 
         ~MaterialTexturePreviewState() {
             for (const auto& frame : frames) {
                 for (const auto& slot : frame) {
-                    if (slot.displaySet) ImGui_ImplVulkan_RemoveTexture(slot.displaySet);
+                    if (slot.displaySet) presentation.UnregisterTexture(slot.displaySet);
                 }
             }
             vkDestroyPipeline(device, pipeline, nullptr);
@@ -164,7 +166,7 @@ namespace Crescendo {
                 "could not create preview pipeline");
         }
 
-        void createSlot(PreviewSlot& slot, VmaAllocator allocator, uint32_t side, VkSampler displaySampler) const {
+        void createSlot(PreviewSlot& slot, VmaAllocator allocator, uint32_t side, VkSampler displaySampler) {
             slot.output = VulkanImage(allocator, device, side, side, previewFormat,
                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
             VkDescriptorSetAllocateInfo allocation{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -172,7 +174,7 @@ namespace Crescendo {
             allocation.descriptorSetCount = 1;
             allocation.pSetLayouts = &setLayout;
             check(vkAllocateDescriptorSets(device, &allocation, &slot.sourceSet), "could not allocate source set");
-            slot.displaySet = ImGui_ImplVulkan_AddTexture(displaySampler, slot.output.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            slot.displaySet = presentation.RegisterTexture(displaySampler, slot.output.view);
         }
     };
 
@@ -185,11 +187,12 @@ namespace Crescendo {
 
     MaterialTexturePreview RenderingServer::requestMaterialTexturePreview(int textureID, std::size_t index,
         MaterialTextureChannel channel, bool color, int mip) {
+        if (!presentation) return {};
         if (textureID <= 0 || static_cast<std::size_t>(textureID) >= textureBank.size() || index >= slotCount) return {};
         const auto& image = textureBank[textureID].image;
         if (!image.view) return {};
         if (!materialTexturePreview) {
-            decltype(materialTexturePreview) state(new MaterialTexturePreviewState(device, MAX_FRAMES_IN_FLIGHT));
+            decltype(materialTexturePreview) state(new MaterialTexturePreviewState(device, *presentation, MAX_FRAMES_IN_FLIGHT));
             state->initialize();
             materialTexturePreview = std::move(state);
         }

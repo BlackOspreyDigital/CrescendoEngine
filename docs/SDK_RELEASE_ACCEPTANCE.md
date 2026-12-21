@@ -1,11 +1,11 @@
-# SDK architecture and release acceptance
+# SDK Preview release acceptance
 
-This report records the acceptance of [Crescendo SDK v0.1.0-alpha.1](https://github.com/BlackOspreyDigital/CrescendoEngine/releases/tag/v0.1.0-alpha.1), the first public Linux x86-64 preview. The [architecture audit](ARCHITECTURE_AUDIT.md) records the pre-SDK baseline; the [SDK distribution guide](SDK_DISTRIBUTION.md) covers installation and development.
+This historical report records the acceptance of [Crescendo SDK v0.1.0-alpha.1](https://github.com/BlackOspreyDigital/CrescendoEngine/releases/tag/v0.1.0-alpha.1), the first public Linux x86-64 preview. Results and limitations apply to that release artifact only. See [Engineering and validation](engineering.md) for the current coverage inventory and the [distribution guide](SDK_DISTRIBUTION.md) for installation and development.
 
 ## What changed since the audit
 
 - **Public SDK boundary:** Canonical headers, exported CMake targets, Debug and Release static libraries, and staged runtime resources let external projects build without an engine checkout.
-- **Scene and gameplay ownership:** Engine owns the active scene and project lifecycle. Games supply their own statically linked hosts. The in-tree gameplay bridge and SymbolServer were retired; an editor-free standalone Player remains planned.
+- **Scene and gameplay ownership:** Engine owns the active scene and project lifecycle. Games supply their own statically linked hosts. The legacy in-tree gameplay bridge and SymbolServer were retired. An editor-free standalone Player was not part of this release.
 - **Resource ownership:** The VFS separates engine resources, project content, user state, and cache data. Engine and project lookups do not fall back to the working directory.
 - **Launcher isolation:** SpectraLauncher is independent of CrescendoCore, Vulkan, and Jolt. It can generate and build Blank, First Person, Third Person, Top Down, RTS, and Vehicle Sandbox projects.
 

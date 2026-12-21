@@ -19,6 +19,7 @@
 #include "servers/audio/SoundSynth.hpp"
 #include "servers/interface/EditorTheme.hpp"
 #include "servers/interface/EditorCommandHistory.hpp"
+#include "servers/rendering/NativePresentation.hpp"
 
 namespace Crescendo {
     
@@ -61,40 +62,38 @@ namespace Crescendo {
 
     
 
-    class EditorUI {
+    class EditorUI final : public NativePresentation {
     public:
-        EditorUI();
-        ~EditorUI();
-        
+        explicit EditorUI(bool standaloneGame = false);
+        ~EditorUI() override;
 
-        void Initialize(RenderingServer* renderer, SDL_Window* window, VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device, VkQueue graphicsQueue, uint32_t queueFamilyIndex, VkRenderPass renderPass, uint32_t imageCount);
-        void Shutdown(VkDevice device);
+        void Initialize(RenderingServer* renderer, SDL_Window* window, VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device, VkQueue graphicsQueue, uint32_t queueFamilyIndex, VkRenderPass renderPass, uint32_t imageCount) override;
+        void Shutdown(VkDevice device) override;
 
-        void Prepare(Scene* scene, SceneManager* sceneManager, Camera& camera, VkDescriptorSet viewportDescriptor,
-                     EngineState& engineState, const ProjectFrame& projectFrame);
-        void Render(VkCommandBuffer cmd);
-        
+        void Prepare(Scene* scene, Camera& camera, VkDescriptorSet viewportDescriptor,
+                     EngineState& engineState, const ProjectFrame& projectFrame) override;
+        void Render(VkCommandBuffer cmd) override;
+        VkDescriptorSet RegisterTexture(VkSampler sampler, VkImageView view) override;
+        void UnregisterTexture(VkDescriptorSet descriptor) override;
+
         void HandleInput(SDL_Event& event);
 
         // Accessors
-        glm::vec2 GetViewportSize() const { return lastViewportSize; }
+        glm::vec2 GetViewportSize() const override { return lastViewportSize; }
         Console& Getconsole() { return gameConsole; }
+        int GetOutlinedEntityIndex() const override {
+            return showSelectionOutline && !selectedRoad && !selectedTerrain ? selectedObjectIndex : -1;
+        }
 
-        int GetSelectedObjectIndex() const { return selectedObjectIndex; }
-        bool GetShowSelectionOutline() const { return showSelectionOutline && !selectedRoad && !selectedTerrain; }
-
-        // Managers
-        SceneManager* sceneManager = nullptr;
-
-        // --- ADD THESE TO PUBLIC ---
-        void SetTagEditorMode(bool mode) { isTagEditor = mode; }
-        void PrepareProjectChange();
-        void SetProjectRoot(const std::string& root);
-        void SetRuntimeOnly(bool enabled) { runtimeOnly = enabled; }
+        void SetTagEditorMode(bool mode) override { isTagEditor = mode; }
+        void PrepareProjectChange() override;
+        void ReleaseProjectResources() override;
+        void SetProjectRoot(const std::string& root) override;
         void DrawLemurLayout();
         void DrawAudioSynthesizerWindow();
 
     private:
+        void DrawPlayToolbar(EngineState& engineState);
         void DrawMaterialLibrary(CBaseEntity& material);
         char materialPresetName[65]{};
         std::vector<std::string> materialPresets;
@@ -195,7 +194,8 @@ namespace Crescendo {
         const char* terrainError = nullptr;
         char treeAssetPath[512]{};
 
-        RenderingServer* rendererRef;
+        RenderingServer* rendererRef = nullptr;
+        std::unique_ptr<SceneManager> sceneManager;
         
         // Descriptor Pool for ImGui
         VkDescriptorPool imguiPool = VK_NULL_HANDLE;
@@ -220,12 +220,11 @@ namespace Crescendo {
         bool shadowSettingsError = false;
         bool retroSettingsError = false;
         int pendingRetroHeight = 0;
-        bool runtimeOnly = false;
+        const bool runtimeOnly;
         bool showAboutWindow = false;
         bool showConsole = false;
         bool showSelection = true;
         bool showSelectionOutline = true;
-        bool showPauseMenu = false;
         bool showAudioSynthWindow = false;
 
         // Audio Synthesizer Tool State

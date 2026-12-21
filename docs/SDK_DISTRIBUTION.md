@@ -1,85 +1,29 @@
-# Building and Consuming the Crescendo SDK
+# SDK distribution and CMake integration
 
-## Supported target
+This is the native SDK install and consumer reference. For the public preview download and first-project tutorial, see [Getting started](getting-started.md). Source installs described here are built from the current checkout and may differ from the published preview.
 
-Phase 3C validates native Linux x86-64 development and static external gameplay
-hosts. The distribution CPU baseline is x86-64 with SSE2 only; `-march=native`
-and Jolt's AVX/AVX2/FMA/SSE4 options are disabled by default. No cross-CPU or
-cross-platform compatibility is claimed beyond the tested configuration.
+## Requirements
 
-For local development on the build workstation, opt into native code
-generation with:
+**Supported preview platform:** Arch Linux x86-64 is the validated environment. Windows is not supported. Other distributions, CPU architectures, and binary ABI combinations are not verified. The native runtime needs an SDL2 graphical session, the Vulkan loader, and a Vulkan 1.3 driver/device with swapchain support, dynamic rendering, and synchronization2. See [native rendering requirements](rendering.md) for the renderer contract. Use a compatible Linux userspace and runtime libraries; Crescendo being static does not make the executables system-independent.
 
-```bash
-cmake -S . -B build -DCRESCENDO_ENABLE_MARCH_NATIVE=ON
-```
+| Workflow | Requirements beyond a compatible runtime |
+| --- | --- |
+| Run the binary SDK | No compiler for generic Spectra. SpectraLauncher itself uses SDL2 and its own ImGui SDL renderer, not the engine or Vulkan. |
+| Build a host against an installed SDK | CMake 3.24+, a C++17 compiler/linker, Make or Ninja, SDL2 and Vulkan development files, GLM headers, `pkg-config` with Lua 5.4 development files, the KTX-Software development package (`Ktx` CMake package), and platform thread support. No checkout, shader compiler, or dependency downloads are required by the SDK package. |
+| Build the SDK from source | The same native development dependencies plus Git, initialized submodules (including ImGui and Ozz), and `glslc` to compile native shaders. CMake FetchContent obtains Jolt and ENet; access to those sources or a prepared cache is required. |
 
-Do not use that native option for portable distribution builds.
+The Debug native renderer requests `VK_LAYER_KHRONOS_validation`; install the Vulkan validation layers to run Debug builds. See [Engineering and validation](engineering.md#native-vulkan-validation). The optional `ktx` command-line cooker is separate from linking the KTX library; see [Texture recipes](assets.md).
 
-## Required native system dependencies
+The portable x86-64 build defaults to the SSE2 CPU baseline. `CRESCENDO_ENABLE_MARCH_NATIVE=ON` enables workstation-specific code generation including Jolt's AVX2 path; do not use that option to build redistributed archives. `CRESCENDO_DISTRIBUTION_BUILD=ON` disables optional Jolt debug symbols. GNU/Clang native builds remap source and build paths in diagnostics and debug information; that is not a substitute for a publication review.
 
-Configure/build requires:
+## Install from source
 
-- CMake 3.24 or newer
-- A C++17 compiler and linker
-- Ninja or Make
-- `glslc` (Vulkan SDK shader compiler)
-- SDL2 development headers and library
-- Vulkan headers/loader
-- GLM development headers
-- `pkg-config` and Lua 5.4 development files
-- KTX-Software development files and `ktx` CMake package
-- Threads/platform runtime libraries
-
-The first source configure uses CMake FetchContent to obtain Jolt Physics and
-ENet; Ozz is built from `deps/ozz-animation`. A machine configuring from source
-needs network access or a prepared cache/dependency source. Installed SDK
-consumption does not require network access.
-
-Portable distribution builds should enable:
-
-```bash
--DCRESCENDO_DISTRIBUTION_BUILD=ON
-```
-
-This disables optional Jolt debug symbols for distribution artifacts and relies
-on the SDK's source/build path remapping (`-ffile-prefix-map`) so workstation
-source and build paths are not baked into Release diagnostics or debug sections.
-Local development builds leave `CRESCENDO_DISTRIBUTION_BUILD=OFF` to preserve
-optional debugging symbols.
-
-## Build Crescendo from source
-
-Public native development build:
-
-```bash
-cmake -S . -B build \
-  -DCRESCENDO_BUILD_GPU_TESTS=ON
-cmake --build build --parallel "$(nproc)"
-```
-
-Standalone behavior builds `Spectra`, `SpectraLauncher`, `Lemur`, and
-`CrescendoPacker` by default.
-They can be disabled individually with:
-
-- `CRESCENDO_BUILD_SPECTRA=OFF`
-- `CRESCENDO_BUILD_LAUNCHER=OFF`
-- `CRESCENDO_BUILD_LEMUR=OFF`
-- `CRESCENDO_BUILD_PACKER=OFF`
-- `CRESCENDO_BUILD_TESTS=OFF`
-
-## Install the SDK
-
-Install into a fresh, dedicated directory you own. Do not install over an older
-SDK or use a shared or system prefix such as `/usr` or `/usr/local`. Choose a
-fresh prefix for each SDK update, then point consumers and the launcher at the
-new prefix. Installation does not remove files from older installs.
+After initializing submodules as shown in [Getting started](getting-started.md#build-from-source), configure from the repository root. You do not need to run `dev.sh` first. Use a fresh, dedicated prefix you own for each SDK version. CMake installation does not remove outdated files from previous installs.
 
 ```bash
 sdk_prefix="$(mktemp -d "$HOME/crescendo-sdk.XXXXXXXX")" || exit 1
 cmake -S . -B build-install \
   -DCMAKE_BUILD_TYPE=Release \
-  -DCRESCENDO_BUILD_GPU_TESTS=OFF \
   -DCRESCENDO_ENABLE_MARCH_NATIVE=OFF \
   -DCRESCENDO_DISTRIBUTION_BUILD=ON \
   -DCMAKE_INSTALL_PREFIX="$sdk_prefix"
@@ -88,175 +32,71 @@ cmake --install build-install --prefix "$sdk_prefix"
 printf 'Crescendo SDK prefix: %s\n' "$sdk_prefix"
 ```
 
-Installed layout (with GNUInstallDirs defaults):
+These examples use a single-configuration generator, such as Make or Ninja. Use the consumer's matching configuration: the install above provides Release libraries. To add Debug libraries for the *same SDK revision* to that dedicated prefix, configure and build in a separate directory with `-DCMAKE_BUILD_TYPE=Debug` and the same prefix and CPU settings. Libraries use configuration-specific directories; installed executables and runtime files share a common location, so the last install supplies them. Do not layer a different SDK revision on top.
+
+From a native source build, executables are under the build directory's `bin/`. Spectra, SpectraLauncher, Lemur, and CrescendoPacker build by default and can be disabled with `CRESCENDO_BUILD_SPECTRA`, `CRESCENDO_BUILD_LAUNCHER`, `CRESCENDO_BUILD_LEMUR`, and `CRESCENDO_BUILD_PACKER`, respectively. Native `CrescendoPlayer` is not gated by those options. Regression targets and GPU opt-in are described in [Engineering and validation](engineering.md#run-the-regressions).
+
+### Installed layout
+
+With the default GNUInstallDirs layout (the primary library directory may vary):
 
 ```text
 <prefix>/
-  include/crescendo/                  canonical public headers
-  include/crescendo/components/       public component headers
-  include/crescendo/components/...
-  include/crescendo/third_party/imgui/ bundled ImGui/ImGuizmo headers
-  include/crescendo/vendor/           vk_mem_alloc.h
-  include/Jolt/                       bundled Jolt headers
-  bin/Spectra                         installed neutral Spectra editor executable
-  bin/SpectraLauncher                 lightweight SDL2/ImGui project browser
-  bin/shaders/, bin/conf/             runtime resources beside installed Spectra
-  lib/crescendo/<Config>/             config-specific SDK and bundled static libraries
-  lib/cmake/Crescendo/                CrescendoConfig, targets, version, resource helper
-  share/crescendo/shaders/            precompiled engine shaders
-  share/crescendo/conf/               engine_settings.toml
-  share/crescendo/templates/          versioned installed project templates
-  share/crescendo/licenses/           preserved third-party notices/licenses
-  share/doc/crescendo/                README, LICENSE, distribution guide
+  bin/Spectra, bin/SpectraLauncher   editor and project launcher, when enabled
+  bin/CrescendoPlayer               current source install, not v0.1.0-alpha.1
+  bin/shaders/, bin/conf/           runtime resources beside executables
+  include/crescendo/                public SDK headers and bundled public headers
+  include/Jolt/                     bundled Jolt headers
+  lib/crescendo/<Config>/            SDK and selected bundled static libraries
+  lib/cmake/Crescendo/              package, targets, version, resource helper
+  share/crescendo/shaders/          precompiled engine shaders
+  share/crescendo/conf/             engine_settings.toml
+  share/crescendo/templates/        versioned public project templates
+  share/crescendo/licenses/         first-party and third-party license material
+  share/doc/crescendo/               README, LICENSE, this guide
 ```
 
-Libraries are installed under a configuration-specific directory
-(`lib/crescendo/Debug`, `lib/crescendo/Release`, and so on) so installing Debug
-and Release SDK builds into the same prefix does not overwrite one another.
-Only the SDK-selected Jolt/ENet/Ozz artifacts are installed: the bundled static
-libraries and Jolt headers. Upstream install rules do not run.
-Jolt's exported usage requirements are generated from the actual Jolt target
-configuration, not duplicated in the package config template.
+Lemur and CrescendoPacker are source build tools, not installed by these rules. The package includes selected Jolt, ENet, and Ozz artifacts, not their upstream install trees. Jolt's usage requirements come from the actual linked build. The public package exports `Crescendo::Core`, `Crescendo::SpectraHost`, `Crescendo::ImGui`, and `Crescendo::Jolt`; use the target that supplies the interface you need rather than manually linking archives. SDL2, Vulkan/VMA, GLM, Jolt, and ImGui types still appear in parts of the public surface, so dependency compatibility matters. Rebuild consumers when upgrading the SDK; neither API nor ABI stability is promised during the preview. Source-tree `add_subdirectory` builds are available for development, not required by installed external projects.
 
-The launcher resolves the installed `bin/Spectra` executable and
-`share/crescendo/templates` relative to its own location and supports an explicit
-`--sdk-prefix <absolute-prefix>` override. It does not require the working directory
-to be the SDK checkout or a project root. `SpectraLauncher` links SDL2 and its own
-SDL_Renderer ImGui backends only; it does not link `CrescendoCore`, Vulkan, Jolt,
-audio, physics, or rendering servers. The New Project wizard generates external
-project-owned source and CMake files from the installed versioned templates and
-never compiles or executes generated gameplay code.
+### Select an SDK in SpectraLauncher
 
-Installed controller templates include Blank Project, First Person, Third Person,
-Top Down, RTS, and Vehicle Sandbox. Controller templates generate project-owned
-session/controller C++ source and CMake files that consume only public Crescendo
-headers and exported targets. Templates require no private assets, SDK source
-checkout, or external downloads. The generated projects use runtime procedural
-mesh primitives and public PhysicsServer/Jolt APIs because the current scene
-serialization schema has no persistent native primitive-mesh component.
+A usable launcher installation includes generic Spectra, the CMake package, public headers, matching libraries, staged resources, and templates. Discovery checks an explicit `--sdk-prefix <absolute-prefix>`, its saved location in `user://spectra/launcher-settings.toml`, or the install relative to the launcher. There is no automatic fallback to an SDK source checkout. The launcher can generate Blank, First Person, Third Person, Top Down, RTS, and Vehicle Sandbox projects from included templates without fetching project assets. Controller templates create procedural meshes at runtime; they do not rely on a persistent general-purpose primitive-mesh scene component. See [launcher actions](runtime.md#launch-modes) for build and launch behavior.
 
-`SpectraLauncher` validates installed SDKs through their CMake package, public
-headers, configuration-specific static libraries, runtime shaders/configuration,
-and reusable Spectra executable. SDK discovery supports an explicit
-`--sdk-prefix`, the previously configured location in
-`user://spectra/launcher-settings.toml`, and launcher-relative installation
-discovery. The launcher never falls back to the SDK source checkout. Build
-actions run argument-vector CMake configure/build processes asynchronously in
-project-owned `build/<Config>` directories, capture stdout/stderr, support
-cancellation, reuse valid incremental build directories, and resolve host
-executables through CMake-generated per-configuration launch metadata.
+## Consume the installed SDK
 
-The SDK does not require root or installation into system directories.
-
-## Consume through find_package
-
-External projects consume the installed SDK through the exported package:
+The following `CMakeLists.txt` defines a project-owned Spectra host. Supply `src/main.cpp` and `src/GameSession.cpp` in the project. The [runtime guide](runtime.md#external-c-gameplay-sessions) explains the entry point and session contract; the installed Blank template also contains an implementation.
 
 ```cmake
 cmake_minimum_required(VERSION 3.24)
-project(MyGameHost CXX)
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+project(MyGameHost LANGUAGES CXX)
 
 find_package(Crescendo CONFIG REQUIRED)
 
-add_executable(MyGameHost
-    src/main.cpp
-    src/MyGameSession.cpp
-)
-
-target_include_directories(MyGameHost PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_executable(MyGameHost src/main.cpp src/GameSession.cpp)
 target_link_libraries(MyGameHost PRIVATE Crescendo::SpectraHost)
-
 crescendo_add_runtime_resources(MyGameHost)
 
 set_target_properties(MyGameHost PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/runtime"
 )
+
+file(GENERATE
+    OUTPUT "${CMAKE_BINARY_DIR}/crescendo-project-metadata-$<CONFIG>.toml"
+    CONTENT "schema_version = 1\nproject_identifier = \"MyGameHost\"\nconfiguration = \"$<CONFIG>\"\nexecutable = \"$<TARGET_FILE:MyGameHost>\"\n"
+)
 ```
 
-Configure with the installation prefix (`sdk_prefix` from the install step above,
-or set it to the chosen prefix in a new shell):
+`Crescendo::SpectraHost` propagates the C++17 requirement. The generated TOML is used by the launcher to find the host rather than guessing an executable path. `crescendo_add_runtime_resources` stages precompiled shaders and engine configuration beside each executable target. It supports single- and multi-configuration generators and does not invoke `glslc` for installed consumers.
+
+From the project root, with `sdk_prefix` set to the chosen installation prefix and a matching Release library set installed:
 
 ```bash
-cmake -S /path/to/my-game -B /path/to/my-game/build \
+cmake -S . -B build/Release \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_PREFIX_PATH="$sdk_prefix"
-cmake --build /path/to/my-game/build --parallel "$(nproc)"
+cmake --build build/Release --parallel "$(nproc)"
 ```
 
-`crescendo_add_runtime_resources(MyGameHost)` stages the installed `conf/` and
-`shaders/` beside the executable. It is generator-independent, supports
-single-config and multi-config generators, supports multiple independent host
-targets, and does not compile shaders or read the original SDK source tree.
+Do not run manual CMake builds concurrently with launcher-managed builds of the same directory. See [resource namespaces](runtime.md#resource-namespaces) for relocating an executable with its staged files. The [installed SDK regression](engineering.md#coverage-map) exercises export, staging, and relocation.
 
-## Minimal external gameplay host entry point
-
-`main.cpp`:
-
-```cpp
-#include <crescendo/SpectraHost.hpp>
-#include "MyGameSession.hpp"
-#include <memory>
-
-namespace {
-std::unique_ptr<Crescendo::ProjectSession> CreateSession(
-    const Crescendo::Scene& scene) {
-    if (!MyGameSession::WantsScene(scene)) {
-        return {};
-    }
-    return std::make_unique<MyGameSession>();
-}
-}
-
-int main(int argc, char* argv[]) {
-    Crescendo::SpectraHostOptions options;
-    options.windowWidth = 1280;
-    options.windowHeight = 720;
-    options.windowTitle = "My Game";
-    return RunSpectra(argc, argv, &CreateSession, options);
-}
-```
-
-The external project provides its own `ProjectSession` implementation,
-`project.crescendo`, scenes, assets, gameplay sources, and configuration.
-`Engine` remains the authoritative scene and project lifecycle owner; VFS
-namespace policies remain `engine://`, `project://`, `user://`, `cache://`, and
-reserved `package://`.
-
-## Runtime resource resolution
-
-- Engine-owned resources resolve through `engine://` via
-  `VirtualFileSystem::ResolveEnginePath`.
-- By default, `engineRoot()` is the directory containing the running executable
-  (`SDL_GetBasePath()`), so the executable and its staged `shaders/` and `conf/`
-  directories can be relocated together.
-- An explicit absolute `CRESCENDO_ENGINE_ROOT` environment variable overrides
-  executable-relative engine resource lookup.
-- Project scenes, assets, tags, and configuration use `project://` rooted at the
-  explicit `-project` path or scene-derived project root. No implicit working
-  directory fallback is used.
-- User state uses `user://`; disposable generated resources use `cache://`.
-
-## Source and binary compatibility
-
-- This checkpoint does not promise a stable binary ABI.
-- SDK libraries are static and configuration-specific; external consumers should
-  rebuild when the SDK or its configuration changes.
-- Public headers are installed under `include/crescendo/`; internal
-  implementation headers are not part of the public install interface.
-- Third-party types remain exposed where required by public interfaces:
-  GLM, SDL2, Vulkan/VMA, Jolt, ImGui, and `vk_mem_alloc`. These dependencies are
-  propagated through target usage requirements and must be compatible with the
-  installed SDK's dependency graph.
-- The source-tree `add_subdirectory` workflow remains supported for development;
-  installed consumers should use `find_package(Crescendo CONFIG REQUIRED)`.
-- Installed SDK regression coverage is available as the
-  `crescendo_installed_sdk_test` CTest test when `CRESCENDO_BUILD_TESTS=ON`. It
-  stages an installation in a temporary prefix, checks launcher and template
-  artifacts and preservation of unrelated files, validates public header
-  self-containment, compiles an external `find_package` consumer, checks source/build path and
-  retired-compatibility isolation, relocates the prefix, and rebuilds against the
-  relocated installation.
-- WebGPU/Emscripten distribution is not part of Phase 3C/4B and remains deferred;
-  the existing Emscripten/Jolt build blocker is unchanged.
+Sources: [build and install rules](../CMakeLists.txt), [installed package](../cmake/CrescendoConfig.cmake.in), [resource staging helper](../cmake/CrescendoRuntimeResources.cmake), [Blank template build](../templates/blank/files/CMakeLists.txt.in).

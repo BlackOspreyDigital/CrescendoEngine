@@ -2,7 +2,6 @@
 #include "servers/rendering/Vertex.hpp"
 #include "modules/gltf/AssetLoader.hpp" 
 #include "scene/Scene.hpp"
-#include "IO/SceneManager.hpp"
 #include <iostream>
 #include <utility>
 #include <glm/glm.hpp>

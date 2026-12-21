@@ -1,4 +1,5 @@
 #include "servers/interface/EditorUI.hpp"
+#include "servers/interface/EditorInspectors.hpp"
 #include "IO/MaterialLibrary.hpp"
 #include "modules/gltf/AssetLoader.hpp"
 #include "scene/TerrainTiles.hpp"
@@ -698,7 +699,7 @@ void EditorUI::DrawTerrainInspector(TerrainComponent& terrain, Camera& camera) {
     }
     ImGui::EndDisabled();
     if (terrainError) ImGui::TextWrapped("%s", terrainError);
-    if (ImGui::CollapsingHeader("Material (BSDF & PBR)")) MeshRendererComponent::DrawMaterialInspector(entity);
+    if (ImGui::CollapsingHeader("Material (BSDF & PBR)")) DrawMaterialInspector(entity);
     ImGui::PopID();
 }
 

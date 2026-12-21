@@ -4,7 +4,7 @@
 
 This audit describes the repository at `main` commit `ff79c89` on 2026-11-20. It is a source and build-graph audit; no engine implementation was changed.
 
-> **Historical status note (Phase 4C.2):** This document records a pre-SDK public-boundary audit. Statements below about in-tree gameplay controllers, legacy gameplay policy, repository-root headers, and local gameplay builds are historical. Phases 3/4 moved public headers under `include/crescendo/`, removed private controllers from `CrescendoCore`, and retired/archived the in-tree gameplay compatibility bridge. See `docs/SDK_DISTRIBUTION.md` for the current SDK architecture and installation model.
+> **Historical record only.** Build targets, source locations, findings, and proposed migration phases below describe the audited revision or subsequent notes on that baseline. Do not use them as instructions or a feature list for the current SDK. See [Engine architecture](architecture.md), [SDK distribution](SDK_DISTRIBUTION.md), and [Engineering and validation](engineering.md) for current guidance.
 
 Status terms used below:
 
@@ -20,15 +20,14 @@ Status terms used below:
 | Compiler | Clang 23.1.4 |
 | CMake / Ninja | CMake 4.5.0 / Ninja 1.13.2 |
 | Native build | `cmake --build build --target CrescendoCore Spectra CrescendoPacker Lemur -j2` passed |
-| Historical behavior test | Private behavior test compiled with Clang and passed; archived in Phase 4C.2 and no longer part of the public SDK workspace |
 | CTest inventory | `ctest --test-dir build -N` reported `Total Tests: 0` |
 | Runtime / GPU validation | Not run; this task changed documentation only and did not exercise a Vulkan surface |
 | Web build | Not run; Emscripten/Dawn availability was not established in this environment |
 | Metal / D3D12 | No implementation or build target exists to test |
 
-Existing architecture documentation was limited to the project overview in `README.md`; `docs/` did not exist before this audit. Repository rules and lifecycle invariants are defined in `AGENTS.md`.
+At the time, architecture documentation consisted of the [project overview](../README.md). Repository rules and lifecycle invariants are defined in [the engineering guidance](../AGENTS.md).
 
-## Current architecture
+## Architecture at the audited revision
 
 ```mermaid
 flowchart TD
@@ -64,7 +63,7 @@ flowchart TD
 
 At the audited commit, `CMakeLists.txt:62-143` built one static `CrescendoCore` from `src/core`, `src/scene`, `src/IO`, `src/servers`, selected module directories, and `xatlas`, while combining runtime, editor, platform backend, and asset-loading code. In the current SDK, private gameplay controllers are retired/archived and are not part of `CrescendoCore`; public headers are installed under `include/crescendo/`.
 
-Current executables are:
+Executables and status at the audited revision:
 
 - **Spectra**: editor and runtime host (`CMakeLists.txt:167-204`, `src/main.cpp`).
 - **Lemur**: standalone SDL/ImGui JSON tag editor that does not link `CrescendoCore` (`CMakeLists.txt:207-226`).
@@ -149,7 +148,6 @@ These are compile-time dependencies, not merely editor call sites, so dead-code 
 - **Temporary submissions:** single-time and “async” command helpers create a fence, submit under `queueMutex`, wait for completion, then free command buffers/pools (`RenderingServer.cpp:3166-3190,4079-4123`). They are synchronous from the caller/worker thread’s perspective; there is no deferred GPU destruction queue.
 - **Resource rebuilds:** EditorUI writes `pendingMsaaSamples` and `msaaNeedsRebuild`; the renderer consumes the request before the next frame and waits device idle before rebuild (`EditorUI.cpp:1332-1334`, `RenderingServer.cpp:3229-3233,5212-5239`). Swapchain recreation similarly waits idle.
 - **Swapchain risk:** initial command buffers and semaphores are sized from swapchain image count (`RenderingServer.cpp:2892-2929`), but recreation only rebuilds swapchain/offscreen resources and descriptors (`RenderingServer.cpp:5091-5166`). A changed image count is not reconciled with command buffers or synchronization vectors.
-- **Historical gameplay deferral:** at the audited commit, private gameplay construction queued pending spawns and executed them after queue iteration; that implementation is now archived outside the public SDK.
 - **Scene mutations:** entity creation/deletion is immediate. There is no scene command buffer, generation-based handle, or deletion notification fan-out.
 
 ## Assets, tags, serialization, VFS, and Packer
@@ -170,7 +168,7 @@ These are compile-time dependencies, not merely editor call sites, so dead-code 
 - Runtime consumers disagree on whether a virtual path includes `data/`. Packer stores `data/models/x.glb`; VFS appends the caller’s path directly to project root. There is no declared canonical path namespace.
 - Scene serialization is versionless and asymmetric: `Deserialize` expects `ModelPath`, but `Serialize` does not write it (`SceneSerializer.cpp:24-53,91-103`). Components, scripts, hierarchy, environment, foliage, networking, normal/ORM textures, several material fields, and physics state are omitted. Loading clears the destination before validating all entity data and relies on `entities.back()` after asset loading.
 - Tags are JSON files edited generically by Lemur (`src/tools/lemur/main.cpp:70-137`). The sample material tag has fields such as `ClassName`, `Roughness`, `Metallic`, and `Albedo`, but no runtime loader consumes material tags. EditorUI contains a second tag-editor state, creating duplicate editing paths.
-- `build_assets.lua` is a standalone PNG-to-KTX2 shell script with stale “Osprey” naming. It is not called by CMake/Packer and does not emit dependency metadata or a manifest.
+- The legacy standalone PNG-to-KTX2 script was not called by CMake/Packer and did not emit dependency metadata or a manifest.
 
 ## Standalone Player readiness
 
@@ -186,7 +184,7 @@ Primary blockers:
 6. Scene authority is split between `Engine::scene` and SceneManager’s active scene.
 7. Packed assets are not mounted at startup, and most runtime asset types bypass VFS.
 8. Runtime components and input/display headers require ImGui/SDL/Vulkan details.
-9. The audited commit had no installed public include/install surface. Phases 3/4 added `include/crescendo/`, installed CMake exports, and `find_package(Crescendo CONFIG REQUIRED)`; remaining third-party include propagation is documented in `docs/SDK_DISTRIBUTION.md`.
+9. The audited commit had no installed public include/install surface. Phases 3/4 added `include/crescendo/`, installed CMake exports, and `find_package(Crescendo CONFIG REQUIRED)`; see [SDK distribution](SDK_DISTRIBUTION.md) for the current package.
 
 A first Player should reuse Engine, Scene, IRenderer, RenderingServer, PhysicsServer, AudioServer, and VFS. It should not fork those implementations. The required work is separation and configuration, not a parallel engine.
 
@@ -222,7 +220,6 @@ Metal and D3D12 should not be started until common headers compile without Vulka
 - The current frame submission preserves current-frame fence/image-available indexing and image-index render-finished indexing.
 - VFS access is mutex-protected and Packer already defines a compact versioned header/FAT format.
 - Lemur demonstrates that a lightweight standalone SDK tool can avoid Vulkan/Jolt.
-- At the audited commit, legacy private gameplay behavior had deterministic tests and a reproducible seed; the test was archived with private content in Phase 4C.2.
 
 ## Technical debt and blockers
 
@@ -297,11 +294,10 @@ This preserves working Engine/server/Scene/Vulkan implementations while moving o
 
 ### Phase 0 — freeze and test current contracts
 
-1. Preserve/register the archived private behavior test outside the public SDK; the public SDK has no private gameplay test target.
-2. Add deterministic tests for Scene create/delete/cache invalidation and entity/component destruction.
-3. Add Packer/VFS round-trip tests using a temporary project, including malformed header/FAT, duplicate paths, path normalization, and mounted-mode misses.
-4. Add SceneSerializer round-trip tests that fail on lost model/material/component data; define a schema version before changing fields.
-5. Add a minimal renderer contract test fixture for initialize/resource acquisition/render/resize/shutdown without asserting backend internals.
+1. Add deterministic tests for Scene create/delete/cache invalidation and entity/component destruction.
+2. Add Packer/VFS round-trip tests using a temporary project, including malformed header/FAT, duplicate paths, path normalization, and mounted-mode misses.
+3. Add SceneSerializer round-trip tests that fail on lost model/material/component data; define a schema version before changing fields.
+4. Add a minimal renderer contract test fixture for initialize/resource acquisition/render/resize/shutdown without asserting backend internals.
 
 **Exit condition:** ownership, scene schema, virtual paths, and backend lifecycle have executable regression coverage.
 

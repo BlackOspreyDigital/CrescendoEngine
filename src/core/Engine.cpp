@@ -11,7 +11,6 @@
 #include "servers/camera/Camera.hpp"
 #include "scene/BaseEntity.hpp"
 #include "servers/networking/NetworkingServer.hpp"
-#include "IO/SceneManager.hpp"
 #include "IO/SceneSerializer.hpp"
 #include "IO/VirtualFileSystem.hpp"
 
@@ -19,18 +18,21 @@
 #ifdef __EMSCRIPTEN__
     #include "servers/rendering/Webgpu/WebGPURenderer.hpp" 
     #include <emscripten.h>
-#else
-    #include "servers/rendering/RenderingServer.hpp"
 #endif
 
 namespace Crescendo {
 
-    Engine::Engine(ProjectSessionFactory projectFactory) : projectFactory(projectFactory) {}
+    Engine::Engine(ProjectSessionFactory projectFactory, DisplayServer::EventSink eventSink)
+        : projectFactory(projectFactory), eventSink(eventSink) {}
     Engine::~Engine() {
         Shutdown();
     }
 
-    bool Engine::Initialize(const char* title, int width, int height, const std::string& projectPath, bool isTagEditor) {
+    bool Engine::Initialize(const char* title, int width, int height, const std::string& projectPath,
+                            std::unique_ptr<IRenderer> nativeRenderer, bool isTagEditor) {
+#ifndef __EMSCRIPTEN__
+        if (!nativeRenderer) return false;
+#endif
         this->isTagEditorMode = isTagEditor;
         this->isRunning = true; 
 
@@ -47,15 +49,13 @@ namespace Crescendo {
         if (!displayServer.initialize(title, width, height)) return false;
 
         #ifdef __EMSCRIPTEN__
-            renderer = std::make_unique<WebGPURenderer>(); 
+            renderer = std::make_unique<WebGPURenderer>();
         #else
-            renderer = std::make_unique<RenderingServer>();
+            renderer = std::move(nativeRenderer);
         #endif
 
         renderer->SetTagEditorConfig(this->isTagEditorMode, currentProjectRoot);
         if (!renderer->initialize(&displayServer)) return false;
-
-        sceneManager = std::make_unique<SceneManager>(renderer.get());
 
         physicsServer.Initialize();
         scene.physics = &physicsServer;
@@ -100,7 +100,6 @@ namespace Crescendo {
         if (renderer) renderer->PrepareProjectChange();
         // Synchronize all outstanding GPU work before any component/renderer resource is destroyed.
         if (renderer) renderer->WaitForGpuIdle();
-        if (sceneManager) sceneManager->Clear();
 
         // Component destructors may destroy colliders and procedural meshes, so
         // destroy scene entities while physics and renderer still own those systems.
@@ -118,9 +117,6 @@ namespace Crescendo {
         scene.environment = {};
         if (renderer) {
             renderer->SetProjectConfig(currentProjectRoot);
-#ifndef __EMSCRIPTEN__
-            static_cast<RenderingServer&>(*renderer).SetRuntimeOnly(false);
-#endif
         }
     }
 
@@ -186,7 +182,6 @@ namespace Crescendo {
 #ifndef __EMSCRIPTEN__
     bool Engine::StartGame(const std::string& scenePath) {
         if (!OpenProject(scenePath, currentProjectRoot)) return false;
-        static_cast<RenderingServer&>(*renderer).SetRuntimeOnly(true);
         currentState = EngineState::Playing;
         return true;
     }
@@ -205,7 +200,7 @@ namespace Crescendo {
     }
 
     void Engine::ProcessEvents() {
-        displayServer.poll_events(isRunning);
+        displayServer.poll_events(isRunning, eventSink);
     }
 
     void Engine::RestorePlayScene() {
@@ -339,7 +334,7 @@ namespace Crescendo {
 
     void Engine::Render() {
         const ProjectFrame frame{project.get(), playActive ? &playPolicy : nullptr, projectRequest};
-        renderer->render(&scene, sceneManager.get(), currentState, frame);
+        renderer->render(&scene, nullptr, currentState, frame);
     }
 
     void Engine::Shutdown() {
@@ -355,7 +350,6 @@ namespace Crescendo {
         project.reset();
         audioServer.Shutdown();
         if (renderer) renderer->WaitForGpuIdle();
-        if (sceneManager) { sceneManager.reset(); }
         scene.Clear();
 
         physicsServer.Cleanup(); 

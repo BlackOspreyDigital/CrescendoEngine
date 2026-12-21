@@ -1,9 +1,9 @@
 #ifndef __EMSCRIPTEN__
 #include "servers/rendering/MaterialSphere.hpp"
+#include "servers/rendering/NativePresentation.hpp"
 #include "servers/rendering/RenderingServer.hpp"
 #include "servers/rendering/vulkan/VulkanUtils.hpp"
 
-#include "backends/imgui_impl_vulkan.h"
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
@@ -153,25 +153,21 @@ namespace Crescendo {
             void* materialMapping = nullptr;
             void* cameraMapping = nullptr;
             VkDescriptorSet set = VK_NULL_HANDLE;
-            VkDescriptorSet imgui = VK_NULL_HANDLE;
+            VkDescriptorSet displaySet = VK_NULL_HANDLE;
             std::array<VkImageView, textureCount> textureViews{};
             EntityData lastMaterial{};
             float lastYaw = 0.0f;
             float lastPitch = 0.0f;
             bool hasContent = false;
             bool bindingsValid = false;
-
-            ~StudioTarget() {
-                if (imgui) ImGui_ImplVulkan_RemoveTexture(imgui);
-            }
         };
 
-        void ensureTarget(const MaterialSphereState& state, StudioTarget& target, VmaAllocator allocator,
+        void ensureTarget(MaterialSphereState& state, StudioTarget& target, VmaAllocator allocator,
             VkSampler sampler, uint32_t size) {
-            if (target.imgui) return;
+            if (target.displaySet) return;
             target.output = VulkanImage(allocator, state.device, size, size, studioFormat,
                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
-            target.imgui = ImGui_ImplVulkan_AddTexture(sampler, target.output.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            target.displaySet = state.presentation.RegisterTexture(sampler, target.output.view);
             target.material = createMappedBuffer(allocator, sizeof(EntityData), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, target.materialMapping);
             target.camera = createMappedBuffer(allocator, sizeof(StudioCamera), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, target.cameraMapping);
 
@@ -199,9 +195,16 @@ namespace Crescendo {
         std::bitset<RenderingServer::materialThumbnailSlots> pending;
     };
 
-    MaterialSphereState::MaterialSphereState(VkDevice device, std::size_t frameCount) : device(device), frames(frameCount) {}
+    MaterialSphereState::MaterialSphereState(VkDevice device, NativePresentation& presentation, std::size_t frameCount)
+        : device(device), presentation(presentation), frames(frameCount) {}
 
     MaterialSphereState::~MaterialSphereState() {
+        for (const auto& frame : frames) {
+            if (frame.inspector.displaySet) presentation.UnregisterTexture(frame.inspector.displaySet);
+            for (const auto& thumbnail : frame.thumbnails) {
+                if (thumbnail.displaySet) presentation.UnregisterTexture(thumbnail.displaySet);
+            }
+        }
         if (translucent) vkDestroyPipeline(device, translucent, nullptr);
         if (opaque) vkDestroyPipeline(device, opaque, nullptr);
         if (background) vkDestroyPipeline(device, background, nullptr);
@@ -227,7 +230,7 @@ namespace Crescendo {
 
     MaterialSphereState& RenderingServer::ensureMaterialSphere() {
         if (!materialSphere) {
-            auto state = std::make_unique<MaterialSphereState>(device, MAX_FRAMES_IN_FLIGHT);
+            auto state = std::make_unique<MaterialSphereState>(device, *presentation, MAX_FRAMES_IN_FLIGHT);
             const VkDescriptorSetLayoutBinding layouts[] = {
                 {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, textureCount, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
                 {2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
@@ -268,16 +271,18 @@ namespace Crescendo {
     }
 
     VkDescriptorSet RenderingServer::requestMaterialSphere(const CBaseEntity& material, float yaw, float pitch) {
+        if (!presentation) return VK_NULL_HANDLE;
         auto& state = ensureMaterialSphere();
         auto& target = state.frames[currentFrame].inspector;
         ensureTarget(state, target, allocator, textureSampler, studioSize);
         state.requestedEntity = &material;
         state.yaw = yaw;
         state.pitch = std::clamp(pitch, -1.5f, 1.5f);
-        return target.imgui;
+        return target.displaySet;
     }
 
     VkDescriptorSet RenderingServer::requestMaterialThumbnail(const CBaseEntity& material, std::size_t slot) {
+        if (!presentation) return VK_NULL_HANDLE;
         auto& state = ensureMaterialSphere();
         auto& frame = state.frames[currentFrame];
         auto& target = frame.thumbnails[slot];
@@ -286,7 +291,7 @@ namespace Crescendo {
         data.scale = glm::vec4(1.0f);
         packMaterialData(data, material);
         frame.pending.set(slot);
-        return target.imgui;
+        return target.displaySet;
     }
 
     void RenderingServer::recordMaterialSphere(VkCommandBuffer commandBuffer) {
