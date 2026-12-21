@@ -97,8 +97,8 @@ bool LauncherApp::InitializeWindow() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    const std::string iniPath = VirtualFileSystem::PrepareUserFile("spectra/launcher_imgui.ini").string();
-    io.IniFilename = iniPath.empty() ? nullptr : iniPath.c_str();
+    imguiIniPath_ = VirtualFileSystem::PrepareUserFile("spectra/launcher_imgui.ini").string();
+    io.IniFilename = imguiIniPath_.empty() ? nullptr : imguiIniPath_.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     ApplyTheme();
 

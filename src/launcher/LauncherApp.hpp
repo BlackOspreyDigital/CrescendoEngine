@@ -84,6 +84,7 @@ public:
 
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
+    std::string imguiIniPath_; // ImGui borrows this string until context destruction.
     bool shouldQuit_ = false;
     std::string selectedPath_;
     std::string statusMessage_;
