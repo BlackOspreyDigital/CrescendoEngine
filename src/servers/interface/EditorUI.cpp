@@ -160,11 +160,13 @@ namespace {
                     }
                 }
             };
-            box(halfSize, ToImU32(color, light.ambientProbe.enabled ? 0.8f : 0.3f));
-            const float blend = light.ambientProbe.blendDistance;
+            const auto tint = ToImU32(color, light.ambientProbe.enabled ? 0.8f : 0.3f);
+            box(halfSize, tint);
+            const float blend = std::min({light.ambientProbe.blendDistance, halfSize.x, halfSize.y, halfSize.z});
             if (light.ambientProbe.enabled && blend > 0.0f && glm::all(glm::greaterThan(halfSize, glm::vec3(blend)))) {
                 box(halfSize - glm::vec3(blend), ToImU32(color, 0.45f));
             }
+            if (apex.w >= camera.nearClip) draw->AddCircle(project(apex), 8.0f, tint, 16, 1.5f);
         } else if (light.className == "light_area_rect") {
             const auto x = right * (light.scale.x * 0.5f);
             const auto y = up * (light.scale.y * 0.5f);
@@ -1272,6 +1274,8 @@ namespace {
                         clone->emission    = orig->emission;
                         clone->spotLight = orig->spotLight;
                         clone->ambientProbe = orig->ambientProbe;
+                        clone->areaLightCastsShadow = orig->areaLightCastsShadow;
+                        clone->areaLightRange = orig->areaLightRange;
                         clone->roughness   = orig->roughness;
                         clone->metallic    = orig->metallic;
                         clone->alpha       = orig->alpha;
@@ -1496,6 +1500,9 @@ namespace {
                                          "%.2f", ImGuiSliderFlags_AlwaysClamp);
                         ImGui::DragFloat("Height", &ent->scale.y, 0.02f, 0.01f, FLT_MAX,
                                          "%.2f", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::DragFloat("Influence Range", &ent->areaLightRange, 0.1f, 0.0f, FLT_MAX,
+                                         "%.2f m", ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::SetItemTooltip("Distance from the emitter center. Zero keeps legacy unbounded lighting. Bounded lights with shadows do not light receivers outside shadow coverage.");
                         ImGui::Checkbox("Cast Shadows", &ent->areaLightCastsShadow);
                         ImGui::SetItemTooltip("Uses visibility from this emitter's center.");
                         if (ImGui::Button("Enable Shadows on All Rectangles")) {
@@ -1970,6 +1977,19 @@ namespace {
                     ImGui::Checkbox("Half-Resolution SSR", &rendererRef->renderSettings.halfResSSR);
                     ImGui::Unindent();
                 }
+
+                const char* const views[] = {
+                    "Off", "Probe Weight", "Probe Diffuse", "Probe Specular Added", "Probe Specular Suppressed",
+                    "Global Diffuse", "Global Specular", "Local Direct", "Rect. Shadow Loss", "Rect. Outside Coverage"
+                };
+                static_assert(IM_ARRAYSIZE(views) == static_cast<int>(LightingDebugView::Count));
+                int debugView = static_cast<int>(rendererRef->renderSettings.lightingDebugView);
+                ImGui::TextUnformatted("Lighting Debug View");
+                ImGui::SetNextItemWidth(-1.0f);
+                if (ImGui::Combo("##LightingDebugView", &debugView, views, IM_ARRAYSIZE(views))) {
+                    rendererRef->renderSettings.lightingDebugView = static_cast<LightingDebugView>(debugView);
+                }
+                ImGui::SetItemTooltip("Isolates opaque material lighting before fog, SSR and post-processing. Not saved to the project.");
             }
 
             // --- ENGINE GRAPHICS SETTINGS ---

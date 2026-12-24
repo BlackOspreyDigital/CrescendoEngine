@@ -375,6 +375,7 @@ namespace Crescendo {
 
             if (ent->className == "light_area_rect") {
                 ent->areaLightCastsShadow = item.value("AreaLightCastsShadow", false);
+                ent->areaLightRange = std::max(0.0f, item.value("AreaLightRange", 0.0f));
             }
             if (ent->className == "light_probe") {
                 const auto data = item.find("AmbientProbe");

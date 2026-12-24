@@ -15,6 +15,7 @@ layout(push_constant) uniform Params {
     float blurRadius;
     float ssaoUVScale; 
     uint retroEffects;
+    uint lightingDebug;
 } params;
 
 vec3 toSrgb(vec3 color) {
@@ -29,6 +30,10 @@ vec3 toLinear(vec3 color) {
 
 void main() {
     vec3 color = texture(sceneTex, fragUV).rgb;
+    if (params.lightingDebug != 0u) {
+        outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+        return;
+    }
 
     vec2 texelSize = 1.0 / textureSize(bloomTex, 0);
     vec3 bloom = vec3(0.0);

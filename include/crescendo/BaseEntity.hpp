@@ -122,6 +122,7 @@ public:
     SpotLightSettings spotLight;
     AmbientProbeSettings ambientProbe;
     bool areaLightCastsShadow = false;
+    float areaLightRange = 0.0f; // Zero preserves the unbounded rectangle.
 
     glm::quat Rotation() const { return glm::quat(glm::radians(angles)); }
 

@@ -190,8 +190,9 @@ namespace Crescendo {
         glm::vec4 rightAndHalfWidth;
         glm::vec4 upAndHalfHeight;
         glm::vec4 colorAndIntensity;
+        glm::vec4 influence; // x = range in meters; zero is unbounded
     };
-    static_assert(sizeof(AreaLight) == 64);
+    static_assert(sizeof(AreaLight) == 80);
 
     struct DirectionalLight {
 
@@ -242,6 +243,7 @@ namespace Crescendo {
         glm::vec4 cloudAtlas; // Three camera-relative layer heights, active layer mask
         glm::vec4 cloudAtmosphere; // Distant sheet X phase, preset (-1 off), twilight, daylight
         glm::vec4 cloudDeck; // Distant sheet Y phase, size, amount, relative height
+        glm::uvec4 lightingDiagnostics; // x = LightingDebugView
     };
 
     struct PushConsts {
@@ -274,6 +276,13 @@ namespace Crescendo {
        float blurRadius;
        float ssaoUVScale;
        uint32_t retroEffects;
+       uint32_t lightingDebug;
+    };
+
+    // Matches the LightingDebugView values in material_surface.glsl.
+    enum class LightingDebugView : uint32_t {
+        Off, ProbeWeight, ProbeDiffuse, ProbeSpecularAdded, ProbeSpecularSuppressed,
+        GlobalDiffuse, GlobalSpecular, LocalDirect, RectangleShadowLoss, RectangleOutsideShadow, Count
     };
 
     struct RenderSettings {
@@ -281,6 +290,7 @@ namespace Crescendo {
         bool halfResSSAO = false;
         bool enableSSR = true;
         bool halfResSSR = false;
+        LightingDebugView lightingDebugView = LightingDebugView::Off;
     };
 
     

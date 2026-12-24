@@ -6,7 +6,11 @@
 #include "cloud_lighting.glsl"
 #endif
 
+#ifdef MATERIAL_OPAQUE_SCENE
+const bool translucent = false;
+#else
 layout(constant_id = 0) const bool translucent = false;
+#endif
 
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec2 fragTexCoord;
@@ -29,10 +33,17 @@ layout(location = 3) out vec4 outReplaceableEnvironment;
 #endif
 layout(binding = 1) uniform samplerCube skyTexture;
 layout(binding = 4) uniform sampler2DArrayShadow shadowMap;
+#ifndef MATERIAL_OPAQUE_SCENE
 layout(binding = 5) uniform sampler2D refractionTexture;
 layout(binding = 9) uniform sampler2D opaqueDepth;
+#endif
 
-vec4 sampleLocalAmbient(vec3 position, vec3 skyAmbient) {
+struct LocalAmbient {
+    vec4 value; // diffuse irradiance and sky reflection multiplier
+    float weight;
+};
+
+LocalAmbient sampleLocalAmbient(vec3 position, vec3 skyAmbient) {
     vec4 fallback = vec4(skyAmbient, 1.0);
     vec4 sum = vec4(0.0);
     float total = 0.0;
@@ -46,8 +57,21 @@ vec4 sampleLocalAmbient(vec3 position, vec3 skyAmbient) {
         total += weight;
     }
     // Blend with the sky at an edge; normalize overlapping probes instead of stacking them.
-    return (sum + max(0.0, 1.0 - total) * fallback) / max(1.0, total);
+    return LocalAmbient((sum + max(0.0, 1.0 - total) * fallback) / max(1.0, total), min(1.0, total));
 }
+#endif
+
+#ifdef MATERIAL_OPAQUE_SCENE
+// Matches the native LightingDebugView enum.
+const uint DEBUG_PROBE_WEIGHT = 1u;
+const uint DEBUG_PROBE_DIFFUSE = 2u;
+const uint DEBUG_PROBE_SPECULAR_ADDED = 3u;
+const uint DEBUG_PROBE_SPECULAR_SUPPRESSED = 4u;
+const uint DEBUG_GLOBAL_DIFFUSE = 5u;
+const uint DEBUG_GLOBAL_SPECULAR = 6u;
+const uint DEBUG_LOCAL_DIRECT = 7u;
+const uint DEBUG_RECTANGLE_SHADOW_LOSS = 8u;
+const uint DEBUG_RECTANGLE_OUTSIDE_SHADOW = 9u;
 #endif
 
 const float PI = 3.14159265359;
@@ -196,13 +220,15 @@ float SamplePCF(vec3 coords, int cascadeIndex) {
     return shadow / 9.0;
 }
 
-float areaLightVisibility(vec3 position, vec3 normal, vec3 positionDx, vec3 positionDy, int tile) {
+float areaLightVisibility(vec3 position, vec3 normal, vec3 positionDx, vec3 positionDy, int tile, out bool covered) {
+    covered = false;
     mat4 lightMatrix = global.areaShadowMatrices[tile];
     vec4 clip = lightMatrix * vec4(position + normal * 0.02, 1.0);
     if (clip.w <= 0.0) return 1.0;
     vec3 ndc = clip.xyz / clip.w;
     vec3 coords = vec3(ndc.xy * 0.5 + 0.5, ndc.z);
     if (any(lessThan(coords, vec3(0.0))) || any(greaterThan(coords, vec3(1.0)))) return 1.0;
+    covered = true;
     vec2 size = vec2(textureSize(shadowMap, 0).xy);
     vec2 tileSize = size * 0.5;
     vec2 tileOrigin = vec2(tile % 2, (tile / 2) % 2) * tileSize;
@@ -457,6 +483,8 @@ vec3 opaqueEnvironmentBRDF(float NdotV, float roughness, vec3 f0) {
 }
 
 #ifndef MATERIAL_STUDIO
+#ifndef MATERIAL_OPAQUE_SCENE
+// Opaque draws own the depth attachment; only forward transmission can sample it.
 vec3 sampleRoughTransmission(vec2 uv, float lod, vec2 depthGradient) {
     if (lod <= 1.0) return textureLod(refractionTexture, uv, lod).rgb;
 
@@ -487,6 +515,7 @@ vec3 sampleRoughTransmission(vec2 uv, float lod, vec2 depthGradient) {
     vec3 sharp = textureLod(refractionTexture, uv, min(lod, 1.0)).rgb;
     return accepted > 0.0 ? mix(sharp, sum / accepted, smoothstep(1.0, 2.0, lod)) : sharp;
 }
+#endif
 
 vec3 terrainLayerColor(int textureID, float tileMeters, vec2 meters, vec2 dx, vec2 dy, vec3 fallback) {
     if (textureID == 0) return fallback;
@@ -509,6 +538,10 @@ float rainPoolNoise(vec2 p) {
 }
 #endif
 
+vec3 evaluateDiffuseAmbient(vec3 irradiance, Surface s, float ao, float ambient) {
+    return irradiance * s.albedo * 0.15 * ao * ambient * (1.0 - s.metallic) * (1.0 - s.transmission);
+}
+
 void writeMaterial(vec3 radiance, vec3 normal, float roughness, float coverage) {
 #ifdef MATERIAL_STUDIO
     outColor = vec4(studioDisplay(radiance), coverage);
@@ -520,7 +553,9 @@ void writeMaterial(vec3 radiance, vec3 normal, float roughness, float coverage) 
 
 void main() {
 #ifndef MATERIAL_STUDIO
+#ifndef MATERIAL_OPAQUE_SCENE
     vec2 glassDepthGradient = translucent ? vec2(dFdx(gl_FragCoord.z), dFdy(gl_FragCoord.z)) : vec2(0.0);
+#endif
     vec3 positionDx = vec3(0.0);
     vec3 positionDy = vec3(0.0);
     if (global.areaLightParams.x > 0.0) {
@@ -753,7 +788,7 @@ void main() {
         float skyReflection = 1.0;
         vec4 fog = vec4(0.0, 0.0, 0.0, 1.0);
 #ifndef MATERIAL_STUDIO
-        skyReflection = sampleLocalAmbient(fragPos, vec3(0.0)).w;
+        skyReflection = sampleLocalAmbient(fragPos, vec3(0.0)).value.w;
         fog = evaluateFog(length(fragPos), fragPos);
 #endif
         vec3 color = ((environment * reflected * skyReflection + tint * tinted) * ambient + importedEmission) / opacity;
@@ -831,19 +866,25 @@ void main() {
 #ifdef MATERIAL_STUDIO
     vec4 localAmbient = vec4(mix(studioGround, studioSky, skyWeight), 1.0);
 #else
-    vec4 localAmbient = sampleLocalAmbient(fragPos, mix(global.groundColor.rgb, global.skyColor.rgb, skyWeight));
+    vec3 skyAmbient = mix(global.groundColor.rgb, global.skyColor.rgb, skyWeight);
+    LocalAmbient probe = sampleLocalAmbient(fragPos, skyAmbient);
+    vec4 localAmbient = probe.value;
 #endif
-    vec3 diffuseAmbient = localAmbient.rgb *
-        s.albedo * 0.15 * ao * ambient * (1.0 - s.metallic) * (1.0 - s.transmission);
+#ifdef MATERIAL_OPAQUE_SCENE
+    uint debugView = global.lightingDiagnostics.x;
+    vec3 rectangleDebug = vec3(0.0);
+    float planetAmbientVisibility = 1.0;
+#endif
+    vec3 diffuseAmbient = evaluateDiffuseAmbient(localAmbient.rgb, s, ao, ambient);
     vec3 R = reflect(-s.V, s.N);
 #ifdef MATERIAL_STUDIO
     const vec3 key = normalize(vec3(-0.65, -0.7, 1.0));
     vec3 direct = evaluateSurface(s, key) * vec3(1.7, 1.62, 1.5);
     // Two softboxes at fixed world positions, evaluated with the scene's area-light BRDF.
     AreaLight strip = AreaLight(vec4(-2.4, -2.3, 1.05, 0.0),
-        vec4(normalize(vec3(2.3, -2.4, 0.0)), 0.52), vec4(0, 0, 1, 1.25), vec4(1.0, 0.91, 0.8, 1.85));
+        vec4(normalize(vec3(2.3, -2.4, 0.0)), 0.52), vec4(0, 0, 1, 1.25), vec4(1.0, 0.91, 0.8, 1.85), vec4(0.0));
     AreaLight rim = AreaLight(vec4(2.4, 1.1, 0.85, 0.0),
-        vec4(normalize(vec3(-1.1, 2.4, 0.0)), 0.62), vec4(0, 0, 1, 1.05), vec4(0.71, 0.83, 1.0, 1.25));
+        vec4(normalize(vec3(-1.1, 2.4, 0.0)), 0.62), vec4(0, 0, 1, 1.05), vec4(0.71, 0.83, 1.0, 1.25), vec4(0.0));
     strip.center.xyz -= global.cameraPos.xyz;
     rim.center.xyz -= global.cameraPos.xyz;
     direct += evaluateAreaLight(s, strip, fragPos, R) + evaluateAreaLight(s, rim, fragPos, R);
@@ -856,11 +897,18 @@ void main() {
         if (ent.sphereBounds.w > 0.0) {
             float planetShadow = analyticPlanetShadow(fragPos, ent.pos.xyz, ent.sphereBounds.w, L);
             shadow = min(shadow, planetShadow);
-            diffuseAmbient *= max(0.02, planetShadow);
+            float visibility = max(0.02, planetShadow);
+            diffuseAmbient *= visibility;
+#ifdef MATERIAL_OPAQUE_SCENE
+            planetAmbientVisibility = visibility;
+#endif
         }
 
         shadow *= cloudSunVisibility(fragPos, L);
-        direct = evaluateSurface(s, L) * global.sunColor.rgb * global.sunDirection.w * shadow;
+#ifdef MATERIAL_OPAQUE_SCENE
+        if (debugView != DEBUG_LOCAL_DIRECT)
+#endif
+            direct = evaluateSurface(s, L) * global.sunColor.rgb * global.sunDirection.w * shadow;
     }
 
     for (int i = 0; i < int(global.pointLightParams.x); ++i) {
@@ -881,8 +929,28 @@ void main() {
     for (int i = 0; i < int(global.areaLightParams.x); ++i) {
         AreaLight light = global.areaLights[i];
         int tile = int(light.center.w) - 1;
-        float visibility = tile >= 0 ? areaLightVisibility(fragPos, s.N, positionDx, positionDy, tile) : 1.0;
-        if (visibility > 0.0) direct += evaluateAreaLight(s, light, fragPos, R) * visibility;
+        float range = light.influence.x;
+        float falloff = 1.0;
+        if (range > 0.0) {
+            vec3 offset = fragPos - light.center.xyz;
+            float distanceSquared = dot(offset, offset);
+            if (distanceSquared >= range * range) continue;
+            falloff = 1.0 - smoothstep(0.8, 1.0, sqrt(distanceSquared) / range);
+        }
+        bool covered = false;
+        float visibility = tile >= 0 ? areaLightVisibility(fragPos, s.N, positionDx, positionDy, tile, covered) : 1.0;
+        if (range > 0.0 && tile >= 0 && !covered) visibility = 0.0;
+#ifdef MATERIAL_OPAQUE_SCENE
+        if (debugView == DEBUG_RECTANGLE_SHADOW_LOSS) {
+            if (visibility < 1.0) rectangleDebug += evaluateAreaLight(s, light, fragPos, R) * (falloff * (1.0 - visibility));
+            continue;
+        }
+        if (debugView == DEBUG_RECTANGLE_OUTSIDE_SHADOW) {
+            if (tile >= 0 && !covered && visibility > 0.0) rectangleDebug += evaluateAreaLight(s, light, fragPos, R) * visibility;
+            continue;
+        }
+#endif
+        if (visibility > 0.0) direct += evaluateAreaLight(s, light, fragPos, R) * (falloff * visibility);
     }
 #endif
     float NdotV = clamp(dot(s.N, s.V), 0.0, 1.0);
@@ -932,6 +1000,43 @@ void main() {
 #endif
         }
     }
+#ifdef MATERIAL_OPAQUE_SCENE
+    if (debugView != 0u) {
+        vec3 color = vec3(0.0);
+        switch (debugView) {
+            case DEBUG_PROBE_WEIGHT:
+                color = vec3(probe.weight);
+                break;
+            case DEBUG_PROBE_DIFFUSE:
+            case DEBUG_GLOBAL_DIFFUSE: {
+                vec3 globalIrradiance = (1.0 - probe.weight) * skyAmbient;
+                vec3 irradiance = debugView == DEBUG_PROBE_DIFFUSE ? localAmbient.rgb - globalIrradiance : globalIrradiance;
+                color = evaluateDiffuseAmbient(irradiance, s, ao, ambient) * planetAmbientVisibility * (1.0 - coatF);
+                break;
+            }
+            case DEBUG_PROBE_SPECULAR_ADDED:
+            case DEBUG_PROBE_SPECULAR_SUPPRESSED: {
+                float delta = localAmbient.w - 1.0;
+                color = reflection * ambient * (debugView == DEBUG_PROBE_SPECULAR_ADDED ? max(delta, 0.0) : max(-delta, 0.0));
+                break;
+            }
+            case DEBUG_GLOBAL_SPECULAR:
+                color = reflection * ambient; // Before the local multiplier or SSR replacement.
+                break;
+            case DEBUG_LOCAL_DIRECT:
+                color = direct;
+                break;
+            case DEBUG_RECTANGLE_SHADOW_LOSS:
+            case DEBUG_RECTANGLE_OUTSIDE_SHADOW:
+                color = rectangleDebug;
+                break;
+        }
+        outReflectionResponse = vec4(0.0);
+        outReplaceableEnvironment = vec4(0.0);
+        writeMaterial(color, s.N, roughness, coverage);
+        return;
+    }
+#endif
     reflection *= ambient * localAmbient.w;
     vec3 surface = direct + diffuseAmbient * (1.0 - coatF) + reflection
         + s.albedo * ent.pbrParams.z + importedEmission;
@@ -945,6 +1050,7 @@ void main() {
     outReplaceableEnvironment = vec4(replaceableEnvironment * ssrVisibility, 0.0);
 #endif
     vec3 result = surface * fog.a + fog.rgb;
+#ifndef MATERIAL_OPAQUE_SCENE
     if (s.transmission > 0.0) {
 #ifdef MATERIAL_STUDIO
         vec2 uv = gl_FragCoord.xy * global.cameraPos.w;
@@ -986,6 +1092,7 @@ void main() {
         result += max(background - fog.rgb, 0.0) * attenuation *
             s.transmission * (1.0 - F) * (1.0 - coatF);
     }
+#endif
 
 #ifndef MATERIAL_STUDIO
     if (ent.sphereBounds.w > 0.0) {

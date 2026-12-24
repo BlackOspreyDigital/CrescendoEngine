@@ -1848,10 +1848,10 @@ namespace Crescendo {
         fragShaderStageInfo.stage = VK_SHADER_STAGE_FRAGMENT_BIT;
         fragShaderStageInfo.module = fragShaderModule;
         fragShaderStageInfo.pName = "main";
-        const VkBool32 blendMaterial = translucent;
+        const VkBool32 blendMaterial = VK_TRUE;
         const VkSpecializationMapEntry entry{0, 0, sizeof(blendMaterial)};
         const VkSpecializationInfo specialization{1, &entry, sizeof(blendMaterial), &blendMaterial};
-        fragShaderStageInfo.pSpecializationInfo = &specialization;
+        fragShaderStageInfo.pSpecializationInfo = translucent ? &specialization : nullptr;
 
         VkPipelineShaderStageCreateInfo shaderStages[] = {vertShaderStageInfo, fragShaderStageInfo};
 
@@ -3662,6 +3662,9 @@ namespace Crescendo {
                                   engineState, projectFrame);
         }
 
+        const auto debugView = renderSettings.lightingDebugView;
+        const bool lightingDebug = debugView != LightingDebugView::Off;
+        const bool useSSR = !lightingDebug && renderSettings.enableSSR;
         vkResetFences(device, 1, &inFlightFences[currentFrame]);
         vkResetCommandBuffer(commandBuffers[currentFrame], 0);
 
@@ -3745,7 +3748,10 @@ namespace Crescendo {
                 if (ent->areaLightCastsShadow) {
                     shadowTile = ++areaShadowCount;
                     // A single wide, reversed-Z projection from the center of the emitter.
-                    auto projection = glm::perspective(glm::radians(170.0f), 1.0f, shadowSettings.rectangleDistance, 0.1f);
+                    const float range = ent->areaLightRange;
+                    const float farPlane = range > 0.0f ? range + 0.02f : shadowSettings.rectangleDistance;
+                    const float nearPlane = range > 0.0f ? std::min(0.1f, range * 0.01f) : 0.1f;
+                    auto projection = glm::perspective(glm::radians(170.0f), 1.0f, farPlane, nearPlane);
                     projection[1][1] *= -1.0f;
                     globalData.areaShadowMatrices[shadowTile - 1] =
                         projection * glm::lookAt(center, center + glm::cross(up, right), up);
@@ -3754,7 +3760,8 @@ namespace Crescendo {
                     glm::vec4(center, static_cast<float>(shadowTile)),
                     glm::vec4(right, ent->scale.x * 0.5f),
                     glm::vec4(up, ent->scale.y * 0.5f),
-                    glm::vec4(ent->albedoColor, ent->emission)
+                    glm::vec4(ent->albedoColor, ent->emission),
+                    glm::vec4(ent->areaLightRange, 0.0f, 0.0f, 0.0f)
                 };
             }
             if (entityCount >= MAX_ENTITIES) continue;
@@ -3808,7 +3815,7 @@ namespace Crescendo {
             const bool depthBlend = ent->alphaMode == AlphaMode::DepthBlend;
             const bool blended = depthBlend || ent->fastGlass || ent->transmission > 0.0f ||
                 ent->alphaMode == AlphaMode::Blend || (!masked && ent->alpha < 1.0f);
-            if (blended) transparentList.emplace_back(glm::dot(relativePos, viewDirection), ent);
+            if (blended && !lightingDebug) transparentList.emplace_back(glm::dot(relativePos, viewDirection), ent);
             if (!blended || (depthBlend && ent->alpha >= 0.98f)) opaqueList.push_back(ent);
         }
 
@@ -3925,7 +3932,8 @@ namespace Crescendo {
         globalData.areaLightParams = glm::vec4(static_cast<float>(areaLightCount),
             static_cast<float>(SHADOW_CASCADES), shadowSettings.rectangleEdgeBlend, 0.0f);
         globalData.ambientProbeParams = glm::vec4(static_cast<float>(ambientProbeCount), static_cast<float>(shelterCount),
-            rainIntensity, renderSettings.enableSSR ? 1.0f : 0.0f);
+            rainIntensity, useSSR ? 1.0f : 0.0f);
+        globalData.lightingDiagnostics = glm::uvec4(static_cast<uint32_t>(debugView), 0, 0, 0);
 
         const size_t clearCount = std::min(scene->environment.fogClearSources.size(),
             std::size(globalData.fogClearSources));
@@ -4216,12 +4224,15 @@ namespace Crescendo {
             // -----------------------------------------------------------------
             // DRAW SKYBOX [WORLD SPACE]
             // -----------------------------------------------------------------
-            vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline);
-            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
             const SkyboxPushConsts skyPush{glm::inverse(vp), globalData.cloudAtmosphere};
-            vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                0, sizeof(skyPush), &skyPush);
-            vkCmdDraw(commandBuffers[currentFrame], 3, 1, 0, 0);
+            // Diagnostic colors are written only by the opaque material shader.
+            if (!lightingDebug) {
+                vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, skyPipeline);
+                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
+                vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                    0, sizeof(skyPush), &skyPush);
+                vkCmdDraw(commandBuffers[currentFrame], 3, 1, 0, 0);
+            }
 
             auto drawEntity = [&](CBaseEntity* ent, bool materialPass = true) {
                 const auto& mesh = meshes[ent->modelIndex];
@@ -4256,7 +4267,7 @@ namespace Crescendo {
             // -----------------------------------------------------------------
             // 1B. DRAW INSTANCED FOLIAGE (LOD0 + LOD1, Double-Sided & Culled)
             // -----------------------------------------------------------------
-            if (!foliageDrawPlans.empty() && foliagePipeline != VK_NULL_HANDLE) {
+            if (!lightingDebug && !foliageDrawPlans.empty() && foliagePipeline != VK_NULL_HANDLE) {
                 auto drawFoliageTier = [&](const FoliageBatch& batch, const FoliageMeshPart& part, int meshID, uint32_t firstInst, uint32_t count) {
                     if (count == 0 || meshID < 0 || static_cast<size_t>(meshID) >= meshes.size()) return;
                     MeshResource& mesh = meshes[meshID];
@@ -4300,7 +4311,7 @@ namespace Crescendo {
 
             // Trace and resolve only the opaque lighting. Every subsequent forward
             // draw (including refraction snapshots) sees the resolved backdrop.
-            if (renderSettings.enableSSR) {
+            if (useSSR) {
                 const auto cmd = commandBuffers[currentFrame];
                 const VkExtent2D traceExtent = renderSettings.halfResSSR
                     ? VkExtent2D{std::max(1u, targets.extent.width / 2), std::max(1u, targets.extent.height / 2)}
@@ -4445,7 +4456,7 @@ namespace Crescendo {
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
                     0, 1, &sceneDescriptorSet, 0, nullptr);
             };
-            bool transparentPassOpen = cloudCount > 0;
+            bool transparentPassOpen = !lightingDebug && cloudCount > 0;
             bool materialPipelineBound = false;
             if (transparentPassOpen) {
                 beginTransparent();
@@ -4496,16 +4507,14 @@ namespace Crescendo {
             if (transparentPassOpen) endViewportRendering(cmd, targets, false);
 
             // 4. WATER OBJECTS
-            bool hasWater = false;
             std::vector<CBaseEntity*> waterList;
-            for (auto* ent : scene->entities) {
-                if (ent && ent->className == "prop_water") {
-                    waterList.push_back(ent);
-                    hasWater = true;
+            if (!lightingDebug) {
+                for (auto* ent : scene->entities) {
+                    if (ent && ent->className == "prop_water") waterList.push_back(ent);
                 }
             }
 
-            if (hasWater) {
+            if (!waterList.empty()) {
                 UpdateRefractionTexture(1); // water.frag samples mip 0 explicitly.
 
                 beginViewportRendering(
@@ -4531,7 +4540,7 @@ namespace Crescendo {
         VkRect2D overlayScissor{{0, 0}, targets.extent};
         vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &overlayScissor);
 
-        if (stormWeather && rainIntensity > 0.0f) {
+        if (!lightingDebug && stormWeather && rainIntensity > 0.0f) {
             constexpr uint32_t rainDrops = 24 * 24 * 3; // The grid in rain.vert.
             const uint32_t visibleDrops = std::max(1u,
                 static_cast<uint32_t>(std::ceil(rainDrops * rainIntensity)));
@@ -4541,7 +4550,7 @@ namespace Crescendo {
             vkCmdDraw(commandBuffers[currentFrame], 6, visibleDrops, 0, 0);
         }
 
-        const int selectedIndex = presentation ? presentation->GetOutlinedEntityIndex() : -1;
+        const int selectedIndex = !lightingDebug && presentation ? presentation->GetOutlinedEntityIndex() : -1;
         if (selectedIndex >= 0 && static_cast<size_t>(selectedIndex) < scene->entities.size() && scene->entities[selectedIndex] != nullptr) {
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, outlinePipeline);
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
@@ -4614,6 +4623,7 @@ namespace Crescendo {
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipeline);
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, compositePipelineLayout, 0, 1, &targets.compositeDescriptorSet, 0, nullptr);
 
+            postProcessSettings.lightingDebug = lightingDebug ? 1u : 0u;
             postProcessSettings.ssaoUVScale = renderSettings.halfResSSAO ? 0.5f : 1.0f;
             postProcessSettings.retroEffects = retro.enabled
                 ? (retro.orderedDither ? 1u : 0u) | (retro.quantize5Bit ? 2u : 0u) : 0u;

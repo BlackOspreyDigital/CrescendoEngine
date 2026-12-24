@@ -116,6 +116,7 @@ namespace Crescendo {
                 };
             } else if (ent->className == "light_area_rect") {
                 entityJson["AreaLightCastsShadow"] = ent->areaLightCastsShadow;
+                if (ent->areaLightRange > 0.0f) entityJson["AreaLightRange"] = ent->areaLightRange;
             } else if (ent->className == "light_probe") {
                 const auto& probe = ent->ambientProbe;
                 entityJson["AmbientProbe"] = {
