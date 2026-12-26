@@ -33,6 +33,19 @@ https://github.com/brandonpelfrey/Fast-BVH
 MIT License
 Copyright (c) 2012 Brandon Pelfrey
 */
+/*
+ * Crescendo local deviations from upstream jpcy/xatlas commit
+ * f700c7790aaa030e794b52ba7791a05c085faf0c (2022-07-26), which is otherwise
+ * unchanged in deps/xatlas.h:
+ *  - Checked size/32-bit arithmetic helpers and failure-tracking allocation paths
+ *    in ArrayBase/Array/BitArray/BitImage/AtlasImage/HashMap/Mesh.
+ *  - Null, stride, polygon, index, capacity and allocation validation in AddMesh,
+ *    plus cleanup and AddMesh task-group sentinel handling on failure paths.
+ *  - Overflow/allocation guards in packCharts and public PackCharts, including
+ *    partial-output cleanup, resolution/padding checks and image-size checks.
+ *  - size_t stride arithmetic in vertex decoders.
+ * Public xatlas API structures and behavior for valid inputs are preserved.
+ */
 #include "xatlas.h"
 #ifndef XATLAS_C_API
 #define XATLAS_C_API 0
@@ -43,6 +56,8 @@ Copyright (c) 2012 Brandon Pelfrey
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <new>
+#include <system_error>
 #include <thread>
 #include <assert.h>
 #include <float.h> // FLT_MAX
@@ -427,7 +442,8 @@ static void *Realloc(void *ptr, size_t size, int /*tag*/, const char * /*file*/,
 #if XA_PROFILE_ALLOC
 	XA_PROFILE_END(alloc)
 #endif
-	XA_DEBUG_ASSERT(size <= 0 || (size > 0 && mem));
+	// Local hardening (Crescendo): allocation failures are reported to callers
+	// instead of aborting in debug builds; container operations check for null.
 	return mem;
 }
 #define XA_PRINT_MEM_USAGE
@@ -945,9 +961,59 @@ struct AABB
 	Vector3 min, max;
 };
 
+// Local hardening (Crescendo): checked arithmetic helpers used to avoid
+// unsigned 32-bit overflow in allocation sizes, element counts and byte offsets.
+static bool checkedMulSize(size_t a, size_t b, size_t *result)
+{
+	if (a != 0 && b > SIZE_MAX / a)
+		return false;
+	*result = a * b;
+	return true;
+}
+
+static bool checkedAddU32(uint32_t a, uint32_t b, uint32_t *result)
+{
+	if (a > UINT32_MAX - b)
+		return false;
+	*result = a + b;
+	return true;
+}
+
+static bool checkedMulU32(uint32_t a, uint32_t b, uint32_t *result)
+{
+	if (a != 0 && b > UINT32_MAX / a)
+		return false;
+	*result = a * b;
+	return true;
+}
+
+static uint32_t checkedMulU32OrZero(uint32_t a, uint32_t b)
+{
+	uint32_t result;
+	return checkedMulU32(a, b, &result) ? result : 0;
+}
+
+static bool checkedNextPowerOfTwo(uint32_t x, uint32_t *result)
+{
+	if (x == 0 || x > 0x80000000u)
+		return false;
+	uint64_t value = static_cast<uint64_t>(x) - 1;
+	value |= value >> 1;
+	value |= value >> 2;
+	value |= value >> 4;
+	value |= value >> 8;
+	value |= value >> 16;
+	value |= value >> 32;
+	value += 1;
+	if (value > UINT32_MAX)
+		return false;
+	*result = static_cast<uint32_t>(value);
+	return true;
+}
+
 struct ArrayBase
 {
-	ArrayBase(uint32_t _elementSize, int memTag = MemTag::Default) : buffer(nullptr), elementSize(_elementSize), size(0), capacity(0)
+	ArrayBase(uint32_t _elementSize, int memTag = MemTag::Default) : buffer(nullptr), elementSize(_elementSize), size(0), capacity(0), allocationFailed(false)
 	{
 #if XA_DEBUG_HEAP
 		this->memTag = memTag;
@@ -966,22 +1032,52 @@ struct ArrayBase
 		size = 0;
 	}
 
-	void copyFrom(const uint8_t *data, uint32_t length)
+	bool hasAllocationFailed() const { return allocationFailed; }
+
+	bool copyFrom(const uint8_t *data, uint32_t length)
 	{
-		XA_DEBUG_ASSERT(data);
-		XA_DEBUG_ASSERT(length > 0);
-		resize(length, true);
-		if (buffer && data && length > 0)
-			memcpy(buffer, data, length * elementSize);
+		if (!data && length > 0) {
+			allocationFailed = true;
+			return false;
+		}
+		if (length == 0)
+			return true;
+		size_t byteCount;
+		if (!checkedMulSize(length, elementSize, &byteCount)) {
+			allocationFailed = true;
+			return false;
+		}
+		if (!resize(length, true))
+			return false;
+		if (buffer)
+			memcpy(buffer, data, byteCount);
+		return true;
 	}
 
-	void copyTo(ArrayBase &other) const
+	bool copyTo(ArrayBase &other) const
 	{
-		XA_DEBUG_ASSERT(elementSize == other.elementSize);
-		XA_DEBUG_ASSERT(size > 0);
-		other.resize(size, true);
-		if (other.buffer && buffer && size > 0)
-			memcpy(other.buffer, buffer, size * elementSize);
+		if (elementSize != other.elementSize)
+			return false;
+		if (size == 0)
+			return true;
+		if (allocationFailed || !buffer) {
+			other.allocationFailed = true;
+			return false;
+		}
+		size_t byteCount;
+		if (!checkedMulSize(size, elementSize, &byteCount)) {
+			other.allocationFailed = true;
+			return false;
+		}
+		if (!other.resize(size, true))
+			return false;
+		if (!other.buffer) {
+			other.allocationFailed = true;
+			return false;
+		}
+		if (other.buffer != buffer)
+			memcpy(other.buffer, buffer, byteCount);
+		return true;
 	}
 
 	void destroy()
@@ -990,20 +1086,28 @@ struct ArrayBase
 		XA_FREE(buffer);
 		buffer = nullptr;
 		capacity = 0;
-		size = 0;
+		allocationFailed = false;
 	}
 
 	// Insert the given element at the given index shifting all the elements up.
-	void insertAt(uint32_t index, const uint8_t *value)
+	bool insertAt(uint32_t index, const uint8_t *value)
 	{
-		XA_DEBUG_ASSERT(index >= 0 && index <= size);
-		XA_DEBUG_ASSERT(value);
-		resize(size + 1, false);
-		XA_DEBUG_ASSERT(buffer);
-		if (buffer && index < size - 1)
-			memmove(buffer + elementSize * (index + 1), buffer + elementSize * index, elementSize * (size - 1 - index));
-		if (buffer && value)
-			memcpy(&buffer[index * elementSize], value, elementSize);
+		if (!value || index > size || size == UINT32_MAX) {
+			allocationFailed = true;
+			return false;
+		}
+		if (!resize(size + 1, false))
+			return false;
+		if (buffer) {
+			if (index < size - 1) {
+				const size_t srcOffset = static_cast<size_t>(elementSize) * index;
+				const size_t dstOffset = static_cast<size_t>(elementSize) * (index + 1);
+				const size_t moveBytes = static_cast<size_t>(elementSize) * (size - 1 - index);
+				memmove(buffer + dstOffset, buffer + srcOffset, moveBytes);
+			}
+			memcpy(buffer + static_cast<size_t>(elementSize) * index, value, elementSize);
+		}
+		return true;
 	}
 
 	void moveTo(ArrayBase &other)
@@ -1014,89 +1118,128 @@ struct ArrayBase
 		other.elementSize = elementSize;
 		other.size = size;
 		other.capacity = capacity;
+		other.allocationFailed = allocationFailed;
 #if XA_DEBUG_HEAP
 		other.memTag = memTag;
 #endif
 		buffer = nullptr;
 		elementSize = size = capacity = 0;
+		allocationFailed = false;
 	}
 
-	void pop_back()
+	bool pop_back()
 	{
-		XA_DEBUG_ASSERT(size > 0);
-		resize(size - 1, false);
+		if (size == 0)
+			return false;
+		return resize(size - 1, false);
 	}
 
-	void push_back(const uint8_t *value)
+	bool push_back(const uint8_t *value)
 	{
-		XA_DEBUG_ASSERT(value < buffer || value >= buffer + size);
-		XA_DEBUG_ASSERT(value);
-		resize(size + 1, false);
-		XA_DEBUG_ASSERT(buffer);
-		if (buffer && value)
-			memcpy(&buffer[(size - 1) * elementSize], value, elementSize);
-	}
-
-	void push_back(const ArrayBase &other)
-	{
-		XA_DEBUG_ASSERT(elementSize == other.elementSize);
-		if (other.size > 0) {
-			const uint32_t oldSize = size;
-			resize(size + other.size, false);
-			XA_DEBUG_ASSERT(buffer);
-			if (buffer)
-				memcpy(buffer + oldSize * elementSize, other.buffer, other.size * other.elementSize);
+		if (!value || size == UINT32_MAX) {
+			allocationFailed = true;
+			return false;
 		}
+		if (!resize(size + 1, false))
+			return false;
+		if (buffer)
+			memcpy(buffer + static_cast<size_t>(size - 1) * elementSize, value, elementSize);
+		return true;
+	}
+
+	bool push_back(const ArrayBase &other)
+	{
+		if (elementSize != other.elementSize)
+			return false;
+		if (other.size == 0)
+			return true;
+		if (other.allocationFailed || !other.buffer) {
+			allocationFailed = true;
+			return false;
+		}
+		uint32_t newSize;
+		if (!checkedAddU32(size, other.size, &newSize)) {
+			allocationFailed = true;
+			return false;
+		}
+		const uint32_t oldSize = size;
+		size_t srcBytes = 0;
+		if (!checkedMulSize(other.size, other.elementSize, &srcBytes)) {
+			allocationFailed = true;
+			return false;
+		}
+		if (!resize(newSize, false))
+			return false;
+		if (!buffer) {
+			allocationFailed = true;
+			return false;
+		}
+		const size_t dstOffset = static_cast<size_t>(oldSize) * elementSize;
+		memcpy(buffer + dstOffset, other.buffer, srcBytes);
+		return true;
 	}
 
 	// Remove the element at the given index. This is an expensive operation!
-	void removeAt(uint32_t index)
+	bool removeAt(uint32_t index)
 	{
-		XA_DEBUG_ASSERT(index >= 0 && index < size);
-		XA_DEBUG_ASSERT(buffer);
-		if (buffer) {
-			if (size > 1)
-				memmove(buffer + elementSize * index, buffer + elementSize * (index + 1), elementSize * (size - 1 - index));
-			if (size > 0)
-				size--;
+		if (index >= size || !buffer)
+			return false;
+		if (size > 1) {
+			const size_t srcOffset = static_cast<size_t>(elementSize) * (index + 1);
+			const size_t dstOffset = static_cast<size_t>(elementSize) * index;
+			const size_t moveBytes = static_cast<size_t>(elementSize) * (size - 1 - index);
+			memmove(buffer + dstOffset, buffer + srcOffset, moveBytes);
 		}
+		size--;
+		return true;
 	}
 
 	// Element at index is swapped with the last element, then the array length is decremented.
-	void removeAtFast(uint32_t index)
+	bool removeAtFast(uint32_t index)
 	{
-		XA_DEBUG_ASSERT(index >= 0 && index < size);
-		XA_DEBUG_ASSERT(buffer);
-		if (buffer) {
-			if (size > 1 && index != size - 1)
-				memcpy(buffer + elementSize * index, buffer + elementSize * (size - 1), elementSize);
-			if (size > 0)
-				size--;
+		if (index >= size || !buffer)
+			return false;
+		if (size > 1 && index != size - 1) {
+			const size_t lastOffset = static_cast<size_t>(elementSize) * (size - 1);
+			const size_t dstOffset = static_cast<size_t>(elementSize) * index;
+			memcpy(buffer + dstOffset, buffer + lastOffset, elementSize);
 		}
+		size--;
+		return true;
 	}
 
-	void reserve(uint32_t desiredSize)
+	bool reserve(uint32_t desiredSize)
 	{
 		if (desiredSize > capacity)
-			setArrayCapacity(desiredSize);
+			return setArrayCapacity(desiredSize);
+		return true;
 	}
 
-	void resize(uint32_t newSize, bool exact)
+	bool resize(uint32_t newSize, bool exact)
 	{
-		size = newSize;
-		if (size > capacity) {
+		if (allocationFailed)
+			return false;
+		if (newSize > capacity) {
 			// First allocation is always exact. Otherwise, following allocations grow array to 150% of desired size.
 			uint32_t newBufferSize;
-			if (capacity == 0 || exact)
-				newBufferSize = size;
-			else
-				newBufferSize = size + (size >> 2);
-			setArrayCapacity(newBufferSize);
+			if (capacity == 0 || exact) {
+				newBufferSize = newSize;
+			} else {
+				newBufferSize = newSize + (newSize >> 2);
+				if (newBufferSize < newSize)
+					newBufferSize = UINT32_MAX;
+			}
+			if (!setArrayCapacity(newBufferSize))
+				return false;
 		}
+		size = newSize;
+		return true;
 	}
 
-	void setArrayCapacity(uint32_t newCapacity)
+	bool setArrayCapacity(uint32_t newCapacity)
 	{
+		if (allocationFailed)
+			return false;
 		XA_DEBUG_ASSERT(newCapacity >= size);
 		if (newCapacity == 0) {
 			// free the buffer.
@@ -1104,15 +1247,29 @@ struct ArrayBase
 				XA_FREE(buffer);
 				buffer = nullptr;
 			}
+			capacity = 0;
+			return true;
 		} else {
 			// realloc the buffer
+			size_t byteCount;
+			if (elementSize == 0 || !checkedMulSize(newCapacity, elementSize, &byteCount)) {
+				allocationFailed = true;
+				return false;
+			}
+			uint8_t *newBuffer;
 #if XA_DEBUG_HEAP
-			buffer = XA_REALLOC_SIZE(memTag, buffer, newCapacity * elementSize);
+			newBuffer = XA_REALLOC_SIZE(memTag, buffer, byteCount);
 #else
-			buffer = XA_REALLOC_SIZE(MemTag::Default, buffer, newCapacity * elementSize);
+			newBuffer = XA_REALLOC_SIZE(MemTag::Default, buffer, byteCount);
 #endif
+			if (!newBuffer) {
+				allocationFailed = true;
+				return false;
+			}
+			buffer = newBuffer;
+			capacity = newCapacity;
+			return true;
 		}
-		capacity = newCapacity;
 	}
 
 #if XA_DEBUG_HEAP
@@ -1126,6 +1283,7 @@ struct ArrayBase
 	uint32_t elementSize;
 	uint32_t size;
 	uint32_t capacity;
+	bool allocationFailed;
 #if XA_DEBUG_HEAP
 	int memTag;
 #endif
@@ -1171,22 +1329,40 @@ public:
 		return false;
 	}
 
-	void copyFrom(const T *data, uint32_t length) { m_base.copyFrom((const uint8_t *)data, length); }
-	void copyTo(Array &other) const { m_base.copyTo(other.m_base); }
+	bool copyFrom(const T *data, uint32_t length) { return m_base.copyFrom((const uint8_t *)data, length); }
+	bool copyTo(Array &other) const { return m_base.copyTo(other.m_base); }
 	XA_INLINE const T *data() const { return (const T *)m_base.buffer; }
 	XA_INLINE T *data() { return (T *)m_base.buffer; }
 	void destroy() { m_base.destroy(); }
 	XA_INLINE T *end() { return (T *)m_base.buffer + m_base.size; }
 	XA_INLINE bool isEmpty() const { return m_base.size == 0; }
-	void insertAt(uint32_t index, const T &value) { m_base.insertAt(index, (const uint8_t *)&value); }
+	XA_INLINE bool failed() const { return m_base.allocationFailed; }
+	bool insertAt(uint32_t index, const T &value) { return m_base.insertAt(index, (const uint8_t *)&value); }
 	void moveTo(Array &other) { m_base.moveTo(other.m_base); }
-	void push_back(const T &value) { m_base.push_back((const uint8_t *)&value); }
-	void push_back(const Array &other) { m_base.push_back(other.m_base); }
-	void pop_back() { m_base.pop_back(); }
-	void removeAt(uint32_t index) { m_base.removeAt(index); }
-	void removeAtFast(uint32_t index) { m_base.removeAtFast(index); }
-	void reserve(uint32_t desiredSize) { m_base.reserve(desiredSize); }
-	void resize(uint32_t newSize) { m_base.resize(newSize, true); }
+	bool push_back(const T &value) { return m_base.push_back((const uint8_t *)&value); }
+	bool push_back(const Array &other) { return m_base.push_back(other.m_base); }
+	bool pop_back() { return m_base.pop_back(); }
+	bool removeAt(uint32_t index) { return m_base.removeAt(index); }
+	bool removeAtFast(uint32_t index) { return m_base.removeAtFast(index); }
+	bool reserve(uint32_t desiredSize) { return m_base.reserve(desiredSize); }
+	bool resize(uint32_t newSize) { return m_base.resize(newSize, true); }
+
+	// Checked attempts leave the original array usable when allocation fails.
+	bool tryPushBack(const T &value)
+	{
+		const bool failedBefore = failed();
+		const bool appended = push_back(value);
+		m_base.allocationFailed = failedBefore;
+		return appended;
+	}
+
+	bool tryReserve(uint32_t desiredSize)
+	{
+		const bool failedBefore = failed();
+		const bool reserved = reserve(desiredSize);
+		m_base.allocationFailed = failedBefore;
+		return reserved;
+	}
 
 	void runCtors()
 	{
@@ -1207,10 +1383,17 @@ public:
 			buffer[i] = value;
 	}
 
-	void fillBytes(uint8_t value)
+	bool fillBytes(uint8_t value)
 	{
-		if (m_base.buffer && m_base.size > 0)
-			memset(m_base.buffer, (int)value, m_base.size * m_base.elementSize);
+		if (!m_base.buffer || m_base.size == 0)
+			return true;
+		size_t byteCount;
+		if (!checkedMulSize(m_base.size, m_base.elementSize, &byteCount)) {
+			m_base.allocationFailed = true;
+			return false;
+		}
+		memset(m_base.buffer, (int)value, byteCount);
+		return true;
 	}
 
 #if XA_DEBUG_HEAP
@@ -1219,10 +1402,17 @@ public:
 
 	XA_INLINE uint32_t size() const { return m_base.size; }
 
-	XA_INLINE void zeroOutMemory()
+	XA_INLINE bool zeroOutMemory()
 	{
-		if (m_base.buffer && m_base.size > 0)
-			memset(m_base.buffer, 0, m_base.elementSize * m_base.size);
+		if (!m_base.buffer || m_base.size == 0)
+			return true;
+		size_t byteCount;
+		if (!checkedMulSize(m_base.size, m_base.elementSize, &byteCount)) {
+			m_base.allocationFailed = true;
+			return false;
+		}
+		memset(m_base.buffer, 0, byteCount);
+		return true;
 	}
 
 private:
@@ -1289,119 +1479,225 @@ struct Basis
 class BitArray
 {
 public:
-	BitArray() : m_size(0) {}
+	BitArray() : m_size(0), m_wordArray(), m_failed(false) {}
 
-	BitArray(uint32_t sz)
+	BitArray(uint32_t sz) : m_size(0), m_wordArray(), m_failed(false)
 	{
 		resize(sz);
 	}
 
-	void resize(uint32_t new_size)
+	bool resize(uint32_t new_size)
 	{
+		if (m_failed)
+			return false;
+		const uint64_t wordCount = (static_cast<uint64_t>(new_size) + 31ull) >> 5;
+		if (wordCount > UINT32_MAX) {
+			m_failed = true;
+			return false;
+		}
 		m_size = new_size;
-		m_wordArray.resize((m_size + 31) >> 5);
+		if (!m_wordArray.resize(static_cast<uint32_t>(wordCount))) {
+			m_failed = true;
+			m_size = 0;
+			return false;
+		}
+		return true;
 	}
 
 	bool get(uint32_t index) const
 	{
-		XA_DEBUG_ASSERT(index < m_size);
+		if (m_failed || index >= m_size || (index >> 5) >= m_wordArray.size())
+			return false;
 		return (m_wordArray[index >> 5] & (1 << (index & 31))) != 0;
 	}
 
 	void set(uint32_t index)
 	{
-		XA_DEBUG_ASSERT(index < m_size);
+		if (m_failed || index >= m_size || (index >> 5) >= m_wordArray.size())
+			return;
 		m_wordArray[index >> 5] |= (1 << (index & 31));
 	}
 
 	void unset(uint32_t index)
 	{
-		XA_DEBUG_ASSERT(index < m_size);
+		if (m_failed || index >= m_size || (index >> 5) >= m_wordArray.size())
+			return;
 		m_wordArray[index >> 5] &= ~(1 << (index & 31));
 	}
 
-	void zeroOutMemory()
+	bool zeroOutMemory()
 	{
-		m_wordArray.zeroOutMemory();
+		if (!m_wordArray.zeroOutMemory()) {
+			m_failed = true;
+			return false;
+		}
+		return true;
 	}
+
+	bool failed() const { return m_failed; }
 
 private:
 	uint32_t m_size; // Number of bits stored.
 	Array<uint32_t> m_wordArray;
+	bool m_failed;
 };
 
 class BitImage
 {
 public:
-	BitImage() : m_width(0), m_height(0), m_rowStride(0), m_data(MemTag::BitImage) {}
+	BitImage() : m_width(0), m_height(0), m_rowStride(0), m_data(MemTag::BitImage), m_failed(false) {}
 
-	BitImage(uint32_t w, uint32_t h) : m_width(w), m_height(h), m_data(MemTag::BitImage)
+	BitImage(uint32_t w, uint32_t h) : m_width(0), m_height(0), m_rowStride(0), m_data(MemTag::BitImage), m_failed(false)
 	{
-		m_rowStride = (m_width + 63) >> 6;
-		m_data.resize(m_rowStride * m_height);
-		m_data.zeroOutMemory();
+		if (!resize(w, h, true))
+			m_failed = true;
 	}
 
 	BitImage(const BitImage &other) = delete;
 	BitImage &operator=(const BitImage &other) = delete;
 	uint32_t width() const { return m_width; }
 	uint32_t height() const { return m_height; }
+	bool failed() const { return m_failed; }
 
-	void copyTo(BitImage &other)
+	static bool isValidSize(uint32_t w, uint32_t h)
 	{
+		if (w > UINT32_MAX - 63)
+			return false;
+		const uint32_t rowStride = (w + 63) >> 6;
+		uint32_t wordCount;
+		if (!checkedMulU32(rowStride, h, &wordCount))
+			return false;
+		if (wordCount > 0 && wordCount > UINT32_MAX / sizeof(uint64_t))
+			return false;
+		return true;
+	}
+
+	bool copyTo(BitImage &other)
+	{
+		if (m_failed || !m_data.copyTo(other.m_data)) {
+			other.m_failed = true;
+			other.m_width = other.m_height = other.m_rowStride = 0;
+			return false;
+		}
 		other.m_width = m_width;
 		other.m_height = m_height;
 		other.m_rowStride = m_rowStride;
-		m_data.copyTo(other.m_data);
+		other.m_failed = false;
+		return true;
 	}
 
-	void resize(uint32_t w, uint32_t h, bool discard)
+	bool resize(uint32_t w, uint32_t h, bool discard)
 	{
+		if (!isValidSize(w, h)) {
+			m_failed = true;
+			return false;
+		}
 		const uint32_t rowStride = (w + 63) >> 6;
+		uint32_t wordCount = 0;
+		if (!checkedMulU32(rowStride, h, &wordCount)) {
+			m_failed = true;
+			return false;
+		}
 		if (discard) {
-			m_data.resize(rowStride * h);
-			m_data.zeroOutMemory();
+			if (!m_data.resize(wordCount)) {
+				m_failed = true;
+				return false;
+			}
+			if (!m_data.zeroOutMemory()) {
+				m_failed = true;
+				return false;
+			}
 		} else {
 			Array<uint64_t> tmp;
-			tmp.resize(rowStride * h);
-			memset(tmp.data(), 0, tmp.size() * sizeof(uint64_t));
+			if (!tmp.resize(wordCount)) {
+				m_failed = true;
+				return false;
+			}
+			size_t tmpBytes;
+			if (!checkedMulSize(tmp.size(), sizeof(uint64_t), &tmpBytes)) {
+				m_failed = true;
+				return false;
+			}
+			if (tmpBytes > 0)
+				memset(tmp.data(), 0, tmpBytes);
 			// If only height has changed, can copy all rows at once.
 			if (rowStride == m_rowStride) {
-				memcpy(tmp.data(), m_data.data(), m_rowStride * min(m_height, h) * sizeof(uint64_t));
+				const uint32_t rows = min(m_height, h);
+				uint32_t copyWords;
+				size_t copyBytes;
+				if (!checkedMulU32(m_rowStride, rows, &copyWords) ||
+					!checkedMulSize(copyWords, sizeof(uint64_t), &copyBytes) ||
+					copyBytes > tmpBytes ||
+					(copyBytes > 0 && (!tmp.data() || !m_data.data()))) {
+					m_failed = true;
+					return false;
+				}
+				if (copyBytes > 0)
+					memcpy(tmp.data(), m_data.data(), copyBytes);
 			} else if (m_width > 0 && m_height > 0) {
 				const uint32_t height = min(m_height, h);
-				for (uint32_t i = 0; i < height; i++)
-					memcpy(&tmp[i * rowStride], &m_data[i * m_rowStride], min(rowStride, m_rowStride) * sizeof(uint64_t));
+				const uint32_t copyWordsPerRow = min(rowStride, m_rowStride);
+				uint32_t copyBytesPerRow32;
+				size_t copyBytesPerRow;
+				if (!checkedMulU32(copyWordsPerRow, sizeof(uint64_t), &copyBytesPerRow32) ||
+					!checkedMulSize(copyWordsPerRow, sizeof(uint64_t), &copyBytesPerRow)) {
+					m_failed = true;
+					return false;
+				}
+				for (uint32_t i = 0; i < height; i++) {
+					const size_t dstOffset = static_cast<size_t>(i) * rowStride * sizeof(uint64_t);
+					const size_t srcOffset = static_cast<size_t>(i) * m_rowStride * sizeof(uint64_t);
+					if (dstOffset + copyBytesPerRow > tmpBytes ||
+						(m_data.size() > 0 && srcOffset + copyBytesPerRow > static_cast<size_t>(m_data.size()) * sizeof(uint64_t))) {
+						m_failed = true;
+						return false;
+					}
+					memcpy(reinterpret_cast<uint8_t *>(tmp.data()) + dstOffset,
+						reinterpret_cast<const uint8_t *>(m_data.data()) + srcOffset, copyBytesPerRow);
+				}
 			}
 			tmp.moveTo(m_data);
 		}
 		m_width = w;
 		m_height = h;
 		m_rowStride = rowStride;
+		m_failed = false;
+		return true;
 	}
 
 	bool get(uint32_t x, uint32_t y) const
 	{
-		XA_DEBUG_ASSERT(x < m_width && y < m_height);
-		const uint32_t index = (x >> 6) + y * m_rowStride;
-		return (m_data[index] & (UINT64_C(1) << (uint64_t(x) & UINT64_C(63)))) != 0;
+		if (m_failed || x >= m_width || y >= m_height)
+			return false;
+		const size_t index = (static_cast<size_t>(x) >> 6) + static_cast<size_t>(y) * m_rowStride;
+		if (index >= m_data.size())
+			return false;
+		return (m_data[static_cast<uint32_t>(index)] & (UINT64_C(1) << (uint64_t(x) & UINT64_C(63)))) != 0;
 	}
 
 	void set(uint32_t x, uint32_t y)
 	{
-		XA_DEBUG_ASSERT(x < m_width && y < m_height);
-		const uint32_t index = (x >> 6) + y * m_rowStride;
-		m_data[index] |= UINT64_C(1) << (uint64_t(x) & UINT64_C(63));
-		XA_DEBUG_ASSERT(get(x, y));
+		if (m_failed || x >= m_width || y >= m_height)
+			return;
+		const size_t index = (static_cast<size_t>(x) >> 6) + static_cast<size_t>(y) * m_rowStride;
+		if (index >= m_data.size())
+			return;
+		m_data[static_cast<uint32_t>(index)] |= UINT64_C(1) << (uint64_t(x) & UINT64_C(63));
 	}
 
-	void zeroOutMemory()
+	bool zeroOutMemory()
 	{
-		m_data.zeroOutMemory();
+		if (!m_data.zeroOutMemory()) {
+			m_failed = true;
+			return false;
+		}
+		return true;
 	}
 
 	bool canBlit(const BitImage &image, uint32_t offsetX, uint32_t offsetY) const
 	{
+		if (m_failed || image.m_failed)
+			return false;
 		for (uint32_t y = 0; y < image.m_height; y++) {
 			const uint32_t thisY = y + offsetY;
 			if (thisY >= m_height)
@@ -1425,11 +1721,20 @@ public:
 		return true;
 	}
 
-	void dilate(uint32_t padding)
+	bool dilate(uint32_t padding)
 	{
+		if (m_failed)
+			return false;
 		BitImage tmp(m_width, m_height);
+		if (tmp.failed()) {
+			m_failed = true;
+			return false;
+		}
 		for (uint32_t p = 0; p < padding; p++) {
-			tmp.zeroOutMemory();
+			if (!tmp.zeroOutMemory()) {
+				m_failed = true;
+				return false;
+			}
 			for (uint32_t y = 0; y < m_height; y++) {
 				for (uint32_t x = 0; x < m_width; x++) {
 					bool b = get(x, y);
@@ -1451,8 +1756,12 @@ public:
 						tmp.set(x, y);
 				}
 			}
-			tmp.m_data.copyTo(m_data);
+			if (!tmp.m_data.copyTo(m_data)) {
+				m_failed = true;
+				return false;
+			}
 		}
+		return true;
 	}
 
 private:
@@ -1460,6 +1769,7 @@ private:
 	uint32_t m_height;
 	uint32_t m_rowStride; // In uint64_t's
 	Array<uint64_t> m_data;
+	bool m_failed;
 };
 
 // From Fast-BVH
@@ -1941,9 +2251,11 @@ template<typename Key, typename H = Hash<Key>, typename E = Equal<Key> >
 class HashMap
 {
 public:
-	HashMap(int memTag, uint32_t size) : m_memTag(memTag), m_size(size), m_numSlots(0), m_slots(nullptr), m_keys(memTag), m_next(memTag)
+	HashMap(int memTag, uint32_t size) : m_memTag(memTag), m_size(size), m_numSlots(0), m_slots(nullptr), m_keys(memTag), m_next(memTag), m_failed(false)
 	{
 	}
+
+	bool failed() const { return m_failed; }
 
 	~HashMap()
 	{
@@ -1963,18 +2275,30 @@ public:
 
 	uint32_t add(const Key &key)
 	{
-		if (!m_slots)
+		if (m_failed)
+			return UINT32_MAX;
+		if (!m_slots) {
 			alloc();
+			if (m_failed || !m_slots)
+				return UINT32_MAX;
+		}
 		const uint32_t hash = computeHash(key);
-		m_keys.push_back(key);
-		m_next.push_back(m_slots[hash]);
+		if (!m_keys.push_back(key)) {
+			m_failed = true;
+			return UINT32_MAX;
+		}
+		if (!m_next.push_back(m_slots[hash])) {
+			m_keys.pop_back();
+			m_failed = true;
+			return UINT32_MAX;
+		}
 		m_slots[hash] = m_next.size() - 1;
 		return m_keys.size() - 1;
 	}
 
 	uint32_t get(const Key &key) const
 	{
-		if (!m_slots)
+		if (m_failed || !m_slots)
 			return UINT32_MAX;
 		return find(key, m_slots[computeHash(key)]);
 	}
@@ -1987,16 +2311,40 @@ public:
 private:
 	void alloc()
 	{
-		XA_DEBUG_ASSERT(m_size > 0);
-		m_numSlots = nextPowerOfTwo(m_size);
-		auto minNumSlots = uint32_t(m_size * 1.3);
-		if (m_numSlots < minNumSlots)
-			m_numSlots = nextPowerOfTwo(minNumSlots);
-		m_slots = XA_ALLOC_ARRAY(m_memTag, uint32_t, m_numSlots);
-		for (uint32_t i = 0; i < m_numSlots; i++)
-			m_slots[i] = UINT32_MAX;
-		m_keys.reserve(m_size);
-		m_next.reserve(m_size);
+		if (m_failed)
+			return;
+		if (m_size == 0) {
+			m_failed = true;
+			return;
+		}
+		uint32_t numSlots;
+		if (!checkedNextPowerOfTwo(m_size, &numSlots)) {
+			m_failed = true;
+			return;
+		}
+		const uint64_t minSlots = (static_cast<uint64_t>(m_size) * 13ull) / 10ull;
+		if (minSlots > UINT32_MAX || (numSlots < minSlots && !checkedNextPowerOfTwo(static_cast<uint32_t>(minSlots), &numSlots))) {
+			m_failed = true;
+			return;
+		}
+		if (numSlots == 0) {
+			m_failed = true;
+			return;
+		}
+		uint32_t *slots = XA_ALLOC_ARRAY(m_memTag, uint32_t, numSlots);
+		if (!slots) {
+			m_failed = true;
+			return;
+		}
+		for (uint32_t i = 0; i < numSlots; i++)
+			slots[i] = UINT32_MAX;
+		if (!m_keys.reserve(m_size) || !m_next.reserve(m_size)) {
+			XA_FREE(slots);
+			m_failed = true;
+			return;
+		}
+		m_slots = slots;
+		m_numSlots = numSlots;
 	}
 
 	uint32_t computeHash(const Key &key) const
@@ -2022,6 +2370,7 @@ private:
 	uint32_t *m_slots;
 	Array<Key> m_keys;
 	Array<uint32_t> m_next;
+	bool m_failed;
 };
 
 template<typename T>
@@ -2393,44 +2742,85 @@ struct MeshFlags
 class Mesh
 {
 public:
-	Mesh(float epsilon, uint32_t approxVertexCount, uint32_t approxFaceCount, uint32_t flags = 0, uint32_t id = UINT32_MAX) : m_epsilon(epsilon), m_flags(flags), m_id(id), m_faceIgnore(MemTag::Mesh), m_faceMaterials(MemTag::Mesh), m_indices(MemTag::MeshIndices), m_positions(MemTag::MeshPositions), m_normals(MemTag::MeshNormals), m_texcoords(MemTag::MeshTexcoords), m_nextColocalVertex(MemTag::MeshColocals), m_firstColocalVertex(MemTag::MeshColocals), m_boundaryEdges(MemTag::MeshBoundaries), m_oppositeEdges(MemTag::MeshBoundaries), m_edgeMap(MemTag::MeshEdgeMap, approxFaceCount * 3)
+	Mesh(float epsilon, uint32_t approxVertexCount, uint32_t approxFaceCount, uint32_t flags = 0, uint32_t id = UINT32_MAX) : m_epsilon(epsilon), m_flags(flags), m_id(id), m_faceIgnore(MemTag::Mesh), m_faceMaterials(MemTag::Mesh), m_indices(MemTag::MeshIndices), m_positions(MemTag::MeshPositions), m_normals(MemTag::MeshNormals), m_texcoords(MemTag::MeshTexcoords), m_nextColocalVertex(MemTag::MeshColocals), m_firstColocalVertex(MemTag::MeshColocals), m_boundaryEdges(MemTag::MeshBoundaries), m_oppositeEdges(MemTag::MeshBoundaries), m_edgeMap(MemTag::MeshEdgeMap, checkedMulU32OrZero(approxFaceCount, 3)), m_allocationFailed(false)
 	{
-		m_indices.reserve(approxFaceCount * 3);
-		m_positions.reserve(approxVertexCount);
-		m_texcoords.reserve(approxVertexCount);
-		if (m_flags & MeshFlags::HasIgnoredFaces)
-			m_faceIgnore.reserve(approxFaceCount);
-		if (m_flags & MeshFlags::HasNormals)
-			m_normals.reserve(approxVertexCount);
-		if (m_flags & MeshFlags::HasMaterials)
-			m_faceMaterials.reserve(approxFaceCount);
+		uint32_t indexCapacity = 0;
+		if (!checkedMulU32(approxFaceCount, 3, &indexCapacity)) {
+			m_allocationFailed = true;
+		} else if (!m_indices.reserve(indexCapacity)) {
+			m_allocationFailed = true;
+		}
+		if (!m_positions.reserve(approxVertexCount))
+			m_allocationFailed = true;
+		if (!m_texcoords.reserve(approxVertexCount))
+			m_allocationFailed = true;
+		if (m_flags & MeshFlags::HasIgnoredFaces) {
+			if (!m_faceIgnore.reserve(approxFaceCount))
+				m_allocationFailed = true;
+		}
+		if (m_flags & MeshFlags::HasNormals) {
+			if (!m_normals.reserve(approxVertexCount))
+				m_allocationFailed = true;
+		}
+		if (m_flags & MeshFlags::HasMaterials) {
+			if (!m_faceMaterials.reserve(approxFaceCount))
+				m_allocationFailed = true;
+		}
 	}
 
 	uint32_t flags() const { return m_flags; }
 	uint32_t id() const { return m_id; }
+	bool allocationFailed() const { return m_allocationFailed; }
 
 	void addVertex(const Vector3 &pos, const Vector3 &normal = Vector3(0.0f), const Vector2 &texcoord = Vector2(0.0f))
 	{
+		if (m_allocationFailed)
+			return;
 		XA_DEBUG_ASSERT(isFinite(pos));
-		m_positions.push_back(pos);
-		if (m_flags & MeshFlags::HasNormals)
-			m_normals.push_back(normal);
-		m_texcoords.push_back(texcoord);
+		if (!m_positions.push_back(pos)) {
+			m_allocationFailed = true;
+			return;
+		}
+		if (m_flags & MeshFlags::HasNormals) {
+			if (!m_normals.push_back(normal)) {
+				m_allocationFailed = true;
+				return;
+			}
+		}
+		if (!m_texcoords.push_back(texcoord))
+			m_allocationFailed = true;
 	}
 
 	void addFace(const uint32_t *indices, bool ignore = false, uint32_t material = UINT32_MAX)
 	{
-		if (m_flags & MeshFlags::HasIgnoredFaces)
-			m_faceIgnore.push_back(ignore);
-		if (m_flags & MeshFlags::HasMaterials)
-			m_faceMaterials.push_back(material);
+		if (m_allocationFailed || !indices)
+			return;
+		if (m_flags & MeshFlags::HasIgnoredFaces) {
+			if (!m_faceIgnore.push_back(ignore)) {
+				m_allocationFailed = true;
+				return;
+			}
+		}
+		if (m_flags & MeshFlags::HasMaterials) {
+			if (!m_faceMaterials.push_back(material)) {
+				m_allocationFailed = true;
+				return;
+			}
+		}
 		const uint32_t firstIndex = m_indices.size();
-		for (uint32_t i = 0; i < 3; i++)
-			m_indices.push_back(indices[i]);
+		for (uint32_t i = 0; i < 3; i++) {
+			if (!m_indices.push_back(indices[i])) {
+				m_allocationFailed = true;
+				return;
+			}
+		}
 		for (uint32_t i = 0; i < 3; i++) {
 			const uint32_t vertex0 = m_indices[firstIndex + i];
 			const uint32_t vertex1 = m_indices[firstIndex + (i + 1) % 3];
-			m_edgeMap.add(EdgeKey(vertex0, vertex1));
+			if (m_edgeMap.add(EdgeKey(vertex0, vertex1)) == UINT32_MAX) {
+				m_allocationFailed = true;
+				return;
+			}
 		}
 	}
 
@@ -2774,7 +3164,7 @@ public:
 	XA_INLINE uint32_t faceMaterial(uint32_t face) const { return (m_flags & MeshFlags::HasMaterials) ? m_faceMaterials[face] : UINT32_MAX; }
 	XA_INLINE const HashMap<EdgeKey, EdgeHash> &edgeMap() const { return m_edgeMap; }
 
-private:
+	private:
 
 	float m_epsilon;
 	uint32_t m_flags;
@@ -2796,6 +3186,7 @@ private:
 	Array<uint32_t> m_oppositeEdges; // In: edge index. Out: the index of the opposite edge (i.e. wound the opposite direction). UINT32_MAX if the input edge is a boundary edge.
 
 	HashMap<EdgeKey, EdgeHash> m_edgeMap;
+	bool m_allocationFailed;
 
 public:
 	class FaceEdgeIterator
@@ -3115,6 +3506,7 @@ private:
 struct TaskGroupHandle
 {
 	uint32_t value = UINT32_MAX;
+	void *userData = nullptr;
 };
 
 struct Task
@@ -3127,24 +3519,34 @@ struct Task
 class TaskScheduler
 {
 public:
-	TaskScheduler() : m_shutdown(false)
+	bool init()
 	{
 		m_threadIndex = 0;
+		const uint32_t threads = threadCount();
 		// Max with current task scheduler usage is 1 per thread + 1 deep nesting, but allow for some slop.
-		m_maxGroups = std::thread::hardware_concurrency() * 4;
-		m_groups = XA_ALLOC_ARRAY(MemTag::Default, TaskGroup, m_maxGroups);
-		for (uint32_t i = 0; i < m_maxGroups; i++) {
+		const uint32_t maxGroups = min(threads, UINT32_MAX / 4) * 4;
+		m_groups = XA_ALLOC_ARRAY(MemTag::Default, TaskGroup, maxGroups);
+		if (!m_groups)
+			return false;
+		m_maxGroups = maxGroups;
+		for (uint32_t i = 0; i < m_maxGroups; i++)
 			new (&m_groups[i]) TaskGroup();
-			m_groups[i].free = true;
-			m_groups[i].ref = 0;
-			m_groups[i].userData = nullptr;
+		if (!m_workers.resize(threads - 1))
+			return false;
+		m_workers.runCtors();
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+		try {
+#endif
+			for (uint32_t i = 0; i < m_workers.size(); i++)
+				m_workers[i].thread = std::thread(workerThread, this, &m_workers[i], i + 1);
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+		} catch (const std::system_error &) {
+			return false;
+		} catch (const std::bad_alloc &) {
+			return false;
 		}
-		m_workers.resize(std::thread::hardware_concurrency() <= 1 ? 1 : std::thread::hardware_concurrency() - 1);
-		for (uint32_t i = 0; i < m_workers.size(); i++) {
-			new (&m_workers[i]) Worker();
-			m_workers[i].wakeup = false;
-			m_workers[i].thread = XA_NEW_ARGS(MemTag::Default, std::thread, workerThread, this, &m_workers[i], i + 1);
-		}
+#endif
+		return true;
 	}
 
 	~TaskScheduler()
@@ -3152,13 +3554,14 @@ public:
 		m_shutdown = true;
 		for (uint32_t i = 0; i < m_workers.size(); i++) {
 			Worker &worker = m_workers[i];
-			XA_DEBUG_ASSERT(worker.thread);
-			worker.wakeup = true;
-			worker.cv.notify_one();
-			if (worker.thread->joinable())
-				worker.thread->join();
-			worker.thread->~thread();
-			XA_FREE(worker.thread);
+			if (worker.thread.joinable()) {
+				{
+					std::lock_guard<std::mutex> lock(worker.mutex);
+					worker.wakeup = true;
+				}
+				worker.cv.notify_one();
+				worker.thread.join();
+			}
 			worker.~Worker();
 		}
 		for (uint32_t i = 0; i < m_maxGroups; i++)
@@ -3180,55 +3583,61 @@ public:
 			bool expected = true;
 			if (!group.free.compare_exchange_strong(expected, false))
 				continue;
-			group.queueLock.lock();
+			std::lock_guard<Spinlock> lock(group.queueLock);
 			group.queueHead = 0;
 			group.queue.clear();
-			group.queue.reserve(reserveSize);
-			group.queueLock.unlock();
+			if (!group.queue.tryReserve(reserveSize)) {
+				group.free = true;
+				break;
+			}
 			group.userData = userData;
-			group.ref = 0;
-			TaskGroupHandle handle;
-			handle.value = i;
-			return handle;
+			return { i, userData };
 		}
-		XA_DEBUG_ASSERT(false);
-		TaskGroupHandle handle;
-		handle.value = UINT32_MAX;
-		return handle;
+		return { UINT32_MAX, userData };
 	}
 
+	// Synchronous callers can do their work inline if parallel dispatch is unavailable.
 	void run(TaskGroupHandle handle, const Task &task)
 	{
-		XA_DEBUG_ASSERT(handle.value != UINT32_MAX);
+		if (!tryRun(handle, task))
+			task.func(handle.userData, task.userData);
+	}
+
+	bool tryRun(TaskGroupHandle handle, const Task &task)
+	{
+		if (handle.value == UINT32_MAX)
+			return false;
 		TaskGroup &group = m_groups[handle.value];
-		group.queueLock.lock();
-		group.queue.push_back(task);
-		group.queueLock.unlock();
-		group.ref++;
-		// Wake up a worker to run this task.
-		for (uint32_t i = 0; i < m_workers.size(); i++) {
-			m_workers[i].wakeup = true;
-			m_workers[i].cv.notify_one();
+		{
+			std::lock_guard<Spinlock> lock(group.queueLock);
+			if (!group.queue.tryPushBack(task))
+				return false;
+			// Workers may take the task as soon as the queue lock is released.
+			group.ref++;
 		}
+		// Wake up workers to run this task.
+		for (uint32_t i = 0; i < m_workers.size(); i++) {
+			Worker &worker = m_workers[i];
+			{
+				std::lock_guard<std::mutex> lock(worker.mutex);
+				worker.wakeup = true;
+			}
+			worker.cv.notify_one();
+		}
+		return true;
 	}
 
 	void wait(TaskGroupHandle *handle)
 	{
-		if (handle->value == UINT32_MAX) {
-			XA_DEBUG_ASSERT(false);
+		if (handle->value == UINT32_MAX)
 			return;
-		}
 		// Run tasks from the group queue until empty.
 		TaskGroup &group = m_groups[handle->value];
 		for (;;) {
-			Task *task = nullptr;
-			group.queueLock.lock();
-			if (group.queueHead < group.queue.size())
-				task = &group.queue[group.queueHead++];
-			group.queueLock.unlock();
-			if (!task)
+			Task task{};
+			if (!takeTask(group, task))
 				break;
-			task->func(group.userData, task->userData);
+			task.func(group.userData, task.userData);
 			group.ref--;
 		}
 		// Even though the task queue is empty, workers can still be running tasks.
@@ -3243,58 +3652,65 @@ public:
 private:
 	struct TaskGroup
 	{
-		std::atomic<bool> free;
+		std::atomic<bool> free{true};
 		Array<Task> queue; // Items are never removed. queueHead is incremented to pop items.
 		uint32_t queueHead = 0;
 		Spinlock queueLock;
-		std::atomic<uint32_t> ref; // Increment when a task is enqueued, decrement when a task finishes.
-		void *userData;
+		std::atomic<uint32_t> ref{0}; // Increment when a task is enqueued, decrement when a task finishes.
+		void *userData = nullptr;
 	};
 
 	struct Worker
 	{
-		std::thread *thread = nullptr;
+		std::thread thread;
 		std::mutex mutex;
 		std::condition_variable cv;
-		std::atomic<bool> wakeup;
+		bool wakeup = false;
 	};
 
-	TaskGroup *m_groups;
+	TaskGroup *m_groups = nullptr;
 	Array<Worker> m_workers;
-	std::atomic<bool> m_shutdown;
-	uint32_t m_maxGroups;
+	std::atomic<bool> m_shutdown{false};
+	uint32_t m_maxGroups = 0;
 	static thread_local uint32_t m_threadIndex;
+
+	static bool takeTask(TaskGroup &group, Task &task)
+	{
+		if (group.ref == 0)
+			return false;
+		std::lock_guard<Spinlock> lock(group.queueLock);
+		if (group.ref == 0 || group.queueHead == group.queue.size())
+			return false;
+		// Copy before unlocking: AddMesh can grow the queue while this task runs.
+		task = group.queue[group.queueHead++];
+		return true;
+	}
 
 	static void workerThread(TaskScheduler *scheduler, Worker *worker, uint32_t threadIndex)
 	{
 		m_threadIndex = threadIndex;
 		std::unique_lock<std::mutex> lock(worker->mutex);
 		for (;;) {
-			worker->cv.wait(lock, [=]{ return worker->wakeup.load(); });
+			worker->cv.wait(lock, [=]{ return worker->wakeup; });
 			worker->wakeup = false;
+			lock.unlock();
 			for (;;) {
 				if (scheduler->m_shutdown)
 					return;
 				// Look for a task in any of the groups and run it.
 				TaskGroup *group = nullptr;
-				Task *task = nullptr;
+				Task task{};
 				for (uint32_t i = 0; i < scheduler->m_maxGroups; i++) {
 					group = &scheduler->m_groups[i];
-					if (group->free || group->ref == 0)
-						continue;
-					group->queueLock.lock();
-					if (group->queueHead < group->queue.size()) {
-						task = &group->queue[group->queueHead++];
-						group->queueLock.unlock();
+					if (takeTask(*group, task))
 						break;
-					}
-					group->queueLock.unlock();
 				}
-				if (!task)
+				if (!task.func)
 					break;
-				task->func(group->userData, task->userData);
+				task.func(group->userData, task.userData);
 				group->ref--;
 			}
+			lock.lock();
 		}
 	}
 };
@@ -3310,6 +3726,8 @@ public:
 			destroyGroup({ i });
 	}
 
+	bool init() { return true; }
+
 	uint32_t threadCount() const
 	{
 		return 1;
@@ -3317,26 +3735,34 @@ public:
 
 	TaskGroupHandle createTaskGroup(void *userData = nullptr, uint32_t reserveSize = 0)
 	{
-		TaskGroup *group = XA_NEW(MemTag::Default, TaskGroup);
-		group->queue.reserve(reserveSize);
+		void *storage = XA_ALLOC(MemTag::Default, TaskGroup);
+		if (!storage)
+			return { UINT32_MAX, userData };
+		TaskGroup *group = new (storage) TaskGroup();
+		if (!group->queue.reserve(reserveSize) || !m_groups.tryPushBack(group)) {
+			group->~TaskGroup();
+			XA_FREE(group);
+			return { UINT32_MAX, userData };
+		}
 		group->userData = userData;
-		m_groups.push_back(group);
-		TaskGroupHandle handle;
-		handle.value = m_groups.size() - 1;
-		return handle;
+		return { m_groups.size() - 1, userData };
 	}
 
-	void run(TaskGroupHandle handle, Task task)
+	void run(TaskGroupHandle handle, const Task &task)
 	{
-		m_groups[handle.value]->queue.push_back(task);
+		if (!tryRun(handle, task))
+			task.func(handle.userData, task.userData);
+	}
+
+	bool tryRun(TaskGroupHandle handle, const Task &task)
+	{
+		return handle.value != UINT32_MAX && m_groups[handle.value]->queue.tryPushBack(task);
 	}
 
 	void wait(TaskGroupHandle *handle)
 	{
-		if (handle->value == UINT32_MAX) {
-			XA_DEBUG_ASSERT(false);
+		if (handle->value == UINT32_MAX)
 			return;
-		}
 		TaskGroup *group = m_groups[handle->value];
 		for (uint32_t i = 0; i < group->queue.size(); i++)
 			group->queue[i].func(group->userData, group->queue[i].userData);
@@ -3459,11 +3885,11 @@ struct Triangulator
 {
 	// This is doing a simple ear-clipping algorithm that skips invalid triangles. Ideally, we should
 	// also sort the ears by angle, start with the ones that have the smallest angle and proceed in order.
-	void triangulatePolygon(ConstArrayView<Vector3> vertices, ConstArrayView<uint32_t> inputIndices, Array<uint32_t> &outputIndices)
+	bool triangulatePolygon(ConstArrayView<Vector3> vertices, ConstArrayView<uint32_t> inputIndices, Array<uint32_t> &outputIndices)
 	{
-		m_polygonVertices.clear();
-		m_polygonVertices.reserve(inputIndices.length);
 		outputIndices.clear();
+		if (!outputIndices.reserve((inputIndices.length - 2) * 3))
+			return false;
 		if (inputIndices.length == 3) {
 			// Simple case for triangles.
 			outputIndices.push_back(inputIndices[0]);
@@ -3479,16 +3905,15 @@ struct Triangulator
 			basis.tangent = basis.computeTangent(basis.normal);
 			basis.bitangent = basis.computeBitangent(basis.normal, basis.tangent);
 			const uint32_t edgeCount = inputIndices.length;
+			m_polygonVertices.clear();
 			m_polygonPoints.clear();
-			m_polygonPoints.reserve(edgeCount);
-			m_polygonAngles.clear();
-			m_polygonAngles.reserve(edgeCount);
+			if (!m_polygonVertices.reserve(edgeCount) || !m_polygonPoints.reserve(edgeCount))
+				return false;
 			for (uint32_t i = 0; i < inputIndices.length; i++) {
 				m_polygonVertices.push_back(inputIndices[i]);
 				const Vector3 &pos = vertices[inputIndices[i]];
 				m_polygonPoints.push_back(Vector2(dot(basis.tangent, pos), dot(basis.bitangent, pos)));
 			}
-			m_polygonAngles.resize(edgeCount);
 			while (m_polygonVertices.size() > 2) {
 				const uint32_t size = m_polygonVertices.size();
 				// Update polygon angles. @@ Update only those that have changed.
@@ -3507,7 +3932,6 @@ struct Triangulator
 					float area = triangleArea(p0, p1, p2);
 					if (area < 0.0f)
 						angle = kPi2 - angle;
-					m_polygonAngles[i1] = angle;
 					if (angle < minAngle || !bestIsValid) {
 						// Make sure this is a valid ear, if not, skip this point.
 						bool valid = true;
@@ -3536,9 +3960,9 @@ struct Triangulator
 				outputIndices.push_back(m_polygonVertices[i2]);
 				m_polygonVertices.removeAt(i1);
 				m_polygonPoints.removeAt(i1);
-				m_polygonAngles.removeAt(i1);
 			}
 		}
+		return true;
 	}
 
 private:
@@ -3547,8 +3971,7 @@ private:
 		return triangleArea(a, b, p) >= kAreaEpsilon && triangleArea(b, c, p) >= kAreaEpsilon && triangleArea(c, a, p) >= kAreaEpsilon;
 	}
 
-	Array<int> m_polygonVertices;
-	Array<float> m_polygonAngles;
+	Array<uint32_t> m_polygonVertices;
 	Array<Vector2> m_polygonPoints;
 };
 
@@ -7885,10 +8308,8 @@ public:
 	uint32_t chartGroupCount(uint32_t mesh) const { return m_meshChartGroups[mesh].size(); }
 	const ChartGroup *chartGroupAt(uint32_t mesh, uint32_t group) const { return m_meshChartGroups[mesh][group]; }
 
-	void addMesh(const Mesh *mesh)
-	{
-		m_meshes.push_back(mesh);
-	}
+	bool addMesh(const Mesh *mesh) { return m_meshes.tryPushBack(mesh); }
+	void removeLastMesh() { m_meshes.pop_back(); }
 
 	bool computeCharts(TaskScheduler *taskScheduler, const ChartOptions &options, ProgressFunc progressFunc, void *progressUserData)
 	{
@@ -7976,36 +8397,74 @@ namespace pack {
 class AtlasImage
 {
 public:
-	AtlasImage(uint32_t width, uint32_t height) : m_width(width), m_height(height)
+	AtlasImage(uint32_t width, uint32_t height) : m_width(0), m_height(0), m_failed(false)
 	{
-		m_data.resize(m_width * m_height);
-		memset(m_data.data(), 0, sizeof(uint32_t) * m_data.size());
+		if (!resize(width, height))
+			m_failed = true;
 	}
 
-	void resize(uint32_t width, uint32_t height)
+	bool failed() const { return m_failed; }
+
+	bool resize(uint32_t width, uint32_t height)
 	{
+		uint32_t pixelCount;
+		if (!checkedMulU32(width, height, &pixelCount)) {
+			m_failed = true;
+			return false;
+		}
 		Array<uint32_t> data;
-		data.resize(width * height);
-		memset(data.data(), 0, sizeof(uint32_t) * data.size());
-		for (uint32_t y = 0; y < min(m_height, height); y++)
-			memcpy(&data[y * width], &m_data[y * m_width], min(m_width, width) * sizeof(uint32_t));
+		if (!data.resize(pixelCount)) {
+			m_failed = true;
+			return false;
+		}
+		size_t byteCount;
+		if (!checkedMulSize(data.size(), sizeof(uint32_t), &byteCount)) {
+			m_failed = true;
+			return false;
+		}
+		if (byteCount > 0)
+			memset(data.data(), 0, byteCount);
+		const uint32_t copyHeight = min(m_height, height);
+		const uint32_t copyWidth = min(m_width, width);
+		if (copyHeight > 0 && copyWidth > 0 && !m_failed) {
+			size_t rowBytes;
+			if (!checkedMulSize(copyWidth, sizeof(uint32_t), &rowBytes)) {
+				m_failed = true;
+				return false;
+			}
+			for (uint32_t y = 0; y < copyHeight; y++) {
+				const size_t dstOffset = static_cast<size_t>(y) * width;
+				const size_t srcOffset = static_cast<size_t>(y) * m_width;
+				if (dstOffset + copyWidth > data.size() || srcOffset + copyWidth > m_data.size()) {
+					m_failed = true;
+					return false;
+				}
+				memcpy(&data[static_cast<uint32_t>(dstOffset)], &m_data[static_cast<uint32_t>(srcOffset)], rowBytes);
+			}
+		}
+		data.moveTo(m_data);
 		m_width = width;
 		m_height = height;
-		data.moveTo(m_data);
+		m_failed = false;
+		return true;
 	}
 
 	void addChart(uint32_t chartIndex, const BitImage *image, const BitImage *imageBilinear, const BitImage *imagePadding, int atlas_w, int atlas_h, int offset_x, int offset_y)
 	{
+		if (m_failed || !image)
+			return;
 		const int w = image->width();
 		const int h = image->height();
 		for (int y = 0; y < h; y++) {
 			const int yy = y + offset_y;
-			if (yy < 0)
+			if (yy < 0 || yy >= static_cast<int>(m_height))
 				continue;
 			for (int x = 0; x < w; x++) {
 				const int xx = x + offset_x;
-				if (xx >= 0 && xx < atlas_w && yy < atlas_h) {
-					const uint32_t dataOffset = xx + yy * m_width;
+				if (xx >= 0 && xx < atlas_w && yy < atlas_h && xx < static_cast<int>(m_width)) {
+					const uint32_t dataOffset = static_cast<uint32_t>(static_cast<size_t>(xx) + static_cast<size_t>(yy) * m_width);
+					if (dataOffset >= m_data.size())
+						continue;
 					if (image->get(x, y)) {
 						XA_DEBUG_ASSERT(m_data[dataOffset] == 0);
 						m_data[dataOffset] = chartIndex | kImageHasChartIndexBit;
@@ -8021,10 +8480,17 @@ public:
 		}
 	}
 
-	void copyTo(uint32_t *dest, uint32_t destWidth, uint32_t destHeight, int padding) const
+	bool copyTo(uint32_t *dest, uint32_t destWidth, uint32_t destHeight, uint32_t padding) const
 	{
-		for (uint32_t y = 0; y < destHeight; y++)
-			memcpy(&dest[y * destWidth], &m_data[padding + (y + padding) * m_width], destWidth * sizeof(uint32_t));
+		if (m_failed || padding > m_width || padding > m_height ||
+			destWidth > m_width - padding || destHeight > m_height - padding)
+			return false;
+		const size_t copyBytes = static_cast<size_t>(destWidth) * sizeof(uint32_t);
+		for (uint32_t y = 0; y < destHeight; y++) {
+			const size_t srcOffset = static_cast<size_t>(y + padding) * m_width + padding;
+			memcpy(dest + static_cast<size_t>(y) * destWidth, m_data.data() + srcOffset, copyBytes);
+		}
+		return true;
 	}
 
 #if XA_DEBUG_EXPORT_ATLAS_IMAGES
@@ -8068,6 +8534,7 @@ public:
 
 private:
 	uint32_t m_width, m_height;
+	bool m_failed;
 	Array<uint32_t> m_data;
 };
 
@@ -8285,7 +8752,15 @@ struct Atlas
 		}
 		// Estimate resolution and/or texels per unit if not specified.
 		m_texelsPerUnit = options.texelsPerUnit;
-		uint32_t resolution = options.resolution > 0 ? options.resolution + options.padding * 2 : 0;
+		uint32_t resolution = 0;
+		if (options.resolution > 0) {
+			const uint64_t paddedResolution = static_cast<uint64_t>(options.resolution) + static_cast<uint64_t>(options.padding) * 2ull;
+			if (paddedResolution > UINT32_MAX) {
+				XA_PRINT_WARNING("PackCharts: resolution and padding overflow.\n");
+				return false;
+			}
+			resolution = static_cast<uint32_t>(paddedResolution);
+		}
 		const uint32_t maxResolution = m_texelsPerUnit > 0.0f ? resolution : 0;
 		if (resolution <= 0 || m_texelsPerUnit <= 0) {
 			if (resolution <= 0 && m_texelsPerUnit <= 0)
@@ -8301,9 +8776,13 @@ struct Atlas
 			if (m_texelsPerUnit <= 0) {
 				// Estimate a suitable texelsPerUnit to fit the given resolution.
 				const float texelCount = max(1.0f, meshArea / 0.75f); // Assume 75% utilization.
-				m_texelsPerUnit = sqrtf((resolution * resolution) / texelCount);
+				m_texelsPerUnit = sqrtf((static_cast<float>(resolution) * static_cast<float>(resolution)) / texelCount);
 				XA_PRINT("   Estimating texelsPerUnit as %g\n", m_texelsPerUnit);
 			}
+		}
+		if (resolution == 0 || !BitImage::isValidSize(resolution, resolution)) {
+			XA_PRINT_WARNING("PackCharts: atlas resolution is too large.\n");
+			return false;
 		}
 		Array<float> chartOrderArray;
 		chartOrderArray.resize(chartCount);
@@ -8437,13 +8916,21 @@ struct Atlas
 			XA_PROFILE_START(packChartsRasterize)
 			// Resize and clear (discard = true) chart images.
 			// Leave room for padding at extents.
-			chartImage.resize(ftoi_ceil(chartExtents[c].x) + options.padding, ftoi_ceil(chartExtents[c].y) + options.padding, true);
-			if (options.rotateCharts)
-				chartImageRotated.resize(chartImage.height(), chartImage.width(), true);
-			if (options.bilinear) {
-				chartImageBilinear.resize(chartImage.width(), chartImage.height(), true);
-				if (options.rotateCharts)
-					chartImageBilinearRotated.resize(chartImage.height(), chartImage.width(), true);
+			const int chartImageWidth = ftoi_ceil(chartExtents[c].x);
+			const int chartImageHeight = ftoi_ceil(chartExtents[c].y);
+			const uint64_t paddedWidth = static_cast<uint64_t>(chartImageWidth < 0 ? 0 : chartImageWidth) + options.padding;
+			const uint64_t paddedHeight = static_cast<uint64_t>(chartImageHeight < 0 ? 0 : chartImageHeight) + options.padding;
+			if (chartImageWidth < 0 || chartImageHeight < 0 || paddedWidth > UINT32_MAX || paddedHeight > UINT32_MAX ||
+				!chartImage.resize(static_cast<uint32_t>(paddedWidth), static_cast<uint32_t>(paddedHeight), true) ||
+				(options.rotateCharts && !chartImageRotated.resize(chartImage.height(), chartImage.width(), true)) ||
+				(options.bilinear && !chartImageBilinear.resize(chartImage.width(), chartImage.height(), true)) ||
+				(options.bilinear && options.rotateCharts && !chartImageBilinearRotated.resize(chartImage.height(), chartImage.width(), true))) {
+				XA_PRINT_WARNING("PackCharts: chart image is too large.\n");
+				return false;
+			}
+			if (chartImage.failed() || (options.rotateCharts && chartImageRotated.failed())) {
+				XA_PRINT_WARNING("PackCharts: chart image allocation failed.\n");
+				return false;
 			}
 			// Rasterize chart faces.
 			const uint32_t faceCount = chart->indices.length / 3;
@@ -8456,24 +8943,33 @@ struct Atlas
 				args.chartBitImageRotated = options.rotateCharts ? &chartImageRotated : nullptr;
 				raster::drawTriangle(Vector2((float)chartImage.width(), (float)chartImage.height()), vertices, drawTriangleCallback, &args);
 			}
+			if (chartImage.failed() || (options.rotateCharts && chartImageRotated.failed())) {
+				XA_PRINT_WARNING("PackCharts: chart rasterization failed.\n");
+				return false;
+			}
 			// Expand chart by pixels sampled by bilinear interpolation.
-			if (options.bilinear)
+			if (options.bilinear) {
 				bilinearExpand(chart, &chartImage, &chartImageBilinear, options.rotateCharts ? &chartImageBilinearRotated : nullptr, boundaryEdgeGrid);
+				if (chartImageBilinear.failed() || (options.rotateCharts && chartImageBilinearRotated.failed())) {
+					XA_PRINT_WARNING("PackCharts: bilinear chart expansion failed.\n");
+					return false;
+				}
+			}
 			// Expand chart by padding pixels (dilation).
 			if (options.padding > 0) {
 				// Copy into the same BitImage instances for every chart to avoid reallocating BitImage buffers (largest chart is packed first).
 				XA_PROFILE_START(packChartsDilate)
-				if (options.bilinear)
-					chartImageBilinear.copyTo(chartImagePadding);
-				else
-					chartImage.copyTo(chartImagePadding);
-				chartImagePadding.dilate(options.padding);
+				const bool copied = options.bilinear ? chartImageBilinear.copyTo(chartImagePadding) : chartImage.copyTo(chartImagePadding);
+				if (!copied || !chartImagePadding.dilate(options.padding)) {
+					XA_PRINT_WARNING("PackCharts: chart padding dilation failed.\n");
+					return false;
+				}
 				if (options.rotateCharts) {
-					if (options.bilinear)
-						chartImageBilinearRotated.copyTo(chartImagePaddingRotated);
-					else
-						chartImageRotated.copyTo(chartImagePaddingRotated);
-					chartImagePaddingRotated.dilate(options.padding);
+					const bool copiedRotated = options.bilinear ? chartImageBilinearRotated.copyTo(chartImagePaddingRotated) : chartImageRotated.copyTo(chartImagePaddingRotated);
+					if (!copiedRotated || !chartImagePaddingRotated.dilate(options.padding)) {
+						XA_PRINT_WARNING("PackCharts: rotated chart padding dilation failed.\n");
+						return false;
+					}
 				}
 				XA_PROFILE_END(packChartsDilate)
 			}
@@ -8510,16 +9006,48 @@ struct Atlas
 #endif
 				if (currentAtlas + 1 > m_bitImages.size()) {
 					// Chart doesn't fit in the current bitImage, create a new one.
-					BitImage *bi = XA_NEW_ARGS(MemTag::Default, BitImage, resolution, resolution);
-					m_bitImages.push_back(bi);
-					atlasSizes.push_back(Vector2i(0, 0));
+					void *bitImageMem = XA_ALLOC(MemTag::Default, BitImage);
+					if (!bitImageMem) {
+						XA_PRINT_WARNING("PackCharts: failed to allocate atlas image.\n");
+						return false;
+					}
+					BitImage *bi = new (bitImageMem) BitImage(resolution, resolution);
+					if (bi->failed()) {
+						bi->~BitImage();
+						XA_FREE(bi);
+						XA_PRINT_WARNING("PackCharts: atlas image allocation failed.\n");
+						return false;
+					}
+					if (!m_bitImages.push_back(bi)) {
+						bi->~BitImage();
+						XA_FREE(bi);
+						return false;
+					}
+					if (!atlasSizes.push_back(Vector2i(0, 0))) {
+						m_bitImages.pop_back();
+						bi->~BitImage();
+						XA_FREE(bi);
+						return false;
+					}
 #if XA_DEBUG
 					firstChartInBitImage = true;
 #endif
-					if (createImage)
-						m_atlasImages.push_back(XA_NEW_ARGS(MemTag::Default, AtlasImage, resolution, resolution));
+					if (createImage) {
+						void *atlasImageMem = XA_ALLOC(MemTag::Default, AtlasImage);
+						if (!atlasImageMem) {
+							XA_PRINT_WARNING("PackCharts: failed to allocate debug atlas image.\n");
+							return false;
+						}
+						AtlasImage *atlasImage = new (atlasImageMem) AtlasImage(resolution, resolution);
+						if (atlasImage->failed() || !m_atlasImages.push_back(atlasImage)) {
+							atlasImage->~AtlasImage();
+							XA_FREE(atlasImage);
+							return false;
+						}
+					}
 					// Start positions are per-atlas, so create a new one of those too.
-					chartStartPositions.push_back(Vector2i(0, 0));
+					if (!chartStartPositions.push_back(Vector2i(0, 0)))
+						return false;
 				}
 				XA_PROFILE_START(packChartsFindLocation)
 				const bool foundLocation = findChartLocation(options, chartStartPositions[currentAtlas], m_bitImages[currentAtlas], chartImageToPack, chartImageToPackRotated, atlasSizes[currentAtlas].x, atlasSizes[currentAtlas].y, &best_x, &best_y, &best_cw, &best_ch, &best_r, maxResolution);
@@ -8554,9 +9082,16 @@ struct Atlas
 				const uint32_t w = (uint32_t)atlasSizes[currentAtlas].x;
 				const uint32_t h = (uint32_t)atlasSizes[currentAtlas].y;
 				if (w > m_bitImages[0]->width() || h > m_bitImages[0]->height()) {
-					m_bitImages[0]->resize(nextPowerOfTwo(w), nextPowerOfTwo(h), false);
-					if (createImage)
-						m_atlasImages[0]->resize(m_bitImages[0]->width(), m_bitImages[0]->height());
+					uint32_t newWidth = 0, newHeight = 0;
+					if (!checkedNextPowerOfTwo(w, &newWidth) || !checkedNextPowerOfTwo(h, &newHeight) ||
+						!m_bitImages[0]->resize(newWidth, newHeight, false)) {
+						XA_PRINT_WARNING("PackCharts: atlas image resize failed.\n");
+						return false;
+					}
+					if (createImage && (m_atlasImages.isEmpty() || !m_atlasImages[0]->resize(m_bitImages[0]->width(), m_bitImages[0]->height()))) {
+						XA_PRINT_WARNING("PackCharts: atlas debug image resize failed.\n");
+						return false;
+					}
 				}
 			} else {
 				XA_DEBUG_ASSERT(atlasSizes[currentAtlas].x <= (int)maxResolution);
@@ -8615,7 +9150,8 @@ struct Atlas
 			m_width = m_height = maxResolution - (int)options.padding * 2;
 		}
 		XA_PRINT("   %dx%d resolution\n", m_width, m_height);
-		m_utilization.resize(m_bitImages.size());
+		if (!m_utilization.resize(m_bitImages.size()))
+			return false;
 		for (uint32_t i = 0; i < m_utilization.size(); i++) {
 			if (m_width == 0 || m_height == 0)
 				m_utilization[i] = 0.0f;
@@ -8625,7 +9161,7 @@ struct Atlas
 					for (uint32_t x = 0; x < m_width; x++)
 						count += m_bitImages[i]->get(x, y);
 				}
-				m_utilization[i] = float(count) / (m_width * m_height);
+				m_utilization[i] = static_cast<float>(count) / (static_cast<double>(m_width) * static_cast<double>(m_height));
 			}
 			if (m_utilization.size() > 1) {
 				XA_PRINT("   %u: %f%% utilization\n", i, m_utilization[i] * 100.0f);
@@ -8877,7 +9413,7 @@ struct MeshPolygonMapping
 
 struct Context
 {
-	Atlas atlas;
+	Atlas atlas{};
 	internal::Progress *addMeshProgress = nullptr;
 	internal::TaskGroupHandle addMeshTaskGroup;
 	internal::param::Atlas paramAtlas;
@@ -8893,43 +9429,51 @@ struct Context
 
 Atlas *Create()
 {
-	Context *ctx = XA_NEW(internal::MemTag::Default, Context);
-	memset(&ctx->atlas, 0, sizeof(Atlas));
-	ctx->taskScheduler = XA_NEW(internal::MemTag::Default, internal::TaskScheduler);
+	void *contextStorage = XA_ALLOC(internal::MemTag::Default, Context);
+	if (!contextStorage)
+		return nullptr;
+	void *schedulerStorage = XA_ALLOC(internal::MemTag::Default, internal::TaskScheduler);
+	if (!schedulerStorage) {
+		XA_FREE(contextStorage);
+		return nullptr;
+	}
+	auto *scheduler = new (schedulerStorage) internal::TaskScheduler();
+	if (!scheduler->init()) {
+		scheduler->~TaskScheduler();
+		XA_FREE(scheduler);
+		XA_FREE(contextStorage);
+		return nullptr;
+	}
+	auto *ctx = new (contextStorage) Context();
+	ctx->taskScheduler = scheduler;
 	return &ctx->atlas;
 }
 
-static void DestroyOutputMeshes(Context *ctx)
+static void ClearOutput(Atlas &atlas)
 {
-	if (!ctx->atlas.meshes)
-		return;
-	for (int i = 0; i < (int)ctx->atlas.meshCount; i++) {
-		Mesh &mesh = ctx->atlas.meshes[i];
-		if (mesh.chartArray) {
-			for (uint32_t j = 0; j < mesh.chartCount; j++) {
-				if (mesh.chartArray[j].faceArray)
+	if (atlas.meshes) {
+		for (uint32_t i = 0; i < atlas.meshCount; i++) {
+			Mesh &mesh = atlas.meshes[i];
+			if (mesh.chartArray) {
+				for (uint32_t j = 0; j < mesh.chartCount; j++)
 					XA_FREE(mesh.chartArray[j].faceArray);
+				XA_FREE(mesh.chartArray);
 			}
-			XA_FREE(mesh.chartArray);
-		}
-		if (mesh.vertexArray)
 			XA_FREE(mesh.vertexArray);
-		if (mesh.indexArray)
 			XA_FREE(mesh.indexArray);
+		}
+		XA_FREE(atlas.meshes);
 	}
-	XA_FREE(ctx->atlas.meshes);
-	ctx->atlas.meshes = nullptr;
+	XA_FREE(atlas.utilization);
+	XA_FREE(atlas.image);
+	atlas = {};
 }
 
 void Destroy(Atlas *atlas)
 {
 	XA_DEBUG_ASSERT(atlas);
 	Context *ctx = (Context *)atlas;
-	if (atlas->utilization)
-		XA_FREE(atlas->utilization);
-	if (atlas->image)
-		XA_FREE(atlas->image);
-	DestroyOutputMeshes(ctx);
+	ClearOutput(*atlas);
 	if (ctx->addMeshProgress) {
 		ctx->addMeshProgress->cancel = true;
 		AddMeshJoin(atlas); // frees addMeshProgress
@@ -8994,21 +9538,37 @@ static internal::Vector3 DecodePosition(const MeshDecl &meshDecl, uint32_t index
 {
 	XA_DEBUG_ASSERT(meshDecl.vertexPositionData);
 	XA_DEBUG_ASSERT(meshDecl.vertexPositionStride > 0);
-	return *((const internal::Vector3 *)&((const uint8_t *)meshDecl.vertexPositionData)[meshDecl.vertexPositionStride * index]);
+	return *((const internal::Vector3 *)&((const uint8_t *)meshDecl.vertexPositionData)[static_cast<size_t>(meshDecl.vertexPositionStride) * index]);
 }
 
 static internal::Vector3 DecodeNormal(const MeshDecl &meshDecl, uint32_t index)
 {
 	XA_DEBUG_ASSERT(meshDecl.vertexNormalData);
 	XA_DEBUG_ASSERT(meshDecl.vertexNormalStride > 0);
-	return *((const internal::Vector3 *)&((const uint8_t *)meshDecl.vertexNormalData)[meshDecl.vertexNormalStride * index]);
+	return *((const internal::Vector3 *)&((const uint8_t *)meshDecl.vertexNormalData)[static_cast<size_t>(meshDecl.vertexNormalStride) * index]);
 }
 
 static internal::Vector2 DecodeUv(const MeshDecl &meshDecl, uint32_t index)
 {
 	XA_DEBUG_ASSERT(meshDecl.vertexUvData);
 	XA_DEBUG_ASSERT(meshDecl.vertexUvStride > 0);
-	return *((const internal::Vector2 *)&((const uint8_t *)meshDecl.vertexUvData)[meshDecl.vertexUvStride * index]);
+	return *((const internal::Vector2 *)&((const uint8_t *)meshDecl.vertexUvData)[static_cast<size_t>(meshDecl.vertexUvStride) * index]);
+}
+
+static bool QueueMesh(Context *ctx, internal::Mesh *mesh, uint32_t meshCountHint)
+{
+	const uint32_t meshCount = internal::max(ctx->meshes.size(), meshCountHint);
+	if (!ctx->addMeshProgress) {
+		void *storage = XA_ALLOC(internal::MemTag::Default, internal::Progress);
+		if (!storage)
+			return false;
+		ctx->addMeshProgress = new (storage) internal::Progress(
+			ProgressCategory::AddMesh, ctx->progressFunc, ctx->progressUserData, meshCount);
+		ctx->addMeshTaskGroup = ctx->taskScheduler->createTaskGroup(ctx);
+	} else {
+		ctx->addMeshProgress->setMaxValue(meshCount);
+	}
+	return ctx->taskScheduler->tryRun(ctx->addMeshTaskGroup, { runAddMeshTask, mesh });
 }
 
 static uint32_t DecodeIndex(IndexFormat format, const void *indexData, int32_t offset, uint32_t i)
@@ -9035,23 +9595,46 @@ AddMeshError AddMesh(Atlas *atlas, const MeshDecl &meshDecl, uint32_t meshCountH
 	if (ctx->meshes.isEmpty())
 		internal::s_profile.addMeshRealStart = std::chrono::high_resolution_clock::now();
 #endif
-	// Don't know how many times AddMesh will be called, so progress needs to adjusted each time.
-	if (!ctx->addMeshProgress) {
-		ctx->addMeshProgress = XA_NEW_ARGS(internal::MemTag::Default, internal::Progress, ProgressCategory::AddMesh, ctx->progressFunc, ctx->progressUserData, 1);
-	}
-	else {
-		ctx->addMeshProgress->setMaxValue(internal::max(ctx->meshes.size() + 1, meshCountHint));
-	}
 	XA_PROFILE_START(addMeshCopyData)
 	const bool hasIndices = meshDecl.indexCount > 0;
+	if (meshDecl.vertexCount > 0 && !meshDecl.vertexPositionData) {
+		XA_PRINT_WARNING("AddMesh: vertexPositionData is null with non-zero vertexCount.\n");
+		return AddMeshError::Error;
+	}
+	if (hasIndices && !meshDecl.indexData) {
+		XA_PRINT_WARNING("AddMesh: indexData is null with non-zero indexCount.\n");
+		return AddMeshError::Error;
+	}
+	if (meshDecl.vertexCount > 1) {
+		size_t strideBytes;
+		if (!internal::checkedMulSize(meshDecl.vertexPositionStride, meshDecl.vertexCount - 1, &strideBytes) ||
+			(meshDecl.vertexNormalData && !internal::checkedMulSize(meshDecl.vertexNormalStride, meshDecl.vertexCount - 1, &strideBytes)) ||
+			(meshDecl.vertexUvData && !internal::checkedMulSize(meshDecl.vertexUvStride, meshDecl.vertexCount - 1, &strideBytes))) {
+			XA_PRINT_WARNING("AddMesh: vertex stride arithmetic overflow.\n");
+			return AddMeshError::Error;
+		}
+	}
 	const uint32_t indexCount = hasIndices ? meshDecl.indexCount : meshDecl.vertexCount;
 	uint32_t faceCount = indexCount / 3;
 	if (meshDecl.faceVertexCount) {
 		faceCount = meshDecl.faceCount;
 		XA_PRINT("Adding mesh %d: %u vertices, %u polygons\n", ctx->meshes.size(), meshDecl.vertexCount, faceCount);
+		const uint64_t maxFaces = hasIndices ? (static_cast<uint64_t>(meshDecl.indexCount) / 3ull)
+			: (static_cast<uint64_t>(meshDecl.vertexCount) / 3ull);
+		if (static_cast<uint64_t>(faceCount) > maxFaces) {
+			XA_PRINT_WARNING("AddMesh: faceCount exceeds index/vertex capacity.\n");
+			return AddMeshError::InvalidIndexCount;
+		}
+		uint64_t totalFaceVertices = 0;
 		for (uint32_t f = 0; f < faceCount; f++) {
-			if (meshDecl.faceVertexCount[f] < 3)
+			const uint8_t faceVertexCountValue = meshDecl.faceVertexCount[f];
+			if (faceVertexCountValue < 3)
 				return AddMeshError::InvalidFaceVertexCount;
+			totalFaceVertices += faceVertexCountValue;
+			if (hasIndices && totalFaceVertices > meshDecl.indexCount) {
+				XA_PRINT_WARNING("AddMesh: polygon vertex count exceeds indexCount.\n");
+				return AddMeshError::InvalidIndexCount;
+			}
 		}
 	} else {
 		XA_PRINT("Adding mesh %d: %u vertices, %u triangles\n", ctx->meshes.size(), meshDecl.vertexCount, faceCount);
@@ -9064,7 +9647,30 @@ AddMeshError AddMesh(Atlas *atlas, const MeshDecl &meshDecl, uint32_t meshCountH
 		meshFlags |= internal::MeshFlags::HasNormals;
 	if (meshDecl.faceMaterialData)
 		meshFlags |= internal::MeshFlags::HasMaterials;
-	internal::Mesh *mesh = XA_NEW_ARGS(internal::MemTag::Mesh, internal::Mesh, meshDecl.epsilon, meshDecl.vertexCount, indexCount / 3, meshFlags, ctx->meshes.size());
+	void *meshMem = XA_ALLOC(internal::MemTag::Mesh, internal::Mesh);
+	if (!meshMem) {
+		XA_PRINT_WARNING("AddMesh: failed to allocate mesh.\n");
+		return AddMeshError::Error;
+	}
+	internal::Mesh *mesh = new (meshMem) internal::Mesh(meshDecl.epsilon, meshDecl.vertexCount, indexCount / 3, meshFlags, ctx->meshes.size());
+	MeshPolygonMapping *meshPolygonMapping = nullptr;
+	auto cleanupMesh = [&]() {
+		if (meshPolygonMapping) {
+			meshPolygonMapping->~MeshPolygonMapping();
+			XA_FREE(meshPolygonMapping);
+			meshPolygonMapping = nullptr;
+		}
+		if (mesh) {
+			mesh->~Mesh();
+			XA_FREE(mesh);
+			mesh = nullptr;
+		}
+	};
+	if (mesh->allocationFailed()) {
+		XA_PRINT_WARNING("AddMesh: mesh storage allocation failed.\n");
+		cleanupMesh();
+		return AddMeshError::Error;
+	}
 	for (uint32_t i = 0; i < meshDecl.vertexCount; i++) {
 		internal::Vector3 normal(0.0f);
 		internal::Vector2 texcoord(0.0f);
@@ -9073,15 +9679,31 @@ AddMeshError AddMesh(Atlas *atlas, const MeshDecl &meshDecl, uint32_t meshCountH
 		if (meshDecl.vertexUvData)
 			texcoord = DecodeUv(meshDecl, i);
 		mesh->addVertex(DecodePosition(meshDecl, i), normal, texcoord);
+		if (mesh->allocationFailed()) {
+			XA_PRINT_WARNING("AddMesh: vertex storage allocation failed.\n");
+			cleanupMesh();
+			return AddMeshError::Error;
+		}
 	}
-	MeshPolygonMapping *meshPolygonMapping = nullptr;
 	if (meshDecl.faceVertexCount) {
-		meshPolygonMapping = XA_NEW(internal::MemTag::Default, MeshPolygonMapping);
+		void *mappingMem = XA_ALLOC(internal::MemTag::Default, MeshPolygonMapping);
+		if (!mappingMem) {
+			XA_PRINT_WARNING("AddMesh: failed to allocate polygon mapping.\n");
+			cleanupMesh();
+			return AddMeshError::Error;
+		}
+		meshPolygonMapping = new (mappingMem) MeshPolygonMapping();
 		// Copy MeshDecl::faceVertexCount so it can be used later when building output meshes.
-		meshPolygonMapping->faceVertexCount.copyFrom(meshDecl.faceVertexCount, meshDecl.faceCount);
-		// There should be at least as many triangles as polygons.
-		meshPolygonMapping->triangleToPolygonMap.reserve(meshDecl.faceCount);
-		meshPolygonMapping->triangleToPolygonIndicesMap.reserve(meshDecl.indexCount);
+		if (!meshPolygonMapping->faceVertexCount.copyFrom(meshDecl.faceVertexCount, meshDecl.faceCount) ||
+			!meshPolygonMapping->triangleToPolygonMap.reserve(meshDecl.faceCount) ||
+			!meshPolygonMapping->triangleToPolygonIndicesMap.reserve(meshDecl.indexCount) ||
+			meshPolygonMapping->faceVertexCount.failed() ||
+			meshPolygonMapping->triangleToPolygonMap.failed() ||
+			meshPolygonMapping->triangleToPolygonIndicesMap.failed()) {
+			XA_PRINT_WARNING("AddMesh: polygon mapping allocation failed.\n");
+			cleanupMesh();
+			return AddMeshError::Error;
+		}
 	}
 	const uint32_t kMaxWarnings = 50;
 	uint32_t warningCount = 0;
@@ -9093,15 +9715,24 @@ AddMeshError AddMesh(Atlas *atlas, const MeshDecl &meshDecl, uint32_t meshCountH
 		uint32_t polygon[UINT8_MAX];
 		for (uint32_t i = 0; i < faceVertexCount; i++) {
 			if (hasIndices) {
-				polygon[i] = DecodeIndex(meshDecl.indexFormat, meshDecl.indexData, meshDecl.indexOffset, face * faceVertexCount + i);
+				const uint64_t indexPosition = static_cast<uint64_t>(face) * faceVertexCount + i;
+				if (indexPosition >= meshDecl.indexCount) {
+					cleanupMesh();
+					return AddMeshError::InvalidIndexCount;
+				}
+				polygon[i] = DecodeIndex(meshDecl.indexFormat, meshDecl.indexData, meshDecl.indexOffset, static_cast<uint32_t>(indexPosition));
 				// Check if any index is out of range.
 				if (polygon[i] >= meshDecl.vertexCount) {
-					mesh->~Mesh();
-					XA_FREE(mesh);
+					cleanupMesh();
 					return AddMeshError::IndexOutOfRange;
 				}
 			} else {
-				polygon[i] = face * faceVertexCount + i;
+				const uint64_t generatedIndex = static_cast<uint64_t>(face) * faceVertexCount + i;
+				if (generatedIndex >= meshDecl.vertexCount) {
+					cleanupMesh();
+					return AddMeshError::IndexOutOfRange;
+				}
+				polygon[i] = static_cast<uint32_t>(generatedIndex);
 			}
 		}
 		// Ignore faces with degenerate or zero length edges.
@@ -9155,13 +9786,9 @@ AddMeshError AddMesh(Atlas *atlas, const MeshDecl &meshDecl, uint32_t meshCountH
 			}
 		}
 		// Triangulate if necessary.
-		triIndices.clear();
-		if (faceVertexCount == 3) {
-			triIndices.push_back(polygon[0]);
-			triIndices.push_back(polygon[1]);
-			triIndices.push_back(polygon[2]);
-		} else {
-			triangulator.triangulatePolygon(mesh->positions(), internal::ConstArrayView<uint32_t>(polygon, faceVertexCount), triIndices);
+		if (!triangulator.triangulatePolygon(mesh->positions(), internal::ConstArrayView<uint32_t>(polygon, faceVertexCount), triIndices)) {
+			cleanupMesh();
+			return AddMeshError::Error;
 		}
 		// Check for zero area faces.
 		if (!ignore) {
@@ -9188,27 +9815,50 @@ AddMeshError AddMesh(Atlas *atlas, const MeshDecl &meshDecl, uint32_t meshCountH
 		// Add the face(s).
 		for (uint32_t i = 0; i < triIndices.size(); i += 3) {
 			mesh->addFace(&triIndices[i], ignore, material);
-			if (meshPolygonMapping)
-				meshPolygonMapping->triangleToPolygonMap.push_back(face);
+			if (mesh->allocationFailed()) {
+				XA_PRINT_WARNING("AddMesh: face storage allocation failed.\n");
+				cleanupMesh();
+				return AddMeshError::Error;
+			}
+			if (meshPolygonMapping && !meshPolygonMapping->triangleToPolygonMap.push_back(face)) {
+				cleanupMesh();
+				return AddMeshError::Error;
+			}
 		}
 		if (meshPolygonMapping) {
-			for (uint32_t i = 0; i < triIndices.size(); i++)
-				meshPolygonMapping->triangleToPolygonIndicesMap.push_back(triIndices[i]);
+			for (uint32_t i = 0; i < triIndices.size(); i++) {
+				if (!meshPolygonMapping->triangleToPolygonIndicesMap.push_back(triIndices[i])) {
+					cleanupMesh();
+					return AddMeshError::Error;
+				}
+			}
 		}
+	}
+	if (mesh->allocationFailed() ||
+		(meshPolygonMapping && (meshPolygonMapping->triangleToPolygonMap.failed() || meshPolygonMapping->triangleToPolygonIndicesMap.failed()))) {
+		cleanupMesh();
+		return AddMeshError::Error;
 	}
 	if (warningCount > kMaxWarnings)
 		XA_PRINT("   %u additional warnings truncated\n", warningCount - kMaxWarnings);
 	XA_PROFILE_END(addMeshCopyData)
-	ctx->meshes.push_back(mesh);
-	ctx->meshPolygonMappings.push_back(meshPolygonMapping);
-	ctx->paramAtlas.addMesh(mesh);
-	if (ctx->addMeshTaskGroup.value == UINT32_MAX)
-		ctx->addMeshTaskGroup = ctx->taskScheduler->createTaskGroup(ctx);
-	internal::Task task;
-	task.userData = mesh;
-	task.func = runAddMeshTask;
-	ctx->taskScheduler->run(ctx->addMeshTaskGroup, task);
-	return AddMeshError::Success;
+	// Publish all mesh references before the worker can take ownership of the task.
+	const bool newBatch = !ctx->addMeshProgress;
+	if (ctx->meshes.tryPushBack(mesh)) {
+		if (ctx->meshPolygonMappings.tryPushBack(meshPolygonMapping)) {
+			if (ctx->paramAtlas.addMesh(mesh)) {
+				if (QueueMesh(ctx, mesh, meshCountHint))
+					return AddMeshError::Success;
+				ctx->paramAtlas.removeLastMesh();
+			}
+			ctx->meshPolygonMappings.pop_back();
+		}
+		ctx->meshes.pop_back();
+	}
+	cleanupMesh();
+	if (newBatch && ctx->addMeshProgress)
+		AddMeshJoin(atlas); // No tasks were submitted for the new batch.
+	return AddMeshError::Error;
 }
 
 void AddMeshJoin(Atlas *atlas)
@@ -9233,7 +9883,10 @@ void AddMeshJoin(Atlas *atlas)
 	} else {
 		if (!ctx->addMeshProgress)
 			return;
-		ctx->taskScheduler->wait(&ctx->addMeshTaskGroup);
+		if (ctx->addMeshTaskGroup.value != UINT32_MAX) {
+			ctx->taskScheduler->wait(&ctx->addMeshTaskGroup);
+			ctx->addMeshTaskGroup.value = UINT32_MAX;
+		}
 		ctx->addMeshProgress->~Progress();
 		XA_FREE(ctx->addMeshProgress);
 		ctx->addMeshProgress = nullptr;
@@ -9370,12 +10023,7 @@ void ComputeCharts(Atlas *atlas, ChartOptions options)
 		return;
 	}
 	// Reset atlas state. This function may be called multiple times, or again after PackCharts.
-	if (atlas->utilization)
-		XA_FREE(atlas->utilization);
-	if (atlas->image)
-		XA_FREE(atlas->image);
-	DestroyOutputMeshes(ctx);
-	memset(&ctx->atlas, 0, sizeof(Atlas));
+	ClearOutput(*atlas);
 	XA_PRINT("Computing charts\n");
 	if (!ctx->meshes.isEmpty()) {
 		if (!ctx->paramAtlas.computeCharts(ctx->taskScheduler, options, ctx->progressFunc, ctx->progressUserData)) {
@@ -9546,14 +10194,39 @@ void ComputeCharts(Atlas *atlas, ChartOptions options)
 	XA_PRINT_MEM_USAGE
 }
 
-void PackCharts(Atlas *atlas, PackOptions packOptions)
+template <typename T>
+static T *AllocateOutputArray(uint32_t count)
+{
+	size_t bytes;
+	if (!internal::checkedMulSize(count, sizeof(T), &bytes))
+		return nullptr;
+	return (T *)XA_REALLOC_SIZE(internal::MemTag::Default, nullptr, bytes);
+}
+
+static bool AllocateOutputMesh(Mesh &mesh)
+{
+	mesh.vertexArray = AllocateOutputArray<Vertex>(mesh.vertexCount);
+	if (mesh.vertexCount > 0 && !mesh.vertexArray)
+		return false;
+	mesh.indexArray = AllocateOutputArray<uint32_t>(mesh.indexCount);
+	if (mesh.indexCount > 0 && !mesh.indexArray)
+		return false;
+	mesh.chartArray = AllocateOutputArray<Chart>(mesh.chartCount);
+	if (mesh.chartCount > 0 && !mesh.chartArray)
+		return false;
+	if (mesh.chartArray)
+		memset(mesh.chartArray, 0, sizeof(Chart) * mesh.chartCount);
+	return true;
+}
+
+void PackCharts(Atlas *published, PackOptions packOptions)
 {
 	// Validate arguments and context state.
-	if (!atlas) {
+	if (!published) {
 		XA_PRINT_WARNING("PackCharts: atlas is null.\n");
 		return;
 	}
-	Context *ctx = (Context *)atlas;
+	Context *ctx = (Context *)published;
 	if (ctx->meshes.isEmpty() && ctx->uvMeshInstances.isEmpty()) {
 		XA_PRINT_WARNING("PackCharts: No meshes. Call AddMesh or AddUvMesh first.\n");
 		return;
@@ -9571,17 +10244,14 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 		XA_PRINT_WARNING("PackCharts: PackOptions::texelsPerUnit is negative.\n");
 		packOptions.texelsPerUnit = 0.0f;
 	}
-	// Cleanup atlas.
-	DestroyOutputMeshes(ctx);
-	if (atlas->utilization) {
-		XA_FREE(atlas->utilization);
-		atlas->utilization = nullptr;
-	}
-	if (atlas->image) {
-		XA_FREE(atlas->image);
-		atlas->image = nullptr;
-	}
-	atlas->meshCount = 0;
+	// Own partial allocations locally. Only publish a complete result.
+	ClearOutput(*published);
+	struct PendingOutput
+	{
+		Atlas atlas{};
+		~PendingOutput() { ClearOutput(atlas); }
+	} pending;
+	Atlas *atlas = &pending.atlas;
 	// Pack charts.
 	XA_PROFILE_START(packChartsAddCharts)
 	internal::pack::Atlas packAtlas;
@@ -9603,14 +10273,33 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 	atlas->height = packAtlas.getHeight();
 	atlas->texelsPerUnit = packAtlas.getTexelsPerUnit();
 	if (atlas->atlasCount > 0) {
-		atlas->utilization = XA_ALLOC_ARRAY(internal::MemTag::Default, float, atlas->atlasCount);
+		atlas->utilization = AllocateOutputArray<float>(atlas->atlasCount);
+		if (!atlas->utilization)
+			return;
 		for (uint32_t i = 0; i < atlas->atlasCount; i++)
 			atlas->utilization[i] = packAtlas.getUtilization(i);
 	}
-	if (packOptions.createImage) {
-		atlas->image = XA_ALLOC_ARRAY(internal::MemTag::Default, uint32_t, atlas->atlasCount * atlas->width * atlas->height);
-		for (uint32_t i = 0; i < atlas->atlasCount; i++)
-			packAtlas.getImages()[i]->copyTo(&atlas->image[atlas->width * atlas->height * i], atlas->width, atlas->height, packOptions.padding);
+	// Ignored faces still have output meshes even when there are no image pixels.
+	if (packOptions.createImage && atlas->atlasCount > 0 && atlas->width > 0 && atlas->height > 0) {
+		size_t pixelsPerAtlas = 0;
+		size_t totalPixels = 0;
+		size_t imageBytes = 0;
+		if (!internal::checkedMulSize(atlas->width, atlas->height, &pixelsPerAtlas) ||
+			!internal::checkedMulSize(atlas->atlasCount, pixelsPerAtlas, &totalPixels) ||
+			!internal::checkedMulSize(totalPixels, sizeof(uint32_t), &imageBytes)) {
+			XA_PRINT_WARNING("PackCharts: atlas image allocation size overflow.\n");
+			return;
+		}
+		atlas->image = (uint32_t *)XA_REALLOC_SIZE(internal::MemTag::Default, nullptr, imageBytes);
+		if (!atlas->image) {
+			XA_PRINT_WARNING("PackCharts: failed to allocate atlas image.\n");
+			return;
+		}
+		for (uint32_t i = 0; i < atlas->atlasCount; i++) {
+			const size_t offset = static_cast<size_t>(i) * pixelsPerAtlas;
+			if (!packAtlas.getImages()[i]->copyTo(atlas->image + offset, atlas->width, atlas->height, packOptions.padding))
+				return;
+		}
 	}
 	XA_PROFILE_PRINT_AND_RESET("   Total: ", packCharts)
 	XA_PROFILE_PRINT_AND_RESET("      Add charts (real): ", packChartsAddCharts)
@@ -9635,8 +10324,13 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 		atlas->meshCount = ctx->meshes.size();
 	else
 		atlas->meshCount = ctx->uvMeshInstances.size();
-	atlas->meshes = XA_ALLOC_ARRAY(internal::MemTag::Default, Mesh, atlas->meshCount);
-	memset(atlas->meshes, 0, sizeof(Mesh) * atlas->meshCount);
+	atlas->meshes = AllocateOutputArray<Mesh>(atlas->meshCount);
+	if (!atlas->meshes && atlas->meshCount > 0) {
+		XA_PRINT_WARNING("PackCharts: failed to allocate output meshes.\n");
+		return;
+	}
+	if (atlas->meshes)
+		memset(atlas->meshes, 0, sizeof(Mesh) * atlas->meshCount);
 	if (ctx->uvMeshInstances.isEmpty()) {
 		uint32_t chartIndex = 0;
 		for (uint32_t i = 0; i < atlas->meshCount; i++) {
@@ -9645,18 +10339,21 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 			// One polygon can have many triangles. Don't want to process the same polygon more than once when counting indices, building chart faces etc.
 			internal::BitArray polygonTouched;
 			if (meshPolygonMapping) {
-				polygonTouched.resize(meshPolygonMapping->faceVertexCount.size());
+				if (!polygonTouched.resize(meshPolygonMapping->faceVertexCount.size()))
+					return;
 				polygonTouched.zeroOutMemory();
 			}
 			// Count and alloc arrays.
 			const internal::InvalidMeshGeometry &invalid = ctx->paramAtlas.invalidMeshGeometry(i);
-			outputMesh.vertexCount += invalid.vertices().length;
-			outputMesh.indexCount += invalid.faces().length * 3;
+			outputMesh.vertexCount = invalid.vertices().length;
+			if (!internal::checkedMulU32(invalid.faces().length, 3, &outputMesh.indexCount))
+				return;
 			for (uint32_t cg = 0; cg < ctx->paramAtlas.chartGroupCount(i); cg++) {
 				const internal::param::ChartGroup *chartGroup = ctx->paramAtlas.chartGroupAt(i, cg);
 				for (uint32_t c = 0; c < chartGroup->chartCount(); c++) {
 					const internal::param::Chart *chart = chartGroup->chartAt(c);
-					outputMesh.vertexCount += chart->originalVertexCount();
+					if (!internal::checkedAddU32(outputMesh.vertexCount, chart->originalVertexCount(), &outputMesh.vertexCount))
+						return;
 					const uint32_t faceCount = chart->unifiedMesh()->faceCount();
 					if (meshPolygonMapping) {
 						// Map triangles back to polygons and count the polygon vertices.
@@ -9664,18 +10361,23 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 							const uint32_t polygon = meshPolygonMapping->triangleToPolygonMap[chart->mapFaceToSourceFace(f)];
 							if (!polygonTouched.get(polygon)) {
 								polygonTouched.set(polygon);
-								outputMesh.indexCount += meshPolygonMapping->faceVertexCount[polygon];
+								if (!internal::checkedAddU32(outputMesh.indexCount, meshPolygonMapping->faceVertexCount[polygon], &outputMesh.indexCount))
+									return;
 							}
 						}
 					} else {
-						outputMesh.indexCount += faceCount * 3;
+						uint32_t indexCount;
+						if (!internal::checkedMulU32(faceCount, 3, &indexCount) ||
+							!internal::checkedAddU32(outputMesh.indexCount, indexCount, &outputMesh.indexCount))
+							return;
 					}
 					outputMesh.chartCount++;
 				}
 			}
-			outputMesh.vertexArray = XA_ALLOC_ARRAY(internal::MemTag::Default, Vertex, outputMesh.vertexCount);
-			outputMesh.indexArray = XA_ALLOC_ARRAY(internal::MemTag::Default, uint32_t, outputMesh.indexCount);
-			outputMesh.chartArray = XA_ALLOC_ARRAY(internal::MemTag::Default, Chart, outputMesh.chartCount);
+			if (!AllocateOutputMesh(outputMesh)) {
+				XA_PRINT_WARNING("PackCharts: failed to allocate mesh arrays.\n");
+				return;
+			}
 			XA_PRINT("   Mesh %u: %u vertices, %u triangles, %u charts\n", i, outputMesh.vertexCount, outputMesh.indexCount / 3, outputMesh.chartCount);
 			// Copy mesh data.
 			uint32_t firstVertex = 0;
@@ -9768,7 +10470,9 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 							}
 						}
 						// Write polygons.
-						outputChart->faceArray = XA_ALLOC_ARRAY(internal::MemTag::Default, uint32_t, outputChart->faceCount);
+						outputChart->faceArray = AllocateOutputArray<uint32_t>(outputChart->faceCount);
+						if (outputChart->faceCount > 0 && !outputChart->faceArray)
+							return;
 						polygonTouched.zeroOutMemory();
 						uint32_t of = 0;
 						for (uint32_t f = 0; f < faceCount; f++) {
@@ -9780,7 +10484,9 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 						}
 					} else {
 						outputChart->faceCount = faceCount;
-						outputChart->faceArray = XA_ALLOC_ARRAY(internal::MemTag::Default, uint32_t, outputChart->faceCount);
+						outputChart->faceArray = AllocateOutputArray<uint32_t>(outputChart->faceCount);
+						if (outputChart->faceCount > 0 && !outputChart->faceArray)
+							return;
 						for (uint32_t f = 0; f < outputChart->faceCount; f++)
 							outputChart->faceArray[f] = chart->mapFaceToSourceFace(f);
 					}
@@ -9810,9 +10516,10 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 			outputMesh.vertexCount = mesh->texcoords.size();
 			outputMesh.indexCount = mesh->mesh->indices.size();
 			outputMesh.chartCount = mesh->mesh->charts.size();
-			outputMesh.vertexArray = XA_ALLOC_ARRAY(internal::MemTag::Default, Vertex, outputMesh.vertexCount);
-			outputMesh.indexArray = XA_ALLOC_ARRAY(internal::MemTag::Default, uint32_t, outputMesh.indexCount);
-			outputMesh.chartArray = XA_ALLOC_ARRAY(internal::MemTag::Default, Chart, outputMesh.chartCount);
+			if (!AllocateOutputMesh(outputMesh)) {
+				XA_PRINT_WARNING("PackCharts: failed to allocate mesh arrays.\n");
+				return;
+			}
 			XA_PRINT("   UV mesh %u: %u vertices, %u triangles, %u charts\n", m, outputMesh.vertexCount, outputMesh.indexCount / 3, outputMesh.chartCount);
 			// Copy mesh data.
 			// Vertices.
@@ -9833,7 +10540,8 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 				}
 			}
 			// Indices.
-			memcpy(outputMesh.indexArray, mesh->mesh->indices.data(), mesh->mesh->indices.size() * sizeof(uint32_t));
+			if (outputMesh.indexCount > 0)
+				memcpy(outputMesh.indexArray, mesh->mesh->indices.data(), outputMesh.indexCount * sizeof(uint32_t));
 			// Charts.
 			for (uint32_t c = 0; c < mesh->mesh->charts.size(); c++) {
 				Chart *outputChart = &outputMesh.chartArray[c];
@@ -9841,7 +10549,9 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 				XA_DEBUG_ASSERT(chart->atlasIndex >= 0);
 				outputChart->atlasIndex = (uint32_t)chart->atlasIndex;
 				outputChart->faceCount = chart->faces.size();
-				outputChart->faceArray = XA_ALLOC_ARRAY(internal::MemTag::Default, uint32_t, outputChart->faceCount);
+				outputChart->faceArray = AllocateOutputArray<uint32_t>(outputChart->faceCount);
+				if (outputChart->faceCount > 0 && !outputChart->faceArray)
+					return;
 				outputChart->material = chart->material;
 				for (uint32_t f = 0; f < outputChart->faceCount; f++)
 					outputChart->faceArray[f] = chart->faces[f];
@@ -9857,8 +10567,11 @@ void PackCharts(Atlas *atlas, PackOptions packOptions)
 			}
 		}
 	}
-	if (ctx->progressFunc && progress != 100)
-		ctx->progressFunc(ProgressCategory::BuildOutputMeshes, 100, ctx->progressUserData);
+	if (ctx->progressFunc && progress != 100 &&
+		!ctx->progressFunc(ProgressCategory::BuildOutputMeshes, 100, ctx->progressUserData))
+		return;
+	*published = pending.atlas;
+	pending.atlas = {};
 	XA_PROFILE_END(buildOutputMeshes)
 	XA_PROFILE_PRINT_AND_RESET("   Total: ", buildOutputMeshes)
 #if XA_PROFILE_ALLOC

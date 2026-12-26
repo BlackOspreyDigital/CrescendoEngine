@@ -196,16 +196,26 @@ namespace Crescendo {
     }
 #endif
 
-    [[maybe_unused]] static void GenerateLightmapUVs(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) {
+    void GenerateLightmapUVs(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) {
+        if (vertices.empty() || vertices.size() > std::numeric_limits<uint32_t>::max() ||
+            indices.size() > std::numeric_limits<uint32_t>::max()) {
+            std::cerr << "[Lightmapper] Skipping empty or oversized mesh." << std::endl;
+            return;
+        }
+
         xatlas::Atlas* atlas = xatlas::Create();
+        if (!atlas) {
+            std::cerr << "[Lightmapper] Failed to create xatlas context." << std::endl;
+            return;
+        }
 
         xatlas::MeshDecl meshDecl;
-        meshDecl.vertexCount = vertices.size();
+        meshDecl.vertexCount = static_cast<uint32_t>(vertices.size());
         meshDecl.vertexPositionData = &vertices[0].pos;
         meshDecl.vertexPositionStride = sizeof(Vertex);
 
-        meshDecl.indexCount = indices.size();
-        meshDecl.indexData = indices.data();
+        meshDecl.indexCount = static_cast<uint32_t>(indices.size());
+        meshDecl.indexData = indices.empty() ? nullptr : indices.data();
         meshDecl.indexFormat = xatlas::IndexFormat::UInt32;
 
         xatlas::AddMeshError error = xatlas::AddMesh(atlas, meshDecl, 1);
@@ -217,26 +227,53 @@ namespace Crescendo {
 
         xatlas::Generate(atlas);
 
-        std::vector<Vertex> newVertices;
-        std::vector<uint32_t> newIndices;
+        if (atlas->meshCount == 0 || !atlas->meshes || atlas->width == 0 || atlas->height == 0) {
+            std::cerr << "[Lightmapper] Atlas generation produced no usable output." << std::endl;
+            xatlas::Destroy(atlas);
+            return;
+        }
 
         const xatlas::Mesh& outMesh = atlas->meshes[0];
-        newVertices.resize(outMesh.vertexCount);
-        newIndices.resize(outMesh.indexCount);
-
-        for (uint32_t i = 0; i < outMesh.indexCount; i++) {
-            newIndices[i] = outMesh.indexArray[i];
+        if ((outMesh.vertexCount > 0 && !outMesh.vertexArray) ||
+            (outMesh.indexCount > 0 && !outMesh.indexArray)) {
+            std::cerr << "[Lightmapper] Atlas output arrays are missing." << std::endl;
+            xatlas::Destroy(atlas);
+            return;
         }
 
-        for (uint32_t i = 0; i < outMesh.vertexCount; i++) {
-            const xatlas::Vertex& v = outMesh.vertexArray[i];
-            newVertices[i] = vertices[v.xref]; 
-            newVertices[i].lightmapUV.x = v.uv[0] / (float)atlas->width;
-            newVertices[i].lightmapUV.y = v.uv[1] / (float)atlas->height;
-        }
+        try {
+            std::vector<Vertex> newVertices(outMesh.vertexCount);
+            std::vector<uint32_t> newIndices(outMesh.indexCount);
 
-        vertices = std::move(newVertices);
-        indices = std::move(newIndices);
+            for (uint32_t i = 0; i < outMesh.indexCount; i++) {
+                const uint32_t index = outMesh.indexArray[i];
+                if (index >= outMesh.vertexCount) {
+                    std::cerr << "[Lightmapper] Atlas output index out of range." << std::endl;
+                    xatlas::Destroy(atlas);
+                    return;
+                }
+                newIndices[i] = index;
+            }
+
+            for (uint32_t i = 0; i < outMesh.vertexCount; i++) {
+                const xatlas::Vertex& v = outMesh.vertexArray[i];
+                if (v.xref >= vertices.size()) {
+                    std::cerr << "[Lightmapper] Atlas output xref out of range." << std::endl;
+                    xatlas::Destroy(atlas);
+                    return;
+                }
+                newVertices[i] = vertices[v.xref];
+                newVertices[i].lightmapUV.x = v.uv[0] / static_cast<float>(atlas->width);
+                newVertices[i].lightmapUV.y = v.uv[1] / static_cast<float>(atlas->height);
+            }
+
+            vertices = std::move(newVertices);
+            indices = std::move(newIndices);
+        } catch (const std::exception& exception) {
+            std::cerr << "[Lightmapper] Failed to build atlas output: " << exception.what() << std::endl;
+            xatlas::Destroy(atlas);
+            return;
+        }
 
         std::cout << "[Lightmapper] Atlas generated. Size : " << atlas->width << "x" << atlas->height<< std::endl;
         xatlas::Destroy(atlas);
