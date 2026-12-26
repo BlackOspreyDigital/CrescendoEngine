@@ -32,6 +32,18 @@ set_tests_properties(crescendo_stb_image_security_test PROPERTIES
     LABELS "unit"
 )
 
+# ImGui texture allocation bounds regression coverage (display-independent).
+add_executable(crescendo_imgui_texture_bounds_test
+    imgui_texture_bounds_test.cpp
+)
+target_link_libraries(crescendo_imgui_texture_bounds_test PRIVATE Crescendo::ImGui)
+target_compile_features(crescendo_imgui_texture_bounds_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_imgui_texture_bounds_test PRIVATE -Wall)
+add_test(NAME crescendo_imgui_texture_bounds_test COMMAND crescendo_imgui_texture_bounds_test)
+set_tests_properties(crescendo_imgui_texture_bounds_test PROPERTIES
+    LABELS "unit"
+)
+
 # Miniaudio decoding/playback regression coverage (headless noDevice engine).
 add_executable(crescendo_miniaudio_audio_test
     miniaudio_audio_test.cpp

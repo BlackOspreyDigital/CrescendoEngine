@@ -2473,19 +2473,44 @@ const char* ImTextureDataGetFormatName(ImTextureFormat format)
     return "N/A";
 }
 
+static bool ImTextureDataGetBufferSize(int w, int h, int bytes_per_pixel, size_t* out_size_in_bytes)
+{
+    if (w <= 0 || h <= 0 || bytes_per_pixel <= 0)
+        return false;
+    const size_t size_max = (size_t)-1;
+    if ((size_t)w > size_max / (size_t)h)
+        return false;
+    const size_t pixel_count = (size_t)w * (size_t)h;
+    if (pixel_count > size_max / (size_t)bytes_per_pixel)
+        return false;
+    const size_t size_in_bytes = pixel_count * (size_t)bytes_per_pixel;
+    if (size_in_bytes > (size_t)INT_MAX)
+        return false;
+    *out_size_in_bytes = size_in_bytes;
+    return true;
+}
+
 void ImTextureData::Create(ImTextureFormat format, int w, int h)
 {
     IM_ASSERT(Status == ImTextureStatus_Destroyed);
     DestroyPixels();
     Format = format;
-    Status = ImTextureStatus_WantCreate;
     Width = w;
     Height = h;
     BytesPerPixel = ImTextureDataGetFormatBytesPerPixel(format);
     UseColors = false;
-    Pixels = (unsigned char*)IM_ALLOC(Width * Height * BytesPerPixel);
+    size_t size_in_bytes = 0;
+    if (!ImTextureDataGetBufferSize(w, h, BytesPerPixel, &size_in_bytes))
+    {
+        Pixels = NULL;
+        Status = ImTextureStatus_Destroyed;
+        return;
+    }
+    Status = ImTextureStatus_WantCreate;
+    Pixels = (unsigned char*)IM_ALLOC(size_in_bytes);
     IM_ASSERT(Pixels != NULL);
-    memset(Pixels, 0, Width * Height * BytesPerPixel);
+    if (Pixels != NULL)
+        memset(Pixels, 0, size_in_bytes);
     UsedRect.x = UsedRect.y = UsedRect.w = UsedRect.h = 0;
     UpdateRect.x = UpdateRect.y = (unsigned short)~0;
     UpdateRect.w = UpdateRect.h = 0;
@@ -4745,8 +4770,12 @@ static bool ImGui_ImplStbTrueType_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontC
     const bool is_visible = (x0 != x1 && y0 != y1);
     if (is_visible)
     {
-        const int w = (x1 - x0 + oversample_h - 1);
-        const int h = (y1 - y0 + oversample_v - 1);
+        const int64_t w64 = (int64_t)x1 - (int64_t)x0 + (int64_t)oversample_h - 1;
+        const int64_t h64 = (int64_t)y1 - (int64_t)y0 + (int64_t)oversample_v - 1;
+        if (w64 <= 0 || h64 <= 0 || w64 > 0xFFFF || h64 > 0xFFFF || w64 > INT_MAX / h64)
+            return false;
+        const int w = (int)w64;
+        const int h = (int)h64;
         ImFontAtlasRectId pack_id = ImFontAtlasPackAddRect(atlas, w, h);
         if (pack_id == ImFontAtlasRectId_Invalid)
         {
@@ -4759,9 +4788,10 @@ static bool ImGui_ImplStbTrueType_FontBakedLoadGlyph(ImFontAtlas* atlas, ImFontC
         // Render
         stbtt_GetGlyphBitmapBox(&bd_font_data->FontInfo, glyph_index, scale_for_raster_x, scale_for_raster_y, &x0, &y0, &x1, &y1);
         ImFontAtlasBuilder* builder = atlas->Builder;
-        builder->TempBuffer.resize(w * h * 1);
+        const size_t temp_buffer_size = (size_t)w * (size_t)h;
+        builder->TempBuffer.resize((int)temp_buffer_size);
         unsigned char* bitmap_pixels = builder->TempBuffer.Data;
-        memset(bitmap_pixels, 0, w * h * 1);
+        memset(bitmap_pixels, 0, temp_buffer_size);
 
         // Render with oversampling
         // (those functions conveniently assert if pixels are not cleared, which is another safety layer)

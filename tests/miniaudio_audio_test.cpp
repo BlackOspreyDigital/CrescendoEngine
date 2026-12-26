@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +30,44 @@ void expect(bool condition, const std::string& message) {
         std::cout << "PASS: " << message << "\n";
     }
 }
+
+thread_local size_t g_testAllocationLimit = static_cast<size_t>(-1);
+
+void* test_alloc(size_t size, void*) {
+    if (size > g_testAllocationLimit)
+        return nullptr;
+    return std::malloc(size);
+}
+
+void* test_realloc(void* ptr, size_t size, void*) {
+    if (size > g_testAllocationLimit)
+        return nullptr;
+    return std::realloc(ptr, size);
+}
+
+void test_free(void* ptr, void*) {
+    std::free(ptr);
+}
+
+ma_allocation_callbacks make_test_callbacks() {
+    ma_allocation_callbacks callbacks{};
+    callbacks.onMalloc = test_alloc;
+    callbacks.onRealloc = test_realloc;
+    callbacks.onFree = test_free;
+    return callbacks;
+}
+
+void test_node_process(ma_node*, const float**, ma_uint32*, float**, ma_uint32*) {}
+
+const ma_node_vtable g_test_node_vtable = {
+    test_node_process,
+    nullptr,
+    1,
+    1,
+    0,
+};
+
+void silent_data_callback(ma_device*, void*, const void*, ma_uint32) {}
 
 // Valid 0.10s 44.1 kHz mono 64 kbps MP3 fixture with Info/Xing header.
 const char* kMp3FixtureBase64 =
@@ -535,6 +574,107 @@ void test_malformed_metadata_and_frame_count() {
     }
 }
 
+void test_extreme_configuration_guards() {
+    ma_allocation_callbacks callbacks = make_test_callbacks();
+    const size_t limit = 32u * 1024u * 1024u;
+    auto reset_allocator = [&]() {
+        g_testAllocationLimit = limit;
+    };
+
+    // Node graph processing cache: previously wrapped the 32-bit product before allocation.
+    reset_allocator();
+    {
+        ma_node_graph_config graphConfig = ma_node_graph_config_init(2);
+        graphConfig.processingSizeInFrames = 0x80000001u;
+        ma_node_graph graph{};
+        ma_result result = ma_node_graph_init(&graphConfig, &callbacks, &graph);
+        expect(result == MA_OUT_OF_MEMORY, "extreme node-graph processing size is rejected");
+        if (result == MA_SUCCESS)
+            ma_node_graph_uninit(&graph, &callbacks);
+    }
+
+    // Invalid channel counts must be rejected before node sizing arithmetic.
+    reset_allocator();
+    {
+        ma_node_graph_config graphConfig = ma_node_graph_config_init(MA_MAX_CHANNELS + 1);
+        ma_node_graph graph{};
+        ma_result result = ma_node_graph_init(&graphConfig, &callbacks, &graph);
+        expect(result == MA_INVALID_ARGS, "node-graph channel count above MA_MAX_CHANNELS is rejected");
+        if (result == MA_SUCCESS)
+            ma_node_graph_uninit(&graph, &callbacks);
+    }
+    reset_allocator();
+    {
+        ma_node_graph_config graphConfig = ma_node_graph_config_init(2);
+        ma_node_graph graph{};
+        ma_result result = ma_node_graph_init(&graphConfig, &callbacks, &graph);
+        expect(result == MA_SUCCESS, "baseline node graph initializes for node bus validation");
+        if (result == MA_SUCCESS) {
+            ma_uint32 hugeChannels = MA_MAX_CHANNELS + 1;
+            ma_uint32 outputChannels = 2;
+            ma_node_config nodeConfig = ma_node_config_init();
+            nodeConfig.vtable = &g_test_node_vtable;
+            nodeConfig.pInputChannels = &hugeChannels;
+            nodeConfig.pOutputChannels = &outputChannels;
+            size_t heapSizeInBytes = 0;
+            result = ma_node_get_heap_size(&graph, &nodeConfig, &heapSizeInBytes);
+            expect(result == MA_INVALID_ARGS, "node bus channel count above MA_MAX_CHANNELS is rejected");
+            ma_node_graph_uninit(&graph, &callbacks);
+        }
+    }
+
+    // Engine period size flows into the node-graph processing cache.
+    reset_allocator();
+    {
+        ma_engine_config engineConfig = ma_engine_config_init();
+        engineConfig.noDevice = MA_TRUE;
+        engineConfig.channels = 2;
+        engineConfig.sampleRate = 48000;
+        engineConfig.periodSizeInFrames = 0x80000001u;
+        engineConfig.allocationCallbacks = callbacks;
+        ma_engine engine{};
+        ma_result result = ma_engine_init(&engineConfig, &engine);
+        expect(result == MA_OUT_OF_MEMORY, "extreme engine period size is rejected");
+        if (result == MA_SUCCESS)
+            ma_engine_uninit(&engine);
+    }
+
+    // Device intermediary buffer sizing for capture, playback, and duplex.
+    reset_allocator();
+    {
+        ma_context_config contextConfig = ma_context_config_init();
+        contextConfig.allocationCallbacks = callbacks;
+        ma_context context{};
+        ma_backend backend = ma_backend_null;
+        ma_result result = ma_context_init(&backend, 1, &contextConfig, &context);
+        expect(result == MA_SUCCESS, "null audio context initializes for extreme-configuration tests");
+        if (result == MA_SUCCESS) {
+            const ma_device_type types[] = {ma_device_type_playback, ma_device_type_capture, ma_device_type_duplex};
+            const char* names[] = {"playback", "capture", "duplex"};
+            for (size_t i = 0; i < 3; ++i) {
+                reset_allocator();
+                ma_device_config deviceConfig = ma_device_config_init(types[i]);
+                deviceConfig.playback.format = ma_format_f32;
+                deviceConfig.playback.channels = 2;
+                deviceConfig.capture.format = ma_format_f32;
+                deviceConfig.capture.channels = 2;
+                deviceConfig.sampleRate = 48000;
+                deviceConfig.periodSizeInFrames = 0x80000001u;
+                deviceConfig.dataCallback = silent_data_callback;
+                ma_device device{};
+                result = ma_device_init(&context, &deviceConfig, &device);
+                expect(result == MA_OUT_OF_MEMORY,
+                       std::string("extreme ") + names[i] + " device period is rejected");
+                if (result == MA_SUCCESS)
+                    ma_device_uninit(&device);
+            }
+            ma_context_uninit(&context);
+        }
+    }
+
+    g_testAllocationLimit = static_cast<size_t>(-1);
+}
+
 } // namespace
 
 int main() {
@@ -542,6 +682,7 @@ int main() {
     test_sample_rate_conversion();
     test_malformed_metadata_and_frame_count();
     test_engine_playback_looping_seeking();
+    test_extreme_configuration_guards();
 
     if (failures != 0) {
         std::cerr << failures << " miniaudio regression check(s) failed.\n";
