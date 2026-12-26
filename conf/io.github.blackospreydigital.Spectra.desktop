@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Spectra
+Comment=Crescendo Engine editor
+Exec=Spectra
+Icon=io.github.blackospreydigital.Crescendo
+StartupWMClass=io.github.blackospreydigital.Spectra
+Terminal=false
+Categories=Development;

@@ -211,6 +211,7 @@ list(FILTER CORE_SOURCES EXCLUDE REGEX "/src/(servers/interface/|IO/SceneManager
 
 if (EMSCRIPTEN)
     list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/rendering/(RenderingServer|FullscreenPresentation)\\.cpp$")
+    list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/display/CrescendoWindowIcon\\.cpp$")
     
     # Lua WebAssembly compilation
     file(GLOB LUA_SOURCES "${lua_SOURCE_DIR}/*.c")
@@ -283,6 +284,18 @@ else()
     target_compile_options(CrescendoCore PRIVATE ${_crescendo_native_compile_options})
     target_link_libraries(CrescendoCore PUBLIC SDL2::SDL2 Vulkan::Vulkan glm::glm)
     target_link_libraries(CrescendoCore PRIVATE PkgConfig::LUA KTX::ktx ${CMAKE_DL_LIBS})
+
+    # Embed the same icon we install for desktop shells so build-tree binaries
+    # and relocated SDKs can set their window icon without a resource path.
+    set(crescendo_icon "${CMAKE_CURRENT_SOURCE_DIR}/assets/icons/crescendologo.png")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${crescendo_icon}")
+    file(READ "${crescendo_icon}" crescendo_icon_hex HEX)
+    string(REGEX REPLACE "(..)" "0x\\1," crescendo_icon_bytes "${crescendo_icon_hex}")
+    set(crescendo_icon_include "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    file(CONFIGURE OUTPUT "${crescendo_icon_include}/CrescendoIconBytes.inc"
+        CONTENT "@crescendo_icon_bytes@\n" @ONLY)
+    set_source_files_properties(src/servers/display/CrescendoWindowIcon.cpp PROPERTIES
+        INCLUDE_DIRECTORIES "${crescendo_icon_include}")
 endif()
 
 target_link_libraries(CrescendoCore PUBLIC
@@ -447,6 +460,7 @@ if (NOT EMSCRIPTEN)
             src/launcher/RecentProjects.cpp
             src/launcher/SdkDiscovery.cpp
             src/IO/VirtualFileSystem.cpp
+            src/servers/display/CrescendoWindowIcon.cpp
             ${LAUNCHER_IMGUI_SOURCES}
         )
         target_include_directories(SpectraLauncher PRIVATE
@@ -559,6 +573,19 @@ if (NOT EMSCRIPTEN)
     endif()
     if (CRESCENDO_BUILD_LAUNCHER)
         install(TARGETS SpectraLauncher RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    endif()
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        foreach(app IN ITEMS Spectra SpectraLauncher)
+            if (TARGET ${app})
+                install(FILES "conf/io.github.blackospreydigital.${app}.desktop"
+                    DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+            endif()
+        endforeach()
+        if (TARGET Spectra OR TARGET SpectraLauncher)
+            install(FILES "${crescendo_icon}"
+                DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/64x64/apps"
+                RENAME "io.github.blackospreydigital.Crescendo.png")
+        endif()
     endif()
     install(TARGETS CrescendoPlayer RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     # Installed native hosts resolve engine:// relative to their executable directory.

@@ -5,6 +5,7 @@
 
 #include <crescendo/VirtualFileSystem.hpp>
 #include "include/portable-file-dialogs.h"
+#include "servers/display/CrescendoWindowIcon.hpp"
 
 #include <SDL2/SDL.h>
 #include <imgui.h>
@@ -71,6 +72,9 @@ LauncherApp::~LauncherApp() {
 }
 
 bool LauncherApp::InitializeWindow() {
+#ifdef __linux__
+    Crescendo::SetCrescendoDesktopId("io.github.blackospreydigital.SpectraLauncher");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER) != 0) {
         std::fprintf(stderr, "SpectraLauncher SDL_Init failed: %s\n", SDL_GetError());
         return false;
@@ -84,6 +88,7 @@ bool LauncherApp::InitializeWindow() {
         std::fprintf(stderr, "SpectraLauncher SDL_CreateWindow failed: %s\n", SDL_GetError());
         return false;
     }
+    Crescendo::SetCrescendoWindowIcon(window_);
 
     renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     if (!renderer_) {

@@ -1,5 +1,6 @@
 #include "servers/display/DisplayServer.hpp"
 #ifndef __EMSCRIPTEN__
+#include "CrescendoWindowIcon.hpp"
 #include <SDL2/SDL_vulkan.h>
 #endif
 #include <iostream>
@@ -36,6 +37,9 @@ namespace Crescendo {
             return false;
         }
 
+#ifndef __EMSCRIPTEN__
+        SetCrescendoWindowIcon(window);
+#endif
         return true;
     }
 
