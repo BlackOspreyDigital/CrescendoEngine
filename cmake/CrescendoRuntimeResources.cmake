@@ -23,19 +23,14 @@ function(crescendo_add_runtime_resources target)
         message(FATAL_ERROR "crescendo_add_runtime_resources: installed runtime shaders are missing under ${_crescendo_resource_root}/shaders")
     endif()
 
-    set(_crescendo_link_depends "${_crescendo_config}" ${_crescendo_shaders})
-    set_property(TARGET "${target}" APPEND PROPERTY LINK_DEPENDS ${_crescendo_link_depends})
-
-    set(_crescendo_stage_commands
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/shaders"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/conf"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_crescendo_config}" "$<TARGET_FILE_DIR:${target}>/conf/engine_settings.toml"
+    # Check resources even when the executable does not need to link.
+    add_custom_target("${target}_CrescendoRuntimeResources"
+        COMMAND "${CMAKE_COMMAND}"
+            "-Druntime_dir=$<TARGET_FILE_DIR:${target}>"
+            "-Dconfig=${_crescendo_config}"
+            "-Dshaders=${_crescendo_shaders}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/CrescendoStageRuntimeResources.cmake"
+        VERBATIM
     )
-    foreach(_crescendo_shader IN LISTS _crescendo_shaders)
-        get_filename_component(_crescendo_shader_name "${_crescendo_shader}" NAME)
-        list(APPEND _crescendo_stage_commands
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_crescendo_shader}" "$<TARGET_FILE_DIR:${target}>/shaders/${_crescendo_shader_name}"
-        )
-    endforeach()
-    add_custom_command(TARGET "${target}" POST_BUILD ${_crescendo_stage_commands} VERBATIM)
+    add_dependencies("${target}" "${target}_CrescendoRuntimeResources")
 endfunction()

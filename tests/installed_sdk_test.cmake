@@ -314,13 +314,14 @@ add_library(InstalledHeaderSelfContainment OBJECT
 )
 target_link_libraries(InstalledHeaderSelfContainment PRIVATE Crescendo::SpectraHost)
 
-add_executable(InstalledExternalHost src/main.cpp)
-target_include_directories(InstalledExternalHost PRIVATE \"\${CMAKE_CURRENT_SOURCE_DIR}/src\")
-target_link_libraries(InstalledExternalHost PRIVATE Crescendo::SpectraHost)
-crescendo_add_runtime_resources(InstalledExternalHost)
-set_target_properties(InstalledExternalHost PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY \"\${CMAKE_BINARY_DIR}/runtime\"
-)
+foreach(host InstalledExternalHost InstalledSiblingHost)
+    add_executable(\${host} src/main.cpp)
+    target_link_libraries(\${host} PRIVATE Crescendo::SpectraHost)
+    crescendo_add_runtime_resources(\${host})
+    set_target_properties(\${host} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY \"\${CMAKE_BINARY_DIR}/runtime\"
+    )
+endforeach()
 ")
 
 file(WRITE "${_consumer_dir}/src/main.cpp" [=[
@@ -382,35 +383,39 @@ function(_find_built_host build_dir output_var)
     set(${output_var} "${_hosts}" PARENT_SCOPE)
 endfunction()
 
-function(_verify_consumer_outputs label build_dir)
-    set(_staged_configs "${build_dir}/runtime/conf/engine_settings.toml")
-    if (NOT EXISTS "${_staged_configs}")
-        file(GLOB_RECURSE _staged_configs "${build_dir}/runtime/*/conf/engine_settings.toml")
-    endif()
-    if (NOT _staged_configs OR NOT EXISTS "${_staged_configs}")
-        _fail("${label} did not stage engine_settings.toml beside the host")
-    endif()
-    set(_staged_shaders "${build_dir}/runtime/shaders/*.spv")
-    file(GLOB _staged_shaders "${build_dir}/runtime/shaders/*.spv")
-    if (NOT _staged_shaders)
-        file(GLOB_RECURSE _staged_shaders "${build_dir}/runtime/*/shaders/*.spv")
-    endif()
-    if (NOT _staged_shaders)
-        _fail("${label} did not stage compiled shaders beside the host")
-    endif()
-    _forbid_text_in_file("${build_dir}/compile_commands.json" "${label} compile_commands")
+function(_verify_consumer_outputs label build_dir prefix)
     _find_built_host("${build_dir}" _host)
+    get_filename_component(_runtime "${_host}" DIRECTORY)
+    _require_path("${_runtime}/InstalledSiblingHost")
+    file(GLOB _shaders RELATIVE "${prefix}/share/crescendo" "${prefix}/share/crescendo/shaders/*.spv")
+    foreach(_resource conf/engine_settings.toml ${_shaders})
+        file(SHA256 "${prefix}/share/crescendo/${_resource}" _expected)
+        file(SHA256 "${_runtime}/${_resource}" _actual)
+        if (NOT _expected STREQUAL _actual)
+            _fail("${label} staged different bytes for ${_resource}")
+        endif()
+    endforeach()
+    _forbid_text_in_file("${build_dir}/compile_commands.json" "${label} compile_commands")
     _scan_binary_for_strings("${_host}" TRUE)
 endfunction()
 
 # 4. Build the consumer against the original installed prefix.
 _build_consumer("original installed consumer" "${_consumer_build}" "${_prefix_orig}")
-_verify_consumer_outputs("original installed consumer" "${_consumer_build}")
+_verify_consumer_outputs("original installed consumer" "${_consumer_build}" "${_prefix_orig}")
 
 # 5. Relocate the installed SDK prefix and rebuild the consumer against it.
 _run_checked("copy installed prefix" "${CMAKE_COMMAND}" -E copy_directory "${_prefix_orig}" "${_prefix_relocated}")
 _build_consumer("relocated installed consumer" "${_consumer_build_relocated}" "${_prefix_relocated}")
-_verify_consumer_outputs("relocated installed consumer" "${_consumer_build_relocated}")
+_verify_consumer_outputs("relocated installed consumer" "${_consumer_build_relocated}" "${_prefix_relocated}")
+
+# Restage deleted outputs on a target-only build without forcing a relink.
+_find_built_host("${_consumer_build_relocated}" _relocated_host)
+get_filename_component(_relocated_runtime "${_relocated_host}" DIRECTORY)
+file(REMOVE "${_relocated_runtime}/conf/engine_settings.toml" "${_relocated_runtime}/shaders/blade.frag.spv")
+_run_checked("relocated installed consumer rebuild"
+    "${CMAKE_COMMAND}" --build "${_consumer_build_relocated}" --parallel 2 --target InstalledExternalHost
+)
+_verify_consumer_outputs("rebuilt relocated consumer" "${_consumer_build_relocated}" "${_prefix_relocated}")
 
 file(READ "${_consumer_build_relocated}/compile_commands.json" _relocated_commands)
 string(FIND "${_relocated_commands}" "${_prefix_orig}" _old_prefix_pos)
