@@ -107,9 +107,25 @@ namespace Crescendo {
 
         void DeleteEntity(int index);
 
-        void Clear() {
-            for (auto* ent : entities) if (ent) delete ent;
+        void Clear(bool keepSky = false) {
+            CBaseEntity* sky = nullptr;
+            if (keepSky) {
+                const auto it = std::find_if(entities.rbegin(), entities.rend(), [](const CBaseEntity* ent) {
+                    return ent && ent->className == "env_sky";
+                });
+                if (it != entities.rend()) sky = *it;
+            }
+
+            for (auto* ent : entities) {
+                if (ent != sky) delete ent;
+            }
             entities.clear();
+            if (sky) {
+                sky->moveParent = nullptr;
+                sky->children.clear();
+                sky->index = 0;
+                entities.push_back(sky);
+            }
             foliageBatches.clear();
             RefreshCaches(); // Clear caches to prevent dangling pointers
         }

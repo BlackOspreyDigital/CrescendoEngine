@@ -3,13 +3,29 @@
 #include <crescendo/Component.hpp>
 #include <crescendo/Vertex.hpp>
 #include <glm/glm.hpp>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 namespace Crescendo {
+    class CBaseEntity;
     class IRenderer;
     class Scene;
+
+    struct RoadLightSettings {
+        std::string model;
+        float spacing = 45.0f;
+        float setback = 2.5f;
+        float height = 10.5f; // Emitter height above the model's origin.
+        float modelYaw = 0.0f;
+        float intensity = 4.0f;
+
+        bool operator==(const RoadLightSettings& other) const {
+            return model == other.model && spacing == other.spacing && setback == other.setback &&
+                height == other.height && modelYaw == other.modelYaw && intensity == other.intensity;
+        }
+    };
 
     struct RoadSplinePoint {
         static constexpr double maxBankDegrees = 30.0;
@@ -28,6 +44,8 @@ namespace Crescendo {
         bool closedLoop = false;
         bool startFinish = false;
         bool turnBarriers = false;
+        float turnBarrierOffset = 0.04f; // Distance outside the paved edge, in meters.
+        RoadLightSettings lights;
     };
 
     struct RoadSample {
@@ -57,6 +75,7 @@ namespace Crescendo {
 
         const RoadSplineSettings& Settings() const { return settings; }
         const std::vector<RoadSample>& Samples() const { return samples; }
+        const std::vector<std::unique_ptr<CBaseEntity>>& LightFixtures() const { return lightFixtures; }
         // Rebuild the committed driving surface, excluding vertical barriers. Vertices are local to owner.
         bool BuildGradingSurface(std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) const;
         double FinishPaintLength() const; // Negative for a circuit; zero when paint is disabled.
@@ -71,6 +90,8 @@ namespace Crescendo {
         Scene& scene;
         RoadSplineSettings settings;
         std::vector<RoadSample> samples;
+        std::unique_ptr<Scene> lightModel;
+        std::vector<std::unique_ptr<CBaseEntity>> lightFixtures;
         // The road owns an untracked static body; this is not an entity index.
         std::optional<uint32_t> body;
     };

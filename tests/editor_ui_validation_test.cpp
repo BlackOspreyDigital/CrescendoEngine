@@ -1,8 +1,9 @@
 // Phase 3 ImGui remediation validation: editor startup, theme/docking setup,
-// project loading, viewport resizing, MSAA switching,
+// project loading, inspector interaction, viewport resizing, MSAA switching,
 // and shutdown. Requires a display and Vulkan; visual appearance is not asserted.
 
 #include "core/Engine.hpp"
+#include "servers/interface/EditorInspectors.hpp"
 #include "servers/interface/EditorTheme.hpp"
 #include "servers/interface/EditorUI.hpp"
 #include "servers/rendering/RenderingServer.hpp"
@@ -64,6 +65,91 @@ struct TemporaryTree {
 bool close_enough(const ImVec4& a, const ImVec4& b) {
     return std::fabs(a.x - b.x) < 1e-5f && std::fabs(a.y - b.y) < 1e-5f &&
            std::fabs(a.z - b.z) < 1e-5f && std::fabs(a.w - b.w) < 1e-5f;
+}
+
+// Headless ImGui validation of the custom inspector draw functions.
+void test_inspector_interaction() {
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.DisplaySize = ImVec2(1200.0f, 1400.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.IniFilename = nullptr;
+    io.LogFilename = nullptr;
+    io.Fonts->AddFontDefault();
+    unsigned char* atlas_pixels = nullptr;
+    int atlas_width = 0;
+    int atlas_height = 0;
+    io.Fonts->GetTexDataAsRGBA32(&atlas_pixels, &atlas_width, &atlas_height);
+    (void)atlas_pixels;
+    (void)atlas_width;
+    (void)atlas_height;
+    io.Fonts->SetTexID(static_cast<ImTextureID>(1));
+
+    auto render_inspector = [&](CBaseEntity& entity, bool material, ImVec2 mouse, bool mouse_down,
+                                ImVec2* out_min, ImVec2* out_max) {
+        io.MousePos = mouse;
+        io.MouseDown[0] = mouse_down;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(420.0f, 1100.0f), ImGuiCond_Always);
+        ImGui::Begin("InspectorValidation", nullptr,
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse);
+        if (material)
+            DrawMaterialInspector(entity);
+        else
+            DrawEntityTransformInspector(entity, nullptr, true);
+        const ImVec2 mn = ImGui::GetItemRectMin();
+        const ImVec2 mx = ImGui::GetItemRectMax();
+        if (out_min) *out_min = mn;
+        if (out_max) *out_max = mx;
+        ImGui::End();
+        ImGui::Render();
+        const ImDrawData* draw_data = ImGui::GetDrawData();
+        return draw_data != nullptr && draw_data->TotalVtxCount > 0;
+    };
+
+    CBaseEntity transform;
+    transform.origin = glm::dvec3(1.0, 2.0, 3.0);
+    transform.scale = glm::vec3(1.0f, 1.0f, 1.0f);
+    ImVec2 scale_min, scale_max;
+    const bool transform_drew = render_inspector(transform, false, ImVec2(-1000.0f, -1000.0f), false,
+                                                 &scale_min, &scale_max);
+    expect(transform_drew, "transform inspector renders widgets");
+
+    // Drag the first component of the final DragFloat3 (Scale).
+    const ImVec2 scale_target(scale_min.x + (scale_max.x - scale_min.x) / 6.0f,
+                              (scale_min.y + scale_max.y) * 0.5f);
+    render_inspector(transform, false, scale_target, false, nullptr, nullptr);
+    render_inspector(transform, false, scale_target, true, nullptr, nullptr);
+    render_inspector(transform, false, ImVec2(scale_target.x + 140.0f, scale_target.y), true,
+                     nullptr, nullptr);
+    render_inspector(transform, false, ImVec2(scale_target.x + 140.0f, scale_target.y), false,
+                     nullptr, nullptr);
+    expect(transform.scale != glm::vec3(1.0f, 1.0f, 1.0f),
+           "dragging transform inspector updates entity scale");
+    expect(transform.origin == glm::dvec3(1.0, 2.0, 3.0),
+           "transform inspector scale edit does not move the entity");
+
+    CBaseEntity material;
+    material.alphaMode = CBaseEntity::AlphaMode::Legacy;
+    material.fastGlass = false;
+    material.transmission = 0.0f;
+    ImVec2 transmission_min, transmission_max;
+    const bool material_drew = render_inspector(material, true, ImVec2(-1000.0f, -1000.0f), false,
+                                                &transmission_min, &transmission_max);
+    expect(material_drew, "material inspector renders widgets");
+
+    // The final row is the Transmission slider followed by its label: click inside
+    // the slider frame (left quarter of the reported row rect).
+    const ImVec2 slider_target(transmission_min.x + (transmission_max.x - transmission_min.x) * 0.25f,
+                               (transmission_min.y + transmission_max.y) * 0.5f);
+    render_inspector(material, true, slider_target, false, nullptr, nullptr);
+    render_inspector(material, true, slider_target, true, nullptr, nullptr);
+    render_inspector(material, true, slider_target, false, nullptr, nullptr);
+    expect(material.transmission > 0.0f, "clicking material inspector slider updates material transmission");
+
+    ImGui::DestroyContext();
+    expect(ImGui::GetCurrentContext() == nullptr, "headless inspector ImGui context destroyed");
 }
 
 void test_editor_lifecycle() {
@@ -219,6 +305,7 @@ int main() {
     }
 #endif
 
+    test_inspector_interaction();
     test_editor_lifecycle();
 
     if (failures != 0) {

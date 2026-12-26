@@ -3,6 +3,7 @@
 #include "scene/TerrainRoadGrade.hpp"
 #include "scene/components/RoadSplineComponent.hpp"
 #include "scene/components/TerrainComponent.hpp"
+#include "include/portable-file-dialogs.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -40,6 +41,7 @@ namespace {
         return a.width == b.width && a.metersPerTile == b.metersPerTile && a.asphalt == b.asphalt &&
             a.edgeLines == b.edgeLines && a.cornerCurbs == b.cornerCurbs && a.closedLoop == b.closedLoop &&
             a.startFinish == b.startFinish && a.turnBarriers == b.turnBarriers &&
+            a.turnBarrierOffset == b.turnBarrierOffset && a.lights == b.lights &&
             a.points.size() == b.points.size() &&
             std::equal(a.points.begin(), a.points.end(), b.points.begin(), [](const auto& x, const auto& y) {
                 return x.position == y.position && x.bankDegrees == y.bankDegrees;
@@ -479,6 +481,50 @@ void EditorUI::DrawRoadInspector(RoadSplineComponent& road, const Scene& scene, 
         checkbox("Painted Edge Lines", &RoadSplineSettings::edgeLines, nullptr);
         checkbox("Corner Curbs", &RoadSplineSettings::cornerCurbs, "Add low red-and-white curbs on the inside of banked turns.");
         checkbox("Turn Barriers", &RoadSplineSettings::turnBarriers, "Add barriers along the outside of turns.");
+    }
+    if (ImGui::CollapsingHeader("Track Lights", ImGuiTreeNodeFlags_DefaultOpen)) {
+        const auto setModel = [&](const char* path) {
+            auto next = road.Settings();
+            next.lights.model = path;
+            CommitRoad(road, std::move(next), selectedRoadPoint);
+        };
+        const auto& lights = road.Settings().lights;
+        char model[512];
+        std::snprintf(model, sizeof(model), "%s", lights.model.c_str());
+        roadField("Light Model");
+        if (ImGui::InputTextWithHint("##LightModel", "Drop a glTF model here", model, sizeof(model),
+                                     ImGuiInputTextFlags_EnterReturnsTrue))
+            setModel(model);
+        if (ImGui::BeginDragDropTarget()) {
+            if (const auto* payload = ImGui::AcceptDragDropPayload("ASSET_PATH"))
+                setModel(static_cast<const char*>(payload->Data));
+            ImGui::EndDragDropTarget();
+        }
+        if (ImGui::Button(lights.model.empty() ? "Choose Model…" : "Swap Model…")) {
+            const auto picked = pfd::open_file("Choose Track Light Model", projectRoot,
+                {"glTF Models", "*.glb *.gltf"}).result();
+            if (!picked.empty()) setModel(picked.front().c_str());
+        }
+        if (!lights.model.empty()) {
+            sameLineIfRoom("Remove Lights");
+            if (ImGui::Button("Remove Lights")) setModel("");
+        }
+        if (!lights.model.empty()) {
+            const auto field = [&](const char* label, const char* id, float RoadLightSettings::*member) {
+                double value = road.Settings().lights.*member;
+                roadField(label);
+                if (roadNumber(id, value, roadError)) {
+                    auto next = road.Settings();
+                    next.lights.*member = static_cast<float>(value);
+                    CommitRoad(road, std::move(next), selectedRoadPoint);
+                }
+            };
+            field("Spacing (m)", "##LightSpacing", &RoadLightSettings::spacing);
+            field("Setback From Right Edge (m)", "##LightSetback", &RoadLightSettings::setback);
+            field("Emitter Height (m)", "##LightHeight", &RoadLightSettings::height);
+            field("Model Yaw Offset (°)", "##LightYaw", &RoadLightSettings::modelYaw);
+            field("Light Intensity (0 = model only)", "##LightIntensity", &RoadLightSettings::intensity);
+        }
     }
     DrawRoadGrade(road, scene);
     if (roadError) ImGui::TextWrapped("%s", roadError);
