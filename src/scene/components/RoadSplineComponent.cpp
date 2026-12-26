@@ -1,13 +1,19 @@
 #include "scene/components/RoadSplineComponent.hpp"
+#include "IO/MaterialLibraryDetail.hpp"
+#include "IO/VirtualFileSystem.hpp"
+#include "modules/gltf/AssetLoader.hpp"
+#include "scene/MaterialTextureBindings.hpp"
 #include "scene/Scene.hpp"
 #include "servers/physics/PhysicsServer.hpp"
 #include "servers/rendering/IRenderer.hpp"
 #include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <exception>
+#include <filesystem>
 #include <iterator>
 
 namespace Crescendo {
@@ -210,6 +216,55 @@ namespace {
         return {glm::mix(lo.center, hi->center, t), glm::mix(lo.right, hi->right, t), hi->segment, station};
     }
 
+    constexpr size_t maxLightPoles = 256;
+    using FixtureEntities = std::vector<std::unique_ptr<CBaseEntity>>;
+
+    const char* buildLightFixtures(const Scene& model, const RoadSplineSettings& road,
+                                   const std::vector<RoadSample>& samples, FixtureEntities& fixtures) {
+        if (samples.empty()) return nullptr;
+        const auto& lights = road.lights;
+        const double length = samples.back().distance;
+        const double count = std::max(1.0, std::round(length / lights.spacing));
+        if (count > maxLightPoles) return "Use wider light spacing (at most 256 poles per road).";
+        const size_t parts = std::count_if(model.entities.begin(), model.entities.end(),
+            [](const CBaseEntity* part) { return part->modelIndex >= 0; });
+        fixtures.reserve(static_cast<size_t>(count) * (parts + (lights.intensity > 0.0f)));
+
+        for (size_t i = 0; i < static_cast<size_t>(count); ++i) {
+            // Half-spacing at either end leaves the start/finish clear and closes a loop evenly.
+            const auto sample = sampleAt(samples, (i + 0.5) * (length / count));
+            const glm::dvec2 right = glm::normalize(glm::dvec2(sample.right));
+            const glm::dvec3 base = sample.center + sample.right * (0.5 * road.width) +
+                glm::dvec3(right * static_cast<double>(lights.setback), 0.0);
+            const double yaw = std::atan2(right.y, right.x); // The fixture faces inward along local -X.
+            const auto modelRotation = glm::angleAxis(yaw + glm::radians(double(lights.modelYaw)), glm::dvec3(0, 0, 1));
+            for (const auto* part : model.entities) {
+                if (part->modelIndex < 0) continue;
+                auto fixture = std::make_unique<CBaseEntity>();
+                fixture->modelIndex = part->modelIndex;
+                fixture->origin = base + modelRotation * part->origin;
+                fixture->angles = glm::degrees(glm::eulerAngles(modelRotation * glm::dquat(part->Rotation())));
+                fixture->scale = part->scale;
+                MaterialLibraryDetail::materialFields([&](const char*, const char*, auto field) {
+                    fixture.get()->*field = part->*field;
+                });
+                for (const auto& binding : materialTextureBindings)
+                    fixture.get()->*binding.id = part->*binding.id;
+                fixtures.push_back(std::move(fixture));
+            }
+            if (lights.intensity > 0.0f) {
+                auto emitter = std::make_unique<CBaseEntity>();
+                emitter->className = "light_spot";
+                emitter->origin = base + glm::dvec3(-0.5 * right, lights.height);
+                emitter->angles = {0.0f, 40.0f, static_cast<float>(glm::degrees(yaw))};
+                emitter->emission = lights.intensity;
+                emitter->spotLight = {std::max(25.0f, lights.height * 4.0f), 32.0f, 55.0f};
+                fixtures.push_back(std::move(emitter));
+            }
+        }
+        return nullptr;
+    }
+
     void addTurnBarriers(const RoadSplineSettings& road, const std::vector<RoadSample>& samples,
                          std::vector<Vertex>& vertices, std::vector<uint32_t>& indices) {
         if (!road.turnBarriers || samples.size() < 2) return;
@@ -251,7 +306,7 @@ namespace {
         const auto ring = [&](const RoadSample& sample, double side) -> Ring {
             const glm::dvec3 outward(glm::normalize(glm::dvec2(sample.right)) * side, 0.0);
             const glm::vec3 inside(sample.center - samples.front().center + side * (0.5 * road.width) * sample.right
-                                   + outward * 0.04 - glm::dvec3(0, 0, 0.22));
+                                   + outward * static_cast<double>(road.turnBarrierOffset) - glm::dvec3(0, 0, 0.22));
             const glm::vec3 outside = inside + glm::vec3(outward * 0.23);
             const glm::vec3 height(0, 0, 1.12f);
             return {inside, outside, outside + height, inside + height};
@@ -302,6 +357,46 @@ const char* RoadSplineComponent::Commit(RoadSplineSettings next) {
     addTrackBands(next, nextSamples, vertices, indices);
     addTurnBarriers(next, nextSamples, vertices, indices);
 
+    auto& lights = next.lights;
+    if (!lights.model.empty()) {
+        lights.model = VirtualFileSystem::Get().CanonicalProjectReference(lights.model);
+        if (lights.model.empty()) return "Choose a light model inside the current project.";
+        const auto ext = std::filesystem::path(lights.model).extension();
+        if (ext != ".glb" && ext != ".gltf") return "Use a .glb or .gltf light model.";
+        if (!std::isfinite(lights.spacing) || lights.spacing < 5.0f || lights.spacing > 500.0f ||
+            !std::isfinite(lights.setback) || lights.setback < 0.0f || lights.setback > 50.0f ||
+            !std::isfinite(lights.height) || lights.height < 0.0f || lights.height > 50.0f ||
+            !std::isfinite(lights.modelYaw) ||
+            !std::isfinite(lights.intensity) || lights.intensity < 0.0f || lights.intensity > 100.0f) {
+            return "Use 5–500 m spacing, 0–50 m setback and height, and 0–100 intensity.";
+        }
+    }
+    const bool modelChanged = lights.model != settings.lights.model;
+    const bool fixturesChanged = modelChanged || (!lights.model.empty() &&
+        (!(lights == settings.lights) || next.width != settings.width ||
+         !std::equal(samples.begin(), samples.end(), nextSamples.begin(), nextSamples.end(),
+            [](const RoadSample& a, const RoadSample& b) {
+                return a.center == b.center && a.right == b.right && a.distance == b.distance;
+            })));
+    std::unique_ptr<Scene> nextModel;
+    FixtureEntities nextFixtures;
+    if (fixturesChanged && !lights.model.empty()) {
+        try {
+            if (modelChanged) {
+                nextModel = std::make_unique<Scene>();
+                AssetLoader::loadModel(&renderer, lights.model, nextModel.get());
+                if (std::none_of(nextModel->entities.begin(), nextModel->entities.end(),
+                        [](const CBaseEntity* part) { return part->modelIndex >= 0; }))
+                    return "Could not load a mesh from the light model.";
+            }
+            if (const auto* error = buildLightFixtures(nextModel ? *nextModel : *lightModel, next, nextSamples, nextFixtures))
+                return error;
+        } catch (const std::exception& error) {
+            std::cerr << "[Road lights] " << error.what() << '\n';
+            return "Could not build the road lights.";
+        }
+    }
+
     JPH::BodyID nextBody;
     int texture = vertices.empty() ? 0 : owner->textureID;
     int mesh = owner->modelIndex;
@@ -337,6 +432,8 @@ const char* RoadSplineComponent::Commit(RoadSplineSettings next) {
         owner->angles = glm::vec3(0.0f);
         owner->scale = glm::vec3(1.0f);
     }
+    if (modelChanged) lightModel = std::move(nextModel);
+    if (fixturesChanged) lightFixtures = std::move(nextFixtures);
     settings = std::move(next);
     samples = std::move(nextSamples);
     return nullptr;

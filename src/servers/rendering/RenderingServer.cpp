@@ -3689,8 +3689,8 @@ namespace Crescendo {
         std::vector<CBaseEntity*> opaqueList;
         std::vector<std::pair<double, CBaseEntity*>> transparentList;
 
-        for (auto* ent : scene->entities) {
-            if (!ent) continue;
+        const auto collectEntity = [&](CBaseEntity* ent) {
+            if (!ent) return;
 
             // Light collection is independent of the draw list and the mesh SSBO limit.
             if (ent->className == "light_probe") {
@@ -3716,7 +3716,7 @@ namespace Crescendo {
                         };
                     }
                 }
-                continue; // A probe is never a drawable, caster or direct light.
+                return; // A probe is never a drawable, caster or direct light.
             }
             if (pointLightCount < std::size(globalData.pointLights) && ent->emission > 0.0f) {
                 const bool isSpot = ent->className == "light_spot";
@@ -3757,7 +3757,7 @@ namespace Crescendo {
                     glm::vec4(ent->albedoColor, ent->emission)
                 };
             }
-            if (entityCount >= MAX_ENTITIES) continue;
+            if (entityCount >= MAX_ENTITIES || (ent->index < 0 && ent->modelIndex < 0)) return;
 
             EntityData& data = gpuData[entityCount];
 
@@ -3804,14 +3804,39 @@ namespace Crescendo {
             const bool masked = ent->alphaMode == AlphaMode::Mask;
             if (static_cast<size_t>(ent->modelIndex) >= meshes.size() || ent->className == "prop_water" ||
                 std::abs(ent->scale.x) <= 0.001f || ent->origin.z <= -900.0 ||
-                (masked ? ent->alpha < ent->alphaCutoff : ent->alpha <= 0.0f)) continue;
+                (masked ? ent->alpha < ent->alphaCutoff : ent->alpha <= 0.0f)) return;
             const bool depthBlend = ent->alphaMode == AlphaMode::DepthBlend;
             const bool blended = depthBlend || ent->fastGlass || ent->transmission > 0.0f ||
                 ent->alphaMode == AlphaMode::Blend || (!masked && ent->alpha < 1.0f);
             if (blended) transparentList.emplace_back(glm::dot(relativePos, viewDirection), ent);
             if (!blended || (depthBlend && ent->alpha >= 0.98f)) opaqueList.push_back(ent);
-        }
+        };
+        for (auto* ent : scene->entities) collectEntity(ent);
 
+        // Road fixtures share imported GPU meshes. Authored lights keep priority;
+        // choose the nearest road emitters when a long circuit exceeds the remaining slots.
+        const size_t roadLightSlots = std::size(globalData.pointLights) - pointLightCount;
+        std::vector<std::pair<double, CBaseEntity*>> roadEmitters;
+        for (auto* ent : scene->entities) {
+            if (!ent || ent->className != "road_spline") continue;
+            const auto* road = ent->GetComponent<RoadSplineComponent>();
+            if (!road) continue;
+            for (const auto& fixture : road->LightFixtures()) {
+                if (fixture->modelIndex >= 0) {
+                    collectEntity(fixture.get());
+                } else if (roadLightSlots > 0) {
+                    const auto offset = fixture->origin - cameraWorldPos;
+                    roadEmitters.emplace_back(glm::dot(offset, offset), fixture.get());
+                }
+            }
+        }
+        if (roadEmitters.size() > roadLightSlots) {
+            const auto end = roadEmitters.begin() + roadLightSlots;
+            std::partial_sort(roadEmitters.begin(), end, roadEmitters.end(),
+                [](const auto& a, const auto& b) { return a.first < b.first; });
+            roadEmitters.erase(end, roadEmitters.end());
+        }
+        for (const auto& emitter : roadEmitters) collectEntity(emitter.second);
 
         // ---------------------------------------------------------
         // RENDER COMMANDS

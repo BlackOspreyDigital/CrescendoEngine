@@ -6,8 +6,10 @@
 #include "deps/json/json.hpp"
 #include "modules/gltf/AssetLoader.hpp"
 #include "servers/audio/SoundSynth.hpp"
+#include "servers/interface/EditorInspectors.hpp"
 #include "servers/interface/EditorUI.hpp"
 #include "servers/rendering/RenderingServer.hpp"
+#include <crescendo/components/RoadSplineComponent.hpp>
 
 #include "stb_image_write.h"
 
@@ -172,7 +174,7 @@ namespace {
     }
 
     void write_gltf(const fs::path& gltfPath, const std::string& binUri,
-                    const std::string& imageUri, int triangles) {
+                    const std::string& imageUri, int triangles, const char* nodes = R"([{"mesh":0}])") {
         const int vertexCount = triangles * 3;
         std::vector<float> positions(static_cast<size_t>(vertexCount) * 3, 0.0f);
         std::vector<float> uvs(static_cast<size_t>(vertexCount) * 2, 0.0f);
@@ -210,7 +212,7 @@ namespace {
              << "\"asset\":{\"version\":\"2.0\"},"
              << "\"scene\":0,"
              << "\"scenes\":[{\"nodes\":[0]}],"
-             << "\"nodes\":[{\"mesh\":0}],"
+             << "\"nodes\":" << nodes << ","
              << "\"buffers\":[{\"uri\":\"" << binUri << "\",\"byteLength\":" << buffer.size() << "}],"
              << "\"bufferViews\":["
              << "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":" << positionBytes << "},"
@@ -250,7 +252,9 @@ namespace {
 
     void write_sidecar_fixture(const fs::path& root) {
         write_gltf(root / "assets/models/sub/sidecar.gltf", "../meshes/tri.bin",
-                   "../textures/sidecar.png", 1);
+                   "../textures/sidecar.png", 1,
+                   R"([{"children":[1,3]},{"translation":[2,0,0],"children":[2]},
+                       {"translation":[3,0,0],"mesh":0},{"translation":[-2,0,0]}])");
         write_png(root / "assets/models/textures/sidecar.png", 2, 2, 0, 255, 0);
     }
 
@@ -355,9 +359,81 @@ int main() {
     expect(modelA >= 0 && countA > 0, "project A model acquired");
     const size_t entitiesBeforeSidecar = engine.scene.entities.size();
     AssetLoader::loadModel(renderer, "assets/models/sub/sidecar.gltf", &engine.scene);
-    expect(engine.scene.entities.size() > entitiesBeforeSidecar,
-           "project A model-relative glTF sidecar loaded");
+    const bool importedHierarchy = engine.scene.entities.size() == entitiesBeforeSidecar + 4;
+    expect(importedHierarchy, "project A model-relative glTF hierarchy loaded");
     expect(renderer->meshes.back().indexCount == 3, "sidecar glTF mesh has expected triangle");
+    if (importedHierarchy) {
+        auto* root = engine.scene.entities[entitiesBeforeSidecar];
+        auto* branch = engine.scene.entities[entitiesBeforeSidecar + 1];
+        auto* mesh = engine.scene.entities[entitiesBeforeSidecar + 2];
+        auto* sibling = engine.scene.entities[entitiesBeforeSidecar + 3];
+        auto* physics = engine.scene.physics;
+        const glm::dvec3 groupDelta(4.0, 7.0, 3.0);
+        TranslateEntityHierarchy(*root, groupDelta, physics);
+        expect(root->origin == groupDelta && branch->origin == groupDelta + glm::dvec3(2, 0, 0) &&
+                   mesh->origin == groupDelta + glm::dvec3(5, 0, 0) &&
+                   sibling->origin == groupDelta + glm::dvec3(-2, 0, 0),
+               "moving an imported root translates every descendant without changing offsets");
+
+        const glm::dvec3 branchDelta(-1.0, 2.0, 5.0);
+        TranslateEntityHierarchy(*branch, branchDelta, physics);
+        const glm::dvec3 meshPosition = groupDelta + branchDelta + glm::dvec3(5, 0, 0);
+        expect(root->origin == groupDelta && sibling->origin == groupDelta + glm::dvec3(-2, 0, 0) &&
+                   branch->origin == groupDelta + branchDelta + glm::dvec3(2, 0, 0) &&
+                   mesh->origin == meshPosition,
+               "moving an imported child leaves its ancestors and siblings in place");
+
+        const auto body = physics->entityBodyMap.find(mesh->index);
+        expect(body != physics->entityBodyMap.end() &&
+                   physics->bodyInterface->GetPosition(body->second) ==
+                       JPH::RVec3(meshPosition.x, meshPosition.y, meshPosition.z),
+               "the translated grandchild's collider follows its mesh");
+
+        const auto meshRotationBefore = glm::quat(glm::radians(mesh->angles));
+        const auto quarterTurn = glm::angleAxis(glm::half_pi<float>(), glm::vec3(0, 0, 1));
+        const auto branchOffset = branch->origin - root->origin;
+        const auto meshOffset = mesh->origin - root->origin;
+        const auto siblingOffset = sibling->origin - root->origin;
+        const auto rotatedOffset = [](const glm::dvec3& offset) {
+            return glm::dvec3(-offset.y, offset.x, offset.z);
+        };
+        const auto near = [](const glm::dvec3& actual, const glm::dvec3& expected) {
+            return glm::length(actual - expected) < 1e-5;
+        };
+        SetEntityHierarchyRotationScale(*root, root->angles + glm::vec3(0, 0, 90), root->scale, physics);
+        expect(near(root->origin, groupDelta) &&
+                   near(branch->origin, groupDelta + rotatedOffset(branchOffset)) &&
+                   near(mesh->origin, groupDelta + rotatedOffset(meshOffset)) &&
+                   near(sibling->origin, groupDelta + rotatedOffset(siblingOffset)) &&
+                   std::abs(glm::dot(glm::quat(glm::radians(mesh->angles)), quarterTurn * meshRotationBefore)) > 0.99999f,
+               "rotating an imported root orbits and reorients all descendants");
+
+        const auto branchPivot = branch->origin;
+        const auto siblingBeforeScale = sibling->origin;
+        const glm::vec3 meshScaleBefore = mesh->scale;
+        const glm::vec3 scaleFactors(2, 3, 4);
+        const auto branchBasis = glm::dquat(glm::radians(glm::dvec3(branch->angles)));
+        const auto meshRelative = glm::conjugate(branchBasis) * (mesh->origin - branchPivot);
+        const auto scaledPosition = branchPivot + branchBasis * (meshRelative * glm::dvec3(scaleFactors));
+        SetEntityHierarchyRotationScale(*branch, branch->angles, branch->scale * scaleFactors, physics);
+        expect(near(root->origin, groupDelta) && near(branch->origin, branchPivot) &&
+                   near(sibling->origin, siblingBeforeScale) && near(mesh->origin, scaledPosition) &&
+                   near(mesh->scale, meshScaleBefore * scaleFactors),
+               "scaling a rotated child in its own axes resizes and repositions only its descendants");
+
+        if (body != physics->entityBodyMap.end()) {
+            const auto position = physics->bodyInterface->GetPosition(body->second);
+            const auto rotation = physics->bodyInterface->GetRotation(body->second);
+            const auto shape = physics->bodyInterface->GetShape(body->second);
+            const auto bounds = shape->GetLocalBounds();
+            expect(near(glm::dvec3(position.GetX(), position.GetY(), position.GetZ()), scaledPosition) &&
+                       std::abs(glm::dot(glm::quat(rotation.GetW(), rotation.GetX(), rotation.GetY(), rotation.GetZ()),
+                                         quarterTurn * meshRotationBefore)) > 0.99999f &&
+                       near(PhysicsServer::ToGlm(bounds.mMax - bounds.mMin),
+                            glm::abs(meshScaleBefore * scaleFactors) * glm::vec3(1, 1, 0)),
+                   "the grandchild collider follows the new pose and dimensions");
+        }
+    }
 
     bool allCanonicalModelPaths = true;
     size_t canonicalModelCount = 0;
@@ -528,7 +604,56 @@ int main() {
     expect(engine.audioServer.HasAmbientSound() && engine.audioServer.HasSpatialEmitters() &&
                engine.audioServer.HasVehicleEngineSound() && engine.audioServer.HasTireScrubSound(),
            "project A audio resources active before switch");
-    engine.Render();
+
+    {
+        auto* roadEntity = engine.scene.CreateEntity("road_spline");
+        auto* road = roadEntity->AddComponent<RoadSplineComponent>(*renderer, engine.scene);
+        RoadSplineSettings roadSettings;
+        roadSettings.points = {{{0, 0, 0}}, {{60, 0, 0}}};
+        roadSettings.lights.model = "assets/models/shared.gltf";
+        roadSettings.lights.spacing = 20.0f;
+        const char* placed = road->Commit(roadSettings);
+        const auto& fixtures = road->LightFixtures();
+        expect(!placed && fixtures.size() == 6 &&
+                   glm::distance(fixtures[0]->origin, glm::dvec3(10, -7.5, 0)) < 1e-6 &&
+                   glm::distance(fixtures[4]->origin, glm::dvec3(50, -7.5, 0)) < 1e-6 &&
+                   fixtures[1]->SpotDirection().y > 0.0f && fixtures[1]->SpotDirection().z < 0.0f,
+               "road light fixtures repeat along the right edge and aim down toward the road");
+
+        roadSettings.lights.model = "assets/models/sub/sidecar.gltf";
+        roadSettings.width = 14.0f;
+        const char* swapped = road->Commit(roadSettings);
+        const int swappedMesh = fixtures.empty() ? -1 : fixtures.front()->modelIndex;
+        expect(!swapped && swappedMesh >= 0 && swappedMesh != modelA && fixtures.size() == 6 &&
+                   glm::distance(fixtures.front()->origin, glm::dvec3(10, -14.5, 0)) < 1e-6,
+               "swapping the light model replaces its mesh and preserves the replacement's glTF node offset");
+
+        auto badModel = road->Settings();
+        badModel.lights.model = "assets/models/missing.glb";
+        expect(road->Commit(std::move(badModel)) &&
+                   road->Settings().lights.model == "project://assets/models/sub/sidecar.gltf" &&
+                   !fixtures.empty() && fixtures.front()->modelIndex == swappedMesh,
+               "a failed model swap leaves the committed lights in place");
+
+        const auto litScene = A / "scenes/lit-road.json";
+        expect(serializer.Serialize(litScene.string()), "save a scene with road lights");
+        {
+            Scene restored;
+            SceneSerializer restoredSerializer(&restored, renderer);
+            expect(restoredSerializer.Deserialize(litScene.string()), "reload a scene with road lights");
+            const auto* restoredRoad = restored.entities.empty() ? nullptr :
+                restored.entities.back()->GetComponent<RoadSplineComponent>();
+            expect(restored.entities.size() == engine.scene.entities.size() && restoredRoad &&
+                       restoredRoad->Settings().lights == road->Settings().lights &&
+                       restoredRoad->LightFixtures().size() == 6,
+                   "road light settings round-trip and regenerate without saving duplicate scene entities");
+        }
+        engine.Render();
+
+        roadSettings.lights.model.clear();
+        expect(!road->Commit(roadSettings) && fixtures.empty(), "removing the model removes its poles and emitters");
+        engine.scene.DeleteEntity(roadEntity->index);
+    }
     renderer->SetMSAASamples(VK_SAMPLE_COUNT_1_BIT);
     renderer->SetMSAASamples(VK_SAMPLE_COUNT_4_BIT);
     expect(renderer->msaaSamples == VK_SAMPLE_COUNT_4_BIT, "MSAA switched 1x -> 4x");

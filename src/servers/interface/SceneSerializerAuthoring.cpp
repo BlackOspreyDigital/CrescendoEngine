@@ -174,8 +174,19 @@ namespace Crescendo {
                     {"Points", std::move(points)}, {"Width", road.width},
                     {"MetersPerTile", road.metersPerTile}, {"Asphalt", asphalt},
                     {"EdgeLines", road.edgeLines}, {"CornerCurbs", road.cornerCurbs},
-                    {"ClosedLoop", road.closedLoop}, {"StartFinish", road.startFinish}, {"TurnBarriers", road.turnBarriers}
+                    {"ClosedLoop", road.closedLoop}, {"StartFinish", road.startFinish}, {"TurnBarriers", road.turnBarriers},
+                    {"TurnBarrierOffset", road.turnBarrierOffset}
                 };
+                if (!road.lights.model.empty()) {
+                    const auto& lights = road.lights;
+                    const auto model = canonicalReference(lights.model, "RoadSpline.Lights.Model",
+                        ent->targetName.c_str(), referencesValid);
+                    if (!referencesValid) return false;
+                    entityJson["RoadSpline"]["Lights"] = {
+                        {"Model", model}, {"Spacing", lights.spacing}, {"Setback", lights.setback},
+                        {"Height", lights.height}, {"ModelYaw", lights.modelYaw}, {"Intensity", lights.intensity}
+                    };
+                }
             }
 
             entitiesArray.push_back(std::move(entityJson));

@@ -175,6 +175,15 @@ namespace Crescendo {
                     // Missing asphalt texture falls back to an untextured road.
                     if (!validateReference(asphalt->get<std::string>(), "Asphalt", owner, false)) return false;
                 }
+                if (const auto lighting = road->find("Lights"); lighting != road->end()) {
+                    if (!lighting->is_object())
+                        return fail("Malformed RoadSpline.Lights on '" + owner + "'");
+                    const auto model = lighting->find("Model");
+                    if (model == lighting->end() || !model->is_string() || model->get_ref<const std::string&>().empty())
+                        return fail("RoadSpline.Lights has no Model on '" + owner + "'");
+                    if (!validateReference(model->get_ref<const std::string&>(), "RoadSpline.Lights.Model", owner, true))
+                        return false;
+                }
             }
         }
 
@@ -487,6 +496,16 @@ namespace Crescendo {
                     settings.closedLoop = data->value("ClosedLoop", settings.closedLoop);
                     settings.startFinish = data->value("StartFinish", settings.startFinish);
                     settings.turnBarriers = data->value("TurnBarriers", settings.turnBarriers);
+                    settings.turnBarrierOffset = data->value("TurnBarrierOffset", settings.turnBarrierOffset);
+                    if (const auto lighting = data->find("Lights"); lighting != data->end()) {
+                        auto& lights = settings.lights;
+                        lights.model = lighting->at("Model").get<std::string>();
+                        lights.spacing = lighting->value("Spacing", lights.spacing);
+                        lights.setback = lighting->value("Setback", lights.setback);
+                        lights.height = lighting->value("Height", lights.height);
+                        lights.modelYaw = lighting->value("ModelYaw", lights.modelYaw);
+                        lights.intensity = lighting->value("Intensity", lights.intensity);
+                    }
                     for (const auto& p : data->at("Points")) {
                         settings.points.push_back({
                             {p.at(0).get<double>(), p.at(1).get<double>(), p.at(2).get<double>()},

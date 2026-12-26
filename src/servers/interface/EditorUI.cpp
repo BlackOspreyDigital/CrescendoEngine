@@ -903,7 +903,7 @@ namespace {
                 if (ImGui::MenuItem("Clear Scene", nullptr, false, engineState == EngineState::Editor)) {
                     ResetEditHistory();
                     if (scene->physics) scene->physics->ClearEntityBodies();
-                    scene->Clear();
+                    scene->Clear(/*keepSky=*/true);
                 }
 
                 ImGui::Separator();
@@ -1136,18 +1136,25 @@ namespace {
                     model = glm::rotate(model, glm::radians(ent->angles.z), glm::vec3(0, 0, 1));
                     model = glm::rotate(model, glm::radians(ent->angles.y), glm::vec3(0, 1, 0));
                     model = glm::rotate(model, glm::radians(ent->angles.x), glm::vec3(1, 0, 0));
-                    if (!isSpot) model = glm::scale(model, ent->scale);
+                    if (mCurrentGizmoOperation == ImGuizmo::SCALE)
+                        model = glm::scale(model, glm::abs(PhysicsServer::NonSingularScale(ent->scale)));
 
                     if ((!isSpot || mCurrentGizmoOperation != ImGuizmo::SCALE) &&
                         ImGuizmo::Manipulate(glm::value_ptr(view), glm::value_ptr(gizmoProj),
                                             mCurrentGizmoOperation, mCurrentGizmoMode, glm::value_ptr(model))) {
-                        float newTranslation[3], newRotation[3], newScale[3];
-                        ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(model), newTranslation, newRotation, newScale);
-
-                        // 5. Promote the 32-bit camera-relative translation back up to 64-bit absolute world space
-                        ent->origin = camera.Position + glm::dvec3(newTranslation[0], newTranslation[1], newTranslation[2]);
-                        ent->angles = glm::make_vec3(newRotation);
-                        if (!isSpot) ent->scale = glm::make_vec3(newScale);
+                        if (mCurrentGizmoOperation == ImGuizmo::TRANSLATE) {
+                            const glm::dvec3 delta = glm::dvec3(model[3]) - glm::dvec3(relativePos);
+                            TranslateEntityHierarchy(*ent, delta, scene->physics);
+                        } else if (mCurrentGizmoOperation == ImGuizmo::ROTATE) {
+                            float translation[3], rotation[3], scale[3];
+                            ImGuizmo::DecomposeMatrixToComponents(glm::value_ptr(model), translation, rotation, scale);
+                            SetEntityHierarchyRotationScale(*ent, glm::make_vec3(rotation), ent->scale, scene->physics);
+                        } else {
+                            glm::vec3 scale;
+                            for (int axis = 0; axis < 3; ++axis)
+                                scale[axis] = std::copysign(glm::length(glm::vec3(model[axis])), ent->scale[axis]);
+                            SetEntityHierarchyRotationScale(*ent, ent->angles, scale, scene->physics);
+                        }
                     }
                     const bool isArea = ent->className == "light_area_rect";
                     if (isSpot || isArea || ent->className == "light_probe") {
@@ -1457,17 +1464,12 @@ namespace {
                     }
                 }
                 // --- TRANSFORM (Fallback if no TransformComponent attached) ---
+                auto* editorPhysics = engineState == EngineState::Editor ? scene->physics : nullptr;
                 if (!ent->HasComponent<TransformComponent>() && !ent->HasComponent<TerrainComponent>()) {
                     if (ImGui::CollapsingHeader("Transform", ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
-                        glm::vec3 tempOrigin = glm::vec3(ent->origin);
-                        if (ImGui::DragFloat3("Position", glm::value_ptr(tempOrigin), 0.1f)) {
-                            ent->origin = glm::dvec3(tempOrigin);
-                        }
-                        ImGui::DragFloat3("Rotation", glm::value_ptr(ent->angles), 1.0f);
-                        if (ent->className != "light_spot" && ent->className != "light_area_rect" &&
-                            ent->className != "light_probe") {
-                            ImGui::DragFloat3("Scale", glm::value_ptr(ent->scale), 0.1f);
-                        }
+                        const bool showScale = ent->className != "light_spot" && ent->className != "light_area_rect" &&
+                            ent->className != "light_probe";
+                        DrawEntityTransformInspector(*ent, editorPhysics, showScale);
                         ImGui::Spacing();
                     }
                 }
@@ -1578,7 +1580,7 @@ namespace {
                     ImGui::PushID(comp.get());
                     
                     if (ImGui::CollapsingHeader(comp->GetName().c_str(), ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_Framed)) {
-                        DrawComponentInspector(*comp);
+                        DrawComponentInspector(*comp, editorPhysics);
                         ImGui::Spacing();
                     }
                     

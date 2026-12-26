@@ -189,6 +189,38 @@ namespace Crescendo {
         ma_engine_play_sound(m_engine, path.c_str(), NULL);
     }
 
+    ma_sound* AudioServer::StartSpatialLoop(const std::string& filepath, glm::vec3 position, float pitch, float volume) {
+        if (!m_engine) return nullptr;
+        const auto path = resolvedAudioFile(filepath);
+        auto* sound = new ma_sound;
+        if (ma_sound_init_from_file(m_engine, path.c_str(), 0, nullptr, nullptr, sound) != MA_SUCCESS) {
+            std::cerr << "[Audio] Failed to load spatial loop: " << filepath << '\n';
+            delete sound;
+            return nullptr;
+        }
+        ma_sound_set_looping(sound, MA_TRUE);
+        ma_sound_set_min_distance(sound, 10.0f);
+        ma_sound_set_max_distance(sound, 55.0f);
+        ma_sound_set_rolloff(sound, 1.0f);
+        UpdateSpatialLoop(sound, position, pitch, volume);
+        if (ma_sound_start(sound) != MA_SUCCESS) StopSpatialLoop(sound);
+        return sound;
+    }
+
+    void AudioServer::UpdateSpatialLoop(ma_sound* sound, glm::vec3 position, float pitch, float volume) {
+        if (!sound) return;
+        ma_sound_set_position(sound, position.x, position.y, position.z);
+        ma_sound_set_pitch(sound, pitch);
+        ma_sound_set_volume(sound, volume);
+    }
+
+    void AudioServer::StopSpatialLoop(ma_sound*& sound) {
+        if (!sound) return;
+        ma_sound_uninit(sound);
+        delete sound;
+        sound = nullptr;
+    }
+
     void AudioServer::StartVehicleEngine(const std::string& filepath, float idlePitch) {
         if (!m_engine || m_vehicleEngineSound) return;
         const std::string path = resolvedAudioFile(filepath);

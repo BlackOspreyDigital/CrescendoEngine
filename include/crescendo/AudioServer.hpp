@@ -39,6 +39,11 @@ namespace Crescendo {
         // One-shot playback
         void PlayOneShot(const std::string& filepath, float volume = 1.0f);
 
+        // Caller stops the loop before the audio server shuts down.
+        ma_sound* StartSpatialLoop(const std::string& filepath, glm::vec3 position, float pitch, float volume);
+        void UpdateSpatialLoop(ma_sound* sound, glm::vec3 position, float pitch, float volume);
+        void StopSpatialLoop(ma_sound*& sound);
+
         void StartVehicleEngine(const std::string& filepath, float idlePitch);
         void UpdateVehicleEngine(float pitch, float load, float delta);
         void StopVehicleEngine();

@@ -7,6 +7,7 @@
 #include <crescendo/Vertex.hpp>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <cmath>
 #include <iostream>
 #include <unordered_map>
 #include <utility>
@@ -27,6 +28,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h> 
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 
 
 #include <Jolt/Physics/Vehicle/VehicleConstraint.h>
@@ -207,6 +209,16 @@ public:
         }
     }
 
+    static constexpr float MinimumMeshScale = 0.0001f;
+
+    static glm::vec3 NonSingularScale(glm::vec3 scale) {
+        for (int axis = 0; axis < 3; ++axis) {
+            if (std::abs(scale[axis]) < MinimumMeshScale)
+                scale[axis] = std::copysign(MinimumMeshScale, scale[axis]);
+        }
+        return scale;
+    }
+
     // The caller owns the added body; it is not tracked in entityBodyMap.
     JPH::BodyID CreateStaticMeshBody(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices,
         glm::dvec3 position, const glm::quat& rotation, glm::vec3 scale, bool doubleSided, float friction) {
@@ -216,21 +228,19 @@ public:
         }
         if (indices.size() < 3) return {};
 
-        // 1. Convert our Vulkan Vertices into Jolt's Float3 format, applying the model's scale
+        // Keep the mesh in local space so resizing can reuse its cooked triangles.
         JPH::VertexList joltVertices;
         joltVertices.reserve(vertices.size());
         for (const auto& v : vertices) {
-            joltVertices.push_back(JPH::Float3(v.pos.x * scale.x, v.pos.y * scale.y, v.pos.z * scale.z));
+            joltVertices.emplace_back(v.pos.x, v.pos.y, v.pos.z);
         }
 
-        // 2. Convert our raw index buffer into Jolt's IndexedTriangle format
         JPH::IndexedTriangleList joltIndices;
         joltIndices.reserve((indices.size() / 3) * (doubleSided ? 2 : 1));
-        const bool mirrored = scale.x * scale.y * scale.z < 0.0f;
         for (size_t i = 0; i + 2 < indices.size(); i += 3) {
             const auto a = indices[i];
-            const auto b = indices[i + (mirrored ? 2 : 1)];
-            const auto c = indices[i + (mirrored ? 1 : 2)];
+            const auto b = indices[i + 1];
+            const auto c = indices[i + 2];
             if (a >= vertices.size() || b >= vertices.size() || c >= vertices.size()) {
                 std::cerr << "[Physics] Mesh collider index is out of range\n";
                 return {};
@@ -249,9 +259,9 @@ public:
             return {};
         }
 
-        // 4. Attach it to a Static Body
+        const auto shape = MeshShapeAtScale(result.Get(), scale);
         BodyCreationSettings settings(
-            result.Get(),
+            shape.GetPtr(),
             JPH::RVec3(position.x, position.y, position.z),
             JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w),
             EMotionType::Static,
@@ -274,6 +284,17 @@ public:
         entityBodyMap[entityID] = body;
         const size_t triangleCount = (indices.size() / 3) * (doubleSided ? 2 : 1);
         std::cout << "[Physics] Mesh Collider generated for Entity " << entityID << " (" << triangleCount << " triangles)" << std::endl;
+    }
+
+    void SetMeshColliderScale(JPH::BodyID body, glm::vec3 scale) {
+        const auto current = bodyInterface->GetShape(body);
+        const JPH::Shape* mesh = current.GetPtr();
+        if (mesh->GetSubType() == JPH::EShapeSubType::Scaled)
+            mesh = static_cast<const JPH::ScaledShape*>(mesh)->GetInnerShape();
+        if (mesh->GetSubType() != JPH::EShapeSubType::Mesh) return;
+
+        const auto shape = MeshShapeAtScale(mesh, scale);
+        bodyInterface->SetShape(body, shape.GetPtr(), false, JPH::EActivation::DontActivate);
     }
 
     void CreateBox(int entityID, glm::vec3 position, glm::vec3 scale, bool isDynamic) {
@@ -381,5 +402,13 @@ public:
 
     static inline JPH::Vec3 ToJolt(glm::vec3 v) { return JPH::Vec3(v.x, v.y, v.z); }
     static inline glm::vec3 ToGlm(JPH::Vec3 v) { return glm::vec3(v.GetX(), v.GetY(), v.GetZ()); }
+
+private:
+    static JPH::RefConst<JPH::Shape> MeshShapeAtScale(const JPH::Shape* mesh, glm::vec3 scale) {
+        if (scale == glm::vec3(1.0f)) return mesh;
+        // Jolt's scale decorator handles mirrored winding without recooking the mesh.
+        scale = NonSingularScale(scale);
+        return new JPH::ScaledShape(mesh, JPH::Vec3(scale.x, scale.y, scale.z));
+    }
 };
 }
