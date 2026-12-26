@@ -76,6 +76,103 @@ Install `VK_LAYER_KHRONOS_validation` alongside a compatible loader and driver. 
 
 For renderer, ownership, or scene lifecycle changes, also exercise the changed path in the native UI or runtime. Start and shut down; open, switch, and close projects; check resize or MSAA rebuilds when relevant. Verify fence and semaphore ownership, image barriers, descriptor lifetimes, and shutdown using the [repository engineering guidance](../AGENTS.md#vulkan-synchronization-invariants) and [rendering contract](rendering.md). Record platform, GPU and driver, build configuration, the path exercised, and any warnings, errors, or skips. Do not suppress a validation error to make the run look clean.
 
+## CodeQL reconciliation (published revision)
+
+Read-only reconciliation against GitHub code scanning and the published source revision `788add5d97564a2921fe0779859f227d2c417191` (`refs/heads/main`, `origin/main`, `publication/deps-build`). No alerts were dismissed, no source suppressions were added, and no source or history changes were made for this reconciliation. Evidence below is from code-scanning API/SARIF queries and source inspection at `788add5`; tests were not re-executed.
+
+### Analysis provenance
+
+| Check | Result |
+| --- | --- |
+| Published revision | `788add5d97564a2921fe0779859f227d2c417191` |
+| Completed analysis | `2488538242`, CodeQL `2.27.7`, `/language:c-cpp`, `48` results, `58` rules, created `2026-12-26T03:16:07Z` |
+| Workflow | `Push on main` run `51887352647`: `headSha 788add5`, job `Analyze (c-cpp)` succeeded, completed `2026-12-26T03:17:16Z` |
+| Baseline analysis | `2487475359` at `ef01eb0e64038eda974b1ea9d8864b33470c1a56`, created `2026-12-25T20:59:07Z`, `61` results |
+| Dependency commit | Published `ceb9587` is a cherry-pick of local `201d846`; both diffs have patch-id `c60d3b69142e002a8c5dd6ad6608fd477e903c8f` |
+| Build commit | Published `788add5` is a cherry-pick of local `6061470`; both diffs have patch-id `23402fe78edb4fa7ceffb754365687bcdb478cdf` |
+| Published branch base | `ef01eb0` (`SECURITY.md`); local `main` at `6061470` has a different base and separate uncommitted edits, so these findings apply to `788add5` |
+
+All 17 closed alerts have `state=fixed`, `fixed_at=2026-12-26T03:16:07Z`, and `dismissed_reason=null`; none were dismissed. All 48 open alerts are warnings for `cpp/integer-multiplication-cast-to-long`.
+
+| Bucket | Count |
+| --- | --- |
+| Baseline open alerts | 61 |
+| Closed/fixed by the new analysis | 17 |
+| Persisted open alerts | 44 |
+| Newly opened alerts | 4 (`#62`–`#65`) |
+| Current open alerts | 48 |
+
+### Closed alerts (17)
+
+| Alert(s) | Baseline location | Closure evidence |
+| --- | --- | --- |
+| `#10`, `#11` | `deps/stb/stb_image.h:6994,7010` (GIF multi-frame `layers * stride`) | Fixed by the stb_image 2.34 GIF rework: per-frame headers plus `stbi__malloc_mad2(layers, stride, 0)` and `stbi__addints_valid`. Old expressions removed. |
+| `#12`, `#13` | `deps/stb/stb_image.h:6836,6840` (GIF `background`/`history`) | Fixed by removal: stb_image 2.34 removed the background/history buffers and rewrote disposal handling. |
+| `#14` | `deps/stb/stb_image.h:6527` (Softimage PIC `x*y*4`) | Fixed by removal: stb_image 2.34 dropped the PIC decoder; no `stbi__pic*` symbols remain. |
+| `#23` | `deps/stb/stb_image.h:1820` (`convert_format16` allocation) | Fixed upstream: replaced with checked `stbi__malloc_mad4(req_comp, x, y, 2, 0)` at line 1884; covered by `stbi__convert_format16` overflow tests. |
+| `#17`, `#18`, `#19`, `#20`, `#21`, `#22`, `#24`, `#25`, `#26` | `deps/xatlas.cpp` at 1112, 1059, 1048, 1004, 984, 975, 1370, 1225, 1213 | All nine fixed by local xatlas hardening: checked `checkedMulSize`/`checkedMulU32`/`checkedAddU32` helpers and `size_t` offset arithmetic cover `copyFrom`, `copyTo`, `insertAt`, `push_back`, `removeAt`, `setArrayCapacity`, `fillBytes`/`zeroOutMemory`, `BitImage::resize`, and row-copy paths. No xatlas alerts remain open. |
+| `#27` | `deps/miniaudio.h:94954` (MP3 frame count product) | Fixed by the MP3 backport: explicit `(ma_uint64)detectedMP3FrameCount * firstFramePCMFrameCount` at new line 94984 plus Xing/Info bounds checks; regression test asserts a result above 32 bits. |
+| `#61` | `deps/imgui/imgui.cpp:21933` (format mismatch) | Fixed by the documented ImGui backport: `"0x%X"` changed to `"0x%" IM_PRIX64` for the 64-bit debug texture ID. |
+
+### Remaining open alerts grouped by dependency and rule
+
+| Dependency / files | Rule | Open alerts |
+| --- | --- | --- |
+| Dear ImGui: `deps/imgui/imstb_truetype.h`, `imgui_draw.cpp`, `imgui_widgets.cpp` | `cpp/integer-multiplication-cast-to-long` | 9: `#1`–`#4` in `imstb_truetype.h`; `#5`–`#8` in `imgui_draw.cpp`; `#9` in `imgui_widgets.cpp` |
+| `deps/stb/stb_image.h` | `cpp/integer-multiplication-cast-to-long` | 5: `#15`, `#16`, `#62`, `#63`, `#64` |
+| `deps/miniaudio.h` | `cpp/integer-multiplication-cast-to-long` | 34: `#28`–`#60`, `#65` |
+| `deps/xatlas.cpp` | — | 0 |
+| **Total** | | **48** |
+
+### Newly opened alerts `#62`–`#65`
+
+| Alert | Published location | Determination |
+| --- | --- | --- |
+| `#62`, `#63` | `deps/stb/stb_image.h:6591,6596` (GIF first-frame `4 * g->w * g->h` allocation and clear) | Not new defects. They are newly reported expressions in the upstream 2.34 GIF rewrite, immediately guarded by `stbi__mad3sizes_valid(4, g->w, g->h, 0)` at line 6589. The old 2.30 first-frame code used an intermediate `pcount`; the rewrite inlined the product. |
+| `#64` | `deps/stb/stb_image.h:3423` (progressive JPEG coefficient zeroing) | Not a new defect. The `memset` line was added by stb_image 2.34, after a preceding checked `stbi__malloc_mad3(w2, h2, sizeof(short), 15)` at line 3418; the allocation guard rejects overflowing dimensions before this line executes. |
+| `#65` | `deps/miniaudio.h:82805` (`(MA_SIZE_MAX / bytesPerFrame) * bytesPerFrame`) | Previously undetected, unchanged pre-existing expression: it exists at baseline `ef01eb0:deps/miniaudio.h:82800` (shifted five lines by the resource-manager hunk), with no nearby dependency patch. The floor-multiple is mathematically bounded by `MA_SIZE_MAX`, and the branch is unreachable on 64-bit when `MA_SIZE_MAX == SIZE_MAX`; this is guarded arithmetic/false positive, not a new defect. |
+
+### Comparison with the dependency audit
+
+- **stb_image 2.34 (`docs/dependencies.md`):** the header identifies v2.34; PIC removal, GIF rewrite, and checked `mad3`/`mad4` allocation helpers match the audit. The six closed stb findings are resolved by upstream code changes/removal. The five remaining stb alerts are guarded upstream multiplications (PSD guard at 6216, PNG dimension validation at 4798, GIF guard at 6589, JPEG allocation guard at 3418).
+- **Dear ImGui 1.92.6 WIP:** the only documented local patch is the 64-bit format specifier used at `imgui.cpp:21933`, which closes `#61`; the other nine ImGui alerts are untouched upstream code, consistent with the audit's "not a wholesale ImGui update" statement.
+- **Miniaudio 0.11.24:** the base version and targeted backports (resource-manager cleanup, MP3 Xing/Info bounds and 64-bit frame count) match the audit. The MP3 finding `#27` is fixed; the remaining miniaudio alerts are upstream arithmetic in downstream device, node-graph, ring-buffer, noise, and WAV paths, including `#65` at an unchanged pre-existing line.
+- **xatlas:** the documented local checked arithmetic, mesh-rollback, task-publication, and output-cleanup changes match the source. All nine original xatlas findings are fixed; no open xatlas alert remains. The attached security test exercises checked allocation/overflow boundaries and pack rollback, though it is a registered test, not a recorded run in this reconciliation.
+- **Original xatlas and ImGui dispositions:** all nine original xatlas findings closed as fixed; the single ImGui format mismatch `#61` closed as fixed. No alert was closed by dismissal or suppression.
+
+### Classification of the remaining 48 alerts
+
+| Category | Alerts | Evidence and boundary |
+| --- | --- | --- |
+| Guarded arithmetic or bounded invariants (11) | stb `#15`, `#16`, `#62`, `#63`, `#64`; miniaudio `#33`, `#34`, `#35`, `#65`; ImGui `#6`, `#9` | stb guards are listed above. Miniaudio node cache capacity is clamped to 16 bits (`ma_node_config_get_cache_size_in_frames`) and device channels are validated to `MA_MAX_CHANNELS`; `#65` is a bounded floor-multiple/dead 64-bit branch. ImGui `#6` is bounded by asserted texture-rectangle ranges; `#9` is slider math with `t` clamped to `(0, 1)` and is not a memory-access issue. |
+| Unused or non-selected code paths (22) | ImGui stb_truetype `#1`–`#4`; miniaudio noise `#39`–`#44`; miniaudio PCM/duplex ring buffer `#45`–`#52`; miniaudio JACK backend `#54`–`#57` | `stbtt_GetGlyphSDF`, `stbtt_PackBegin`, `stbtt_BakeFontBitmap`, and `stbtt_GetGlyphBitmapSubpixel` have no call sites in the repository; ImGui uses its own atlas builder and `stbtt_MakeGlyphBitmapSubpixelPrefilter`. `ma_noise_*` is unused by `AudioServer` or the engine. `ma_pcm_rb`/`ma_duplex_rb` are used by duplex capture and the public miniaudio API; `AudioServer` creates a playback-only default engine. JACK is compiled conditionally and only runs when that backend is selected; it is not exercised by current audio tests. |
+| Unresolved upstream findings on active paths, bounded by current defaults (15) | miniaudio `#28`–`#32`, `#36`–`#38`, `#53`, `#58`–`#60`; ImGui `#5`, `#7`, `#8` | These are unguarded upstream products in the default playback engine/device path or font/texture atlas path. Current `AudioServer` uses `ma_engine_init(NULL)` (device-validated channels, small default period), and ImGui's default atlas clamps textures to `TexMaxWidth`/`TexMaxHeight` 8192 with the default font, so the products fit. Extreme embedder period/window/font configuration could overflow; in particular `#53` (device intermediary allocation) and `#28`/`#38` (processing-cache allocations) could under-allocate if a caller supplies extreme configuration. Keep tracked as unresolved upstream hardening gaps, not reachable from current untrusted project assets. |
+| Reachable defects in the published revision | 0 identified | No remaining alert is demonstrated reachable as a memory-safety defect from project assets or current default editor/runtime inputs. Decoder-adjacent stb alerts are guarded, xatlas is clean, and the new alerts `#62`–`#65` are guarded/relocated findings rather than new defects. |
+
+### Post-hardening publication (`519259a`)
+
+The approved hardening was published as `519259a7b2cf72f32dbbb8bf7c34f79bcec74d62` on top of `788add5` (`origin/main`). `Push on main` run `51890495364` (`headSha 519259a`, completed successfully) produced analysis `2488611590`, CodeQL `2.27.7`, `/language:c-cpp`, created `2026-12-26T03:42:21Z`, with **29 results**.
+
+Applied changes:
+
+- **miniaudio:** added checked `size_t`/64-bit arithmetic helpers and applied them to active device, ALSA, node-graph, engine-node, and sound paths (`#28`–`#32`, `#36`–`#38`, `#53`, `#58`–`#60`); hardened node cache/layout sizing (`#33`–`#35`) and the WAV `MA_SIZE_MAX` floor-multiple expression (`#65`); validated node-graph channel counts (`MA_MAX_CHANNELS`) and per-bus channel counts; added extreme-configuration regression coverage using custom allocation limits and the null backend for node-graph, node-bus, engine-period, playback, capture, and duplex device paths.
+- **Dear ImGui:** checked `ImTextureData::Create` allocation/clear size arithmetic and overflow rejection, plus glyph rectangle bounds and temporary-buffer sizing before packing (`#5`, `#7`, `#8`); added the display-independent `crescendo_imgui_texture_bounds_test`.
+- **Verification:** full `cmake --build build` completed; the eight registered `unit` tests passed (including the new miniaudio extreme-configuration and ImGui texture-bounds tests); `crescendo_editor_ui_validation_test` and `crescendo_engine_lifecycle_test` passed.
+
+CodeQL delta:
+
+- **Closed/fixed (19):** `#28`–`#38`, `#53`, `#58`–`#60`, `#65`, `#5`, `#7`, `#8` (all `fixed`, `dismissed_reason=null`).
+- **Newly opened:** 0.
+- **Remaining open (29):** ImGui `#1`–`#4`, `#6`, `#9` (6); stb_image `#15`, `#16`, `#62`–`#64` (5); miniaudio `#39`–`#52`, `#54`–`#57` (18). Alert `#6` shifted from line 2965 to 2990 because of the inserted helper and is the same guarded block-copy warning.
+
+Remaining classification at `519259a`: **7 guarded/bounded** (stb `#15`, `#16`, `#62`–`#64`; ImGui `#6`, `#9`), **22 unused or non-selected code paths** (ImGui stb_truetype `#1`–`#4`; miniaudio noise `#39`–`#44`, PCM/duplex ring buffer `#45`–`#52`, JACK `#54`–`#57`), and **0 unresolved active-path or reachable defect alerts**.
+
+### Recommended next steps
+
+1. Keep the remaining 29 alerts open or triaged as upstream guarded/non-selected warnings; do not suppress them without a separate decision.
+2. Revisit unused miniaudio surfaces (`MA_NO_GENERATION` for noise and `MA_NO_JACK` if JACK is unsupported) only after confirming no SDK consumer relies on them.
+3. Track upstream ImGui/stb_image fixes for the remaining guarded warnings; re-run CodeQL after any future dependency update and repeat the commit/analysis provenance check.
+
 ## Unsupported claims and open gaps
 
 - **Vulkan deferred lighting and SSAO:** the current material pass evaluates lighting directly. Screen-space reflection trace/resolve is deferred; the SSAO setting does not establish an active SSAO pass.
