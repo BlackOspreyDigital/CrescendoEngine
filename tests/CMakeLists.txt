@@ -18,6 +18,56 @@ set_tests_properties(crescendo_vfs_resource_test PROPERTIES
     LABELS "unit"
 )
 
+# stb_image decode/overflow regression coverage (display-independent).
+add_executable(crescendo_stb_image_security_test
+    stb_image_security_test.cpp
+)
+target_include_directories(crescendo_stb_image_security_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/deps/stb
+)
+target_compile_features(crescendo_stb_image_security_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_stb_image_security_test PRIVATE -Wall)
+add_test(NAME crescendo_stb_image_security_test COMMAND crescendo_stb_image_security_test)
+set_tests_properties(crescendo_stb_image_security_test PROPERTIES
+    LABELS "unit"
+)
+
+# Miniaudio decoding/playback regression coverage (headless noDevice engine).
+add_executable(crescendo_miniaudio_audio_test
+    miniaudio_audio_test.cpp
+)
+target_include_directories(crescendo_miniaudio_audio_test PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/deps
+)
+target_link_libraries(crescendo_miniaudio_audio_test PRIVATE Threads::Threads)
+target_compile_features(crescendo_miniaudio_audio_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_miniaudio_audio_test PRIVATE -Wall)
+add_test(NAME crescendo_miniaudio_audio_test COMMAND crescendo_miniaudio_audio_test)
+set_tests_properties(crescendo_miniaudio_audio_test PROPERTIES
+    LABELS "unit"
+)
+
+# xatlas checked-arithmetic and glTF lightmap-UV regression coverage.
+add_executable(crescendo_xatlas_security_test
+    xatlas_security_test.cpp
+)
+target_include_directories(crescendo_xatlas_security_test PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/include
+    ${CMAKE_SOURCE_DIR}/src
+    ${CMAKE_SOURCE_DIR}/deps
+)
+target_link_libraries(crescendo_xatlas_security_test PRIVATE Crescendo::Core)
+target_compile_definitions(crescendo_xatlas_security_test PRIVATE CRESCENDO_XATLAS_TEST_WITH_ASSET_LOADER=1)
+target_compile_features(crescendo_xatlas_security_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_xatlas_security_test PRIVATE -Wall)
+add_test(NAME crescendo_xatlas_security_test COMMAND crescendo_xatlas_security_test)
+set_tests_properties(crescendo_xatlas_security_test PROPERTIES
+    LABELS "unit"
+    TIMEOUT 30
+)
+
 if (NOT EMSCRIPTEN)
     add_executable(crescendo_launcher_test
         launcher_test.cpp
