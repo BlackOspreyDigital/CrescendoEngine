@@ -39,6 +39,7 @@ Native test names and labels come from [tests/CMakeLists.txt](../tests/CMakeList
 | `unit` | [`crescendo_launcher_orchestration_test`](../tests/launcher_orchestration_test.cpp) | SDK discovery, process output and cancellation, per-config CMake directories, launch metadata, stale output handling, incremental reuse, and Linux crash recovery. |
 | `install`, `integration` | [`crescendo_installed_sdk_test`](../tests/installed_sdk_test.cmake) | Staged installation, supported launchers and resources, public header self-containment, external host compilation and staging, configuration isolation, relocation, path/content isolation, and native Player editor-symbol checks. No display is needed. Uses `readelf`/`llvm-readelf` for the launcher and `nm`/`llvm-nm` for the Player. |
 | `gpu`, `integration` | [`crescendo_engine_lifecycle_test`](../tests/engine_lifecycle_test.cpp) | Native project switching and resource release, editor and material previews, HDR and audio reset, MSAA, portable scene/material references, relocatable assets, preflight rejection, and recovery after failed restore. Requires a graphical session and Vulkan. |
+| `gpu`, `integration` | [`crescendo_editor_ui_validation_test`](../tests/editor_ui_validation_test.cpp) | Editor ImGui startup (docking, SDL2/Vulkan backends, custom theme), project loading, viewport resizing, MSAA switching, and shutdown. Requires a graphical session and Vulkan; visual appearance is not asserted. |
 
 ## Run the regressions
 

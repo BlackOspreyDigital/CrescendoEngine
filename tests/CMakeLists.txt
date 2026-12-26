@@ -171,14 +171,36 @@ if (CRESCENDO_BUILD_GPU_TESTS)
     target_compile_features(crescendo_engine_lifecycle_test PRIVATE cxx_std_17)
     target_compile_options(crescendo_engine_lifecycle_test PRIVATE -Wall)
     set_target_properties(crescendo_engine_lifecycle_test PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+        RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}"
     )
-    crescendo_add_runtime_resources(crescendo_engine_lifecycle_test)
+    add_dependencies(crescendo_engine_lifecycle_test SpectraResources)
 
     add_test(NAME crescendo_engine_lifecycle_test COMMAND crescendo_engine_lifecycle_test)
     set_tests_properties(crescendo_engine_lifecycle_test PROPERTIES
         LABELS "gpu;integration"
-        ENVIRONMENT "CRESCENDO_ENGINE_ROOT=${CMAKE_BINARY_DIR}/bin"
+        ENVIRONMENT "CRESCENDO_ENGINE_ROOT=$<TARGET_FILE_DIR:crescendo_engine_lifecycle_test>"
+        SKIP_RETURN_CODE 77
+    )
+
+    add_executable(crescendo_editor_ui_validation_test
+        editor_ui_validation_test.cpp
+    )
+    target_link_libraries(crescendo_editor_ui_validation_test PRIVATE Crescendo::SpectraHost)
+    target_include_directories(crescendo_editor_ui_validation_test PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/src
+    )
+    target_compile_features(crescendo_editor_ui_validation_test PRIVATE cxx_std_17)
+    target_compile_options(crescendo_editor_ui_validation_test PRIVATE -Wall)
+    set_target_properties(crescendo_editor_ui_validation_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}"
+    )
+    add_dependencies(crescendo_editor_ui_validation_test SpectraResources)
+
+    add_test(NAME crescendo_editor_ui_validation_test COMMAND crescendo_editor_ui_validation_test)
+    set_tests_properties(crescendo_editor_ui_validation_test PROPERTIES
+        LABELS "gpu;integration"
+        ENVIRONMENT "CRESCENDO_ENGINE_ROOT=$<TARGET_FILE_DIR:crescendo_editor_ui_validation_test>"
         SKIP_RETURN_CODE 77
     )
 endif()

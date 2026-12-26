@@ -331,11 +331,13 @@ set_target_properties(CrescendoSpectraHost PROPERTIES EXPORT_NAME SpectraHost)
 
 if (NOT EMSCRIPTEN)
     # Keep one native runtime tree, including with multi-config generators.
-    set(sdk_runtime_dir "$<1:${CMAKE_CURRENT_BINARY_DIR}/bin>")
+    set(runtime_dir "${CMAKE_CURRENT_BINARY_DIR}/bin")
+    set(sdk_runtime_dir "$<1:${runtime_dir}>")
     find_program(GLSLC_EXECUTABLE glslc REQUIRED)
     file(GLOB SHADER_FILES CONFIGURE_DEPENDS "src/shaders/*.vert" "src/shaders/*.frag" "src/shaders/*.comp")
     file(GLOB SHADER_HEADERS CONFIGURE_DEPENDS "src/shaders/*.glsl")
-    set(CRESCENDO_RUNTIME_SHADER_DIR "${CMAKE_CURRENT_BINARY_DIR}/crescendo_runtime/shaders")
+    # Compile directly to the shared runtime tree: each staged file has one producer.
+    set(CRESCENDO_RUNTIME_SHADER_DIR "${runtime_dir}/shaders")
     set(CRESCENDO_RUNTIME_SHADER_OUTPUTS "")
     foreach(SHADER ${SHADER_FILES})
         get_filename_component(SHADER_NAME ${SHADER} NAME)
@@ -344,45 +346,23 @@ if (NOT EMSCRIPTEN)
             OUTPUT "${SPV_FILE}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${CRESCENDO_RUNTIME_SHADER_DIR}"
             COMMAND ${GLSLC_EXECUTABLE} "${SHADER}" -o "${SPV_FILE}"
-            DEPENDS ${SHADER} ${SHADER_HEADERS}
+            DEPENDS "${SHADER}" ${SHADER_HEADERS} "${GLSLC_EXECUTABLE}"
             VERBATIM
         )
         list(APPEND CRESCENDO_RUNTIME_SHADER_OUTPUTS "${SPV_FILE}")
     endforeach()
     add_custom_target(CrescendoRuntimeShaders ALL DEPENDS ${CRESCENDO_RUNTIME_SHADER_OUTPUTS})
-    # Compatibility target: callers that depend on SpectraResources still get
-    # the SDK shader build, while executable targets stage resources with the
-    # reusable helper below.
-    add_custom_target(SpectraResources DEPENDS CrescendoRuntimeShaders)
-    set_property(GLOBAL PROPERTY CRESCENDO_RUNTIME_SHADER_OUTPUTS "${CRESCENDO_RUNTIME_SHADER_OUTPUTS}")
-    set_property(GLOBAL PROPERTY CRESCENDO_ENGINE_CONFIG_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml")
-
-    function(crescendo_add_runtime_resources target)
-        if (NOT TARGET "${target}")
-            message(FATAL_ERROR "crescendo_add_runtime_resources: unknown target '${target}'")
-        endif()
-        get_target_property(_crescendo_target_type "${target}" TYPE)
-        if (NOT _crescendo_target_type STREQUAL "EXECUTABLE")
-            message(FATAL_ERROR "crescendo_add_runtime_resources: target '${target}' must be an executable")
-        endif()
-        get_property(_crescendo_shader_outputs GLOBAL PROPERTY CRESCENDO_RUNTIME_SHADER_OUTPUTS)
-        get_property(_crescendo_config_source GLOBAL PROPERTY CRESCENDO_ENGINE_CONFIG_SOURCE)
-        add_dependencies("${target}" CrescendoRuntimeShaders)
-        set(_crescendo_link_depends ${_crescendo_shader_outputs} "${_crescendo_config_source}")
-        set_property(TARGET "${target}" APPEND PROPERTY LINK_DEPENDS ${_crescendo_link_depends})
-        set(_crescendo_stage_commands
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/shaders"
-            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${target}>/conf"
-            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_crescendo_config_source}" "$<TARGET_FILE_DIR:${target}>/conf/engine_settings.toml"
-        )
-        foreach(_crescendo_spv IN LISTS _crescendo_shader_outputs)
-            get_filename_component(_crescendo_spv_name "${_crescendo_spv}" NAME)
-            list(APPEND _crescendo_stage_commands
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_crescendo_spv}" "$<TARGET_FILE_DIR:${target}>/shaders/${_crescendo_spv_name}"
-            )
-        endforeach()
-        add_custom_command(TARGET "${target}" POST_BUILD ${_crescendo_stage_commands} VERBATIM)
-    endfunction()
+    set(runtime_config_source "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml")
+    set(runtime_config "${runtime_dir}/conf/engine_settings.toml")
+    add_custom_command(
+        OUTPUT "${runtime_config}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${runtime_dir}/conf"
+        COMMAND ${CMAKE_COMMAND} -E copy "${runtime_config_source}" "${runtime_config}"
+        DEPENDS "${runtime_config_source}"
+        VERBATIM
+    )
+    add_custom_target(SpectraResources DEPENDS "${runtime_config}")
+    add_dependencies(SpectraResources CrescendoRuntimeShaders)
 endif()
 
 # [ SPECTRA - 3D WORLD EDITOR ] (Runs the full game engine runtime)
@@ -407,7 +387,7 @@ if (CRESCENDO_BUILD_SPECTRA)
         )
     else()
         set_target_properties(Spectra PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
-        crescendo_add_runtime_resources(Spectra)
+        add_dependencies(Spectra SpectraResources)
     endif()
 endif()
 
@@ -417,7 +397,7 @@ if (NOT EMSCRIPTEN)
     target_include_directories(CrescendoPlayer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(CrescendoPlayer PRIVATE Crescendo::Core)
     set_target_properties(CrescendoPlayer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
-    crescendo_add_runtime_resources(CrescendoPlayer)
+    add_dependencies(CrescendoPlayer SpectraResources)
     # [ LEMUR - STANDALONE TAG EDITOR ]
     # Lemur keeps its independent SDL_Renderer ImGui backend.
     if (CRESCENDO_BUILD_LEMUR)
@@ -541,6 +521,7 @@ if (NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_BINARY_DIR}/CrescendoConfig.cmake"
         "${CMAKE_CURRENT_BINARY_DIR}/CrescendoConfigVersion.cmake"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CrescendoRuntimeResources.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CrescendoStageRuntimeResources.cmake"
         DESTINATION "${CRESCENDO_INSTALL_CMAKE_DIR}"
     )
 
@@ -560,9 +541,8 @@ if (NOT EMSCRIPTEN)
         FILES_MATCHING PATTERN "*.h" PATTERN "*.inl"
     )
 
-    install(DIRECTORY "${CRESCENDO_RUNTIME_SHADER_DIR}/"
+    install(FILES ${CRESCENDO_RUNTIME_SHADER_OUTPUTS}
         DESTINATION "${CRESCENDO_INSTALL_RESOURCE_DIR}/shaders"
-        FILES_MATCHING PATTERN "*.spv"
     )
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml"
         DESTINATION "${CRESCENDO_INSTALL_RESOURCE_DIR}/conf"
@@ -582,9 +562,8 @@ if (NOT EMSCRIPTEN)
     endif()
     install(TARGETS CrescendoPlayer RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     # Installed native hosts resolve engine:// relative to their executable directory.
-    install(DIRECTORY "${CRESCENDO_RUNTIME_SHADER_DIR}/"
+    install(FILES ${CRESCENDO_RUNTIME_SHADER_OUTPUTS}
         DESTINATION "${CMAKE_INSTALL_BINDIR}/shaders"
-        FILES_MATCHING PATTERN "*.spv"
     )
     install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/conf/engine_settings.toml"
         DESTINATION "${CMAKE_INSTALL_BINDIR}/conf"

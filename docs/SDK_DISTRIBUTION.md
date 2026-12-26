@@ -97,6 +97,12 @@ cmake -S . -B build/Release \
 cmake --build build/Release --parallel "$(nproc)"
 ```
 
-Do not run manual CMake builds concurrently with launcher-managed builds of the same directory. See [resource namespaces](runtime.md#resource-namespaces) for relocating an executable with its staged files. The [installed SDK regression](engineering.md#coverage-map) exercises export, staging, and relocation.
+Do not run independent CMake invocations concurrently against the same build directory. Installed consumers sharing an executable directory must use the same SDK resource set. See [resource namespaces](runtime.md#resource-namespaces) for relocating an executable with its staged files.
+
+## Current validation scope
+
+Native Linux x86-64 single-config Debug and Release passed the unit, GPU, and installed SDK suites, including external consumer builds and relocation. Ninja Multi-Config Debug and Release passed both native GPU tests. Vulkan validation was enabled for Debug. Manual integration testing reported clean audio playback, successful gameplay loading, and asset importing.
+
+These results do not certify Windows, cross-distribution ABI compatibility, Emscripten/WebGPU, exhaustive gameplay, or all external asset formats. Installed SDK consumers were tested in separate single-config Debug and Release builds, distinct from the multi-config native GPU run. See [validation coverage](engineering.md#coverage-map) and [dependency provenance and licenses](dependencies.md).
 
 Sources: [build and install rules](../CMakeLists.txt), [installed package](../cmake/CrescendoConfig.cmake.in), [resource staging helper](../cmake/CrescendoRuntimeResources.cmake), [Blank template build](../templates/blank/files/CMakeLists.txt.in).

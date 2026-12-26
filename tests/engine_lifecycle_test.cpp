@@ -318,8 +318,12 @@ int main() {
                "\"TargetName\":\"OptionalTexture\",\"Material\":{\"TextureOverrides\":{\"BaseColor\":\"assets/textures/missing.png\"}},"
                "\"Transform\":{\"Position\":[0,0,0],\"Rotation\":[0,0,0],\"Scale\":[1,1,1]}}]}\n");
 
-    setenv("XDG_CONFIG_HOME", (base / "userconfig").c_str(), 1);
-    setenv("XDG_CACHE_HOME", (base / "usercache").c_str(), 1);
+    const auto fixtureRoot = fs::canonical(base);
+    if (SDL_setenv("XDG_CONFIG_HOME", (fixtureRoot / "userconfig").string().c_str(), 1) != 0 ||
+        SDL_setenv("XDG_CACHE_HOME", (fixtureRoot / "usercache").string().c_str(), 1) != 0) {
+        std::cerr << "FAIL: could not isolate lifecycle test settings and cache\n";
+        return 1;
+    }
 
     Engine engine;
     expect(engine.Initialize("Phase2Harness", 1280, 720, "",
