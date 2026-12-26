@@ -167,6 +167,12 @@ CodeQL delta:
 
 Remaining classification at `519259a`: **7 guarded/bounded** (stb `#15`, `#16`, `#62`–`#64`; ImGui `#6`, `#9`), **22 unused or non-selected code paths** (ImGui stb_truetype `#1`–`#4`; miniaudio noise `#39`–`#44`, PCM/duplex ring buffer `#45`–`#52`, JACK `#54`–`#57`), and **0 unresolved active-path or reachable defect alerts**.
 
+### Latest published verification (`24d82a0`)
+
+The latest published feature commit `24d82a009ee7bdad0be0092f774e66ae361b16c8` adds road lighting, spatial audio loops, mesh collider scaling, and bundled audio assets (local commit `c4848d3`, with the `RenderingServer.cpp` change ported onto the published rendering baseline). `Push on main` run `51895331161` (`headSha 24d82a0`) completed successfully on `2026-12-26T04:26:47Z`; job `Analyze (c-cpp)` (`160446073179`) succeeded, producing analysis `2488731776`, CodeQL `2.27.7`, `/language:c-cpp`, created `2026-12-26T04:25:34Z`, with **29 results** and 58 rules.
+
+Current code-scanning state at `24d82a0` matches the post-hardening result: **65 total alerts, 36 fixed, 29 open, 0 dismissed**. All 29 open alerts remain warnings for `cpp/integer-multiplication-cast-to-long`: ImGui 6 (`#1`–`#4`, `#6`, `#9`), stb_image 5 (`#15`, `#16`, `#62`–`#64`), and miniaudio 18 (`#39`–`#52`, `#54`–`#57`). The intervening documentation pushes (`509809b` run `51894176236`, analysis `2488700659`; `42c2584` run `51895091388`, analysis `2488718584`) also succeeded with 29 results. The road-lighting and audio changes introduced no new CodeQL alerts and did not reopen any fixed alert.
+
 ### Recommended next steps
 
 1. Keep the remaining 29 alerts open or triaged as upstream guarded/non-selected warnings; do not suppress them without a separate decision.
