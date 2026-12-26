@@ -11611,6 +11611,34 @@ IMPLEMENTATION
 #endif
 
 
+/* Crescendo hardening: checked size arithmetic for 32-bit overflow-prone products. */
+static MA_INLINE ma_bool32 ma_mul_size_checked(size_t a, size_t b, size_t* pResult)
+{
+    if (a != 0 && b > MA_SIZE_MAX / a) {
+        return MA_FALSE;
+    }
+    *pResult = a * b;
+    return MA_TRUE;
+}
+
+static MA_INLINE ma_bool32 ma_add_size_checked(size_t a, size_t b, size_t* pResult)
+{
+    if (a > MA_SIZE_MAX - b) {
+        return MA_FALSE;
+    }
+    *pResult = a + b;
+    return MA_TRUE;
+}
+
+static MA_INLINE ma_bool32 ma_mul_u64_checked(ma_uint64 a, ma_uint64 b, ma_uint64* pResult)
+{
+    if (a != 0 && b > MA_UINT64_MAX / a) {
+        return MA_FALSE;
+    }
+    *pResult = a * b;
+    return MA_TRUE;
+}
+
 /* Architecture Detection */
 #if !defined(MA_64BIT) && !defined(MA_32BIT)
 #ifdef _WIN32
@@ -20396,7 +20424,7 @@ static void ma_device__handle_data_callback(ma_device* pDevice, void* pFramesOut
                 }
 
                 if (!pDevice->noClip && pDevice->playback.format == ma_format_f32) {
-                    ma_clip_samples_f32((float*)pFramesOut, (const float*)pFramesOut, frameCount * pDevice->playback.channels);   /* Intentionally specifying the same pointer for both input and output for in-place processing. */
+                    ma_clip_samples_f32((float*)pFramesOut, (const float*)pFramesOut, (ma_uint64)frameCount * (ma_uint64)pDevice->playback.channels);   /* Intentionally specifying the same pointer for both input and output for in-place processing. */
                 }
             }
         }
@@ -29413,7 +29441,18 @@ static ma_result ma_device_init_by_type__alsa(ma_device* pDevice, const ma_devic
 
     /* Buffer Size */
     {
-        ma_snd_pcm_uframes_t actualBufferSizeInFrames = ma_calculate_buffer_size_in_frames_from_descriptor(pDescriptor, internalSampleRate, pConfig->performanceProfile) * internalPeriods;
+        ma_snd_pcm_uframes_t actualBufferSizeInFrames;
+        ma_uint64 actualBufferSizeInFrames64;
+
+        if (internalPeriods == 0 ||
+            !ma_mul_u64_checked((ma_uint64)ma_calculate_buffer_size_in_frames_from_descriptor(pDescriptor, internalSampleRate, pConfig->performanceProfile), (ma_uint64)internalPeriods, &actualBufferSizeInFrames64) ||
+            actualBufferSizeInFrames64 > (ma_uint64)((ma_snd_pcm_uframes_t)-1)) {
+            ma_free(pHWParams, &pDevice->pContext->allocationCallbacks);
+            ((ma_snd_pcm_close_proc)pDevice->pContext->alsa.snd_pcm_close)(pPCM);
+            ma_log_post(ma_device_get_log(pDevice), MA_LOG_LEVEL_ERROR, "[ALSA] Buffer size is too large.");
+            return MA_OUT_OF_MEMORY;
+        }
+        actualBufferSizeInFrames = (ma_snd_pcm_uframes_t)actualBufferSizeInFrames64;
 
         resultALSA = ((ma_snd_pcm_hw_params_set_buffer_size_near_proc)pDevice->pContext->alsa.snd_pcm_hw_params_set_buffer_size_near)(pPCM, pHWParams, &actualBufferSizeInFrames);
         if (resultALSA < 0) {
@@ -29465,7 +29504,15 @@ static ma_result ma_device_init_by_type__alsa(ma_device* pDevice, const ma_devic
 
     resultALSA = ((ma_snd_pcm_sw_params_get_boundary_proc)pDevice->pContext->alsa.snd_pcm_sw_params_get_boundary)(pSWParams, &bufferBoundary);
     if (resultALSA < 0) {
-        bufferBoundary = internalPeriodSizeInFrames * internalPeriods;
+        ma_uint64 bufferBoundary64;
+        if (!ma_mul_u64_checked((ma_uint64)internalPeriodSizeInFrames, (ma_uint64)internalPeriods, &bufferBoundary64) ||
+            bufferBoundary64 > (ma_uint64)((ma_snd_pcm_uframes_t)-1)) {
+            ma_free(pSWParams, &pDevice->pContext->allocationCallbacks);
+            ((ma_snd_pcm_close_proc)pDevice->pContext->alsa.snd_pcm_close)(pPCM);
+            ma_log_post(ma_device_get_log(pDevice), MA_LOG_LEVEL_ERROR, "[ALSA] Software buffer boundary overflow.");
+            return MA_OUT_OF_MEMORY;
+        }
+        bufferBoundary = (ma_snd_pcm_uframes_t)bufferBoundary64;
     }
 
     if (deviceType == ma_device_type_playback && !isUsingMMap) {   /* Only playback devices in writei/readi mode need a start threshold. */
@@ -43855,7 +43902,7 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
         }
 
         if (pConfig->deviceType == ma_device_type_capture || pConfig->deviceType == ma_device_type_duplex || pConfig->deviceType == ma_device_type_loopback) {
-            ma_uint32 intermediaryBufferSizeInBytes;
+            ma_uint64 intermediaryBufferSizeInBytes;
 
             pDevice->capture.intermediaryBufferLen = 0;
             pDevice->capture.intermediaryBufferCap = intermediaryBufferCap;
@@ -43863,7 +43910,11 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
                 pDevice->capture.intermediaryBufferCap = pDevice->capture.internalPeriodSizeInFrames;
             }
 
-            intermediaryBufferSizeInBytes = pDevice->capture.intermediaryBufferCap * ma_get_bytes_per_frame(pDevice->capture.format, pDevice->capture.channels);
+            if (!ma_mul_u64_checked((ma_uint64)pDevice->capture.intermediaryBufferCap, (ma_uint64)ma_get_bytes_per_frame(pDevice->capture.format, pDevice->capture.channels), &intermediaryBufferSizeInBytes) ||
+                intermediaryBufferSizeInBytes > (ma_uint64)MA_SIZE_MAX) {
+                ma_device_uninit(pDevice);
+                return MA_OUT_OF_MEMORY;
+            }
 
             pDevice->capture.pIntermediaryBuffer = ma_malloc((size_t)intermediaryBufferSizeInBytes, &pContext->allocationCallbacks);
             if (pDevice->capture.pIntermediaryBuffer == NULL) {
@@ -43889,7 +43940,11 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
                 }
             }
 
-            intermediaryBufferSizeInBytes = pDevice->playback.intermediaryBufferCap * ma_get_bytes_per_frame(pDevice->playback.format, pDevice->playback.channels);
+            if (!ma_mul_u64_checked((ma_uint64)pDevice->playback.intermediaryBufferCap, (ma_uint64)ma_get_bytes_per_frame(pDevice->playback.format, pDevice->playback.channels), &intermediaryBufferSizeInBytes) ||
+                intermediaryBufferSizeInBytes > (ma_uint64)MA_SIZE_MAX) {
+                ma_device_uninit(pDevice);
+                return MA_OUT_OF_MEMORY;
+            }
 
             pDevice->playback.pIntermediaryBuffer = ma_malloc((size_t)intermediaryBufferSizeInBytes, &pContext->allocationCallbacks);
             if (pDevice->playback.pIntermediaryBuffer == NULL) {
@@ -73599,7 +73654,10 @@ MA_API ma_result ma_node_graph_init(const ma_node_graph_config* pConfig, const m
     ma_node_config baseConfig;
     ma_node_config endpointConfig;
 
-    if (pNodeGraph == NULL) {
+    if (pNodeGraph == NULL || pConfig == NULL) {
+        return MA_INVALID_ARGS;
+    }
+    if (pConfig->channels == 0 || pConfig->channels > MA_MAX_CHANNELS) {
         return MA_INVALID_ARGS;
     }
 
@@ -73632,7 +73690,14 @@ MA_API ma_result ma_node_graph_init(const ma_node_graph_config* pConfig, const m
 
     /* Processing cache. */
     if (pConfig->processingSizeInFrames > 0) {
-        pNodeGraph->pProcessingCache = (float*)ma_malloc(pConfig->processingSizeInFrames * pConfig->channels * sizeof(float), pAllocationCallbacks);
+        size_t processingCacheSizeInBytes;
+        if (!ma_mul_size_checked((size_t)pConfig->processingSizeInFrames, (size_t)pConfig->channels, &processingCacheSizeInBytes) ||
+            !ma_mul_size_checked(processingCacheSizeInBytes, sizeof(float), &processingCacheSizeInBytes)) {
+            ma_node_uninit(&pNodeGraph->endpoint, pAllocationCallbacks);
+            ma_node_uninit(&pNodeGraph->base, pAllocationCallbacks);
+            return MA_OUT_OF_MEMORY;
+        }
+        pNodeGraph->pProcessingCache = (float*)ma_malloc(processingCacheSizeInBytes, pAllocationCallbacks);
         if (pNodeGraph->pProcessingCache == NULL) {
             ma_node_uninit(&pNodeGraph->endpoint, pAllocationCallbacks);
             ma_node_uninit(&pNodeGraph->base, pAllocationCallbacks);
@@ -73735,8 +73800,22 @@ MA_API ma_result ma_node_graph_read_pcm_frames(ma_node_graph* pNodeGraph, void* 
                 framesToReadFromCache = pNodeGraph->processingCacheFramesRemaining;
             }
 
-            MA_COPY_MEMORY(pRunningFramesOut, pNodeGraph->pProcessingCache, framesToReadFromCache * channels * sizeof(float));
-            MA_MOVE_MEMORY(pNodeGraph->pProcessingCache, pNodeGraph->pProcessingCache + (framesToReadFromCache * channels), (pNodeGraph->processingCacheFramesRemaining - framesToReadFromCache) * channels * sizeof(float));
+            {
+                const ma_uint32 framesRemainingInCache = pNodeGraph->processingCacheFramesRemaining - framesToReadFromCache;
+                size_t framesToReadInSamples;
+                size_t copySizeInBytes;
+                size_t framesRemainingInSamples;
+                size_t moveSizeInBytes;
+                if (!ma_mul_size_checked((size_t)framesToReadFromCache, (size_t)channels, &framesToReadInSamples) ||
+                    !ma_mul_size_checked(framesToReadInSamples, sizeof(float), &copySizeInBytes) ||
+                    !ma_mul_size_checked((size_t)framesRemainingInCache, (size_t)channels, &framesRemainingInSamples) ||
+                    !ma_mul_size_checked(framesRemainingInSamples, sizeof(float), &moveSizeInBytes)) {
+                    result = MA_OUT_OF_MEMORY;
+                    break;
+                }
+                MA_COPY_MEMORY(pRunningFramesOut, pNodeGraph->pProcessingCache, copySizeInBytes);
+                MA_MOVE_MEMORY(pNodeGraph->pProcessingCache, pNodeGraph->pProcessingCache + framesToReadInSamples, moveSizeInBytes);
+            }
             pNodeGraph->processingCacheFramesRemaining -= framesToReadFromCache;
 
             totalFramesRead += framesToReadFromCache;
@@ -74239,7 +74318,11 @@ static ma_result ma_node_input_bus_read_pcm_frames(ma_node* pInputNode, ma_node_
                 } else {
                     /* Slow path. Not the first attachment. Mixing required. */
                     ma_uint32 preMixBufferCapInFrames = ((ma_node_base*)pInputNode)->cachedDataCapInFramesPerBus;
-                    float* pPreMixBuffer = (float*)ma_stack_alloc(((ma_node_base*)pInputNode)->pNodeGraph->pPreMixStack, preMixBufferCapInFrames * inputChannels * sizeof(float));
+                    size_t preMixBufferSizeInBytes;
+                    const ma_bool32 preMixBufferSizeValid =
+                        ma_mul_size_checked((size_t)preMixBufferCapInFrames, (size_t)inputChannels, &preMixBufferSizeInBytes) &&
+                        ma_mul_size_checked(preMixBufferSizeInBytes, sizeof(float), &preMixBufferSizeInBytes);
+                    float* pPreMixBuffer = preMixBufferSizeValid ? (float*)ma_stack_alloc(((ma_node_base*)pInputNode)->pNodeGraph->pPreMixStack, preMixBufferSizeInBytes) : NULL;
 
                     if (pPreMixBuffer == NULL) {
                         /*
@@ -74395,6 +74478,7 @@ static ma_result ma_node_translate_bus_counts(const ma_node_config* pConfig, ma_
 {
     ma_uint32 inputBusCount;
     ma_uint32 outputBusCount;
+    ma_uint32 iBus;
 
     MA_ASSERT(pConfig != NULL);
     MA_ASSERT(pInputBusCount  != NULL);
@@ -74430,6 +74514,16 @@ static ma_result ma_node_translate_bus_counts(const ma_node_config* pConfig, ma_
     /* We must have channel counts for each bus. */
     if ((inputBusCount > 0 && pConfig->pInputChannels == NULL) || (outputBusCount > 0 && pConfig->pOutputChannels == NULL)) {
         return MA_INVALID_ARGS; /* You must specify channel counts for each input and output bus. */
+    }
+    for (iBus = 0; iBus < inputBusCount; iBus += 1) {
+        if (pConfig->pInputChannels[iBus] == 0 || pConfig->pInputChannels[iBus] > MA_MAX_CHANNELS) {
+            return MA_INVALID_ARGS;
+        }
+    }
+    for (iBus = 0; iBus < outputBusCount; iBus += 1) {
+        if (pConfig->pOutputChannels[iBus] == 0 || pConfig->pOutputChannels[iBus] > MA_MAX_CHANNELS) {
+            return MA_INVALID_ARGS;
+        }
     }
 
 
@@ -74517,15 +74611,29 @@ static ma_result ma_node_get_heap_layout(ma_node_graph* pNodeGraph, const ma_nod
         cacheCapInFrames = ma_node_config_get_cache_size_in_frames(pConfig, pNodeGraph);
 
         for (iBus = 0; iBus < inputBusCount; iBus += 1) {
-            cachedDataSizeInBytes += cacheCapInFrames * ma_get_bytes_per_frame(ma_format_f32, pConfig->pInputChannels[iBus]);
+            size_t busSizeInBytes;
+            if (!ma_mul_size_checked((size_t)cacheCapInFrames, (size_t)ma_get_bytes_per_frame(ma_format_f32, pConfig->pInputChannels[iBus]), &busSizeInBytes) ||
+                !ma_add_size_checked(cachedDataSizeInBytes, busSizeInBytes, &cachedDataSizeInBytes)) {
+                return MA_OUT_OF_MEMORY;
+            }
         }
 
         for (iBus = 0; iBus < outputBusCount; iBus += 1) {
-            cachedDataSizeInBytes += cacheCapInFrames * ma_get_bytes_per_frame(ma_format_f32, pConfig->pOutputChannels[iBus]);
+            size_t busSizeInBytes;
+            if (!ma_mul_size_checked((size_t)cacheCapInFrames, (size_t)ma_get_bytes_per_frame(ma_format_f32, pConfig->pOutputChannels[iBus]), &busSizeInBytes) ||
+                !ma_add_size_checked(cachedDataSizeInBytes, busSizeInBytes, &cachedDataSizeInBytes)) {
+                return MA_OUT_OF_MEMORY;
+            }
         }
 
         pHeapLayout->cachedDataOffset = pHeapLayout->sizeInBytes;
-        pHeapLayout->sizeInBytes += ma_align_64(cachedDataSizeInBytes);
+        if (cachedDataSizeInBytes > MA_SIZE_MAX - 7) {
+            return MA_OUT_OF_MEMORY;
+        }
+        const size_t alignedCachedDataSize = ma_align_64(cachedDataSizeInBytes);
+        if (!ma_add_size_checked(pHeapLayout->sizeInBytes, alignedCachedDataSize, &pHeapLayout->sizeInBytes)) {
+            return MA_OUT_OF_MEMORY;
+        }
     }
 
 
@@ -75401,7 +75509,7 @@ static ma_result ma_node_read_pcm_frames(ma_node* pNode, ma_uint32 outputBusInde
     }
 
     /* Apply volume, if necessary. */
-    ma_apply_volume_factor_f32(pFramesOut, totalFramesRead * ma_node_get_output_channels(pNodeBase, outputBusIndex), ma_node_output_bus_get_volume(&pNodeBase->pOutputBuses[outputBusIndex]));
+    ma_apply_volume_factor_f32(pFramesOut, (ma_uint64)totalFramesRead * (ma_uint64)ma_node_get_output_channels(pNodeBase, outputBusIndex), ma_node_output_bus_get_volume(&pNodeBase->pOutputBuses[outputBusIndex]));
 
     /* Advance our local time forward. */
     ma_atomic_fetch_add_64(&pNodeBase->localTime, (ma_uint64)totalFramesRead);
@@ -76819,10 +76927,10 @@ static void ma_engine_node_process_pcm_frames__general(ma_engine_node* pEngineNo
                 /* No channel conversion required. Just copy straight to the output buffer. */
                 if (isVolumeSmoothingEnabled) {
                     /* Volume has already been applied. Just copy straight to the output buffer. */
-                    ma_copy_pcm_frames(pRunningFramesOut, pWorkingBuffer, framesJustProcessedOut * channelsOut, ma_format_f32, channelsOut);
+                    ma_copy_pcm_frames(pRunningFramesOut, pWorkingBuffer, (ma_uint64)framesJustProcessedOut * (ma_uint64)channelsOut, ma_format_f32, channelsOut);
                 } else {
                     /* Volume has not been applied yet. Copy and apply volume in the same pass. */
-                    ma_copy_and_apply_volume_factor_f32(pRunningFramesOut, pWorkingBuffer, framesJustProcessedOut * channelsOut, volume);
+                    ma_copy_and_apply_volume_factor_f32(pRunningFramesOut, pWorkingBuffer, (ma_uint64)framesJustProcessedOut * (ma_uint64)channelsOut, volume);
                 }
             } else {
                 /* Channel conversion required. TODO: Add support for channel maps here. */
@@ -76830,7 +76938,7 @@ static void ma_engine_node_process_pcm_frames__general(ma_engine_node* pEngineNo
 
                 /* If we're using smoothing, the volume will have already been applied. */
                 if (!isVolumeSmoothingEnabled) {
-                    ma_apply_volume_factor_f32(pRunningFramesOut, framesJustProcessedOut * channelsOut, volume);
+                    ma_apply_volume_factor_f32(pRunningFramesOut, (ma_uint64)framesJustProcessedOut * (ma_uint64)channelsOut, volume);
                 }
             }
         }
@@ -78445,7 +78553,12 @@ static ma_result ma_sound_init_from_data_source_internal(ma_engine* pEngine, con
             pSound->processingCacheCap = 512;
         }
         
-        pSound->pProcessingCache = (float*)ma_calloc(pSound->processingCacheCap * ma_get_bytes_per_frame(ma_format_f32, engineNodeConfig.channelsIn), &pEngine->allocationCallbacks);
+        size_t processingCacheSizeInBytes;
+        if (!ma_mul_size_checked((size_t)pSound->processingCacheCap, (size_t)ma_get_bytes_per_frame(ma_format_f32, engineNodeConfig.channelsIn), &processingCacheSizeInBytes)) {
+            ma_engine_node_uninit(&pSound->engineNode, &pEngine->allocationCallbacks);
+            return MA_OUT_OF_MEMORY;
+        }
+        pSound->pProcessingCache = (float*)ma_calloc(processingCacheSizeInBytes, &pEngine->allocationCallbacks);
         if (pSound->pProcessingCache == NULL) {
             ma_engine_node_uninit(&pSound->engineNode, &pEngine->allocationCallbacks);
             return MA_OUT_OF_MEMORY;
@@ -82802,7 +82915,7 @@ MA_API ma_uint64 ma_dr_wav_read_pcm_frames_le(ma_dr_wav* pWav, ma_uint64 framesT
     }
     bytesToRead = framesToRead * bytesPerFrame;
     if (bytesToRead > MA_SIZE_MAX) {
-        bytesToRead = (MA_SIZE_MAX / bytesPerFrame) * bytesPerFrame;
+        bytesToRead = ((ma_uint64)MA_SIZE_MAX / (ma_uint64)bytesPerFrame) * (ma_uint64)bytesPerFrame;
     }
     if (bytesToRead == 0) {
         return 0;
