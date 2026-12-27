@@ -519,6 +519,35 @@ _run_checked("Flux billboard dry run (mixed materials)" "${_billboard_host}"
     --dry-run --count 13 --materials mixed --frame 3 --animate)
 _forbid_text_in_file("${_billboard_build}/compile_commands.json" "Flux billboard host")
 
+# Exercise the generic serialized .vfx consumer against the relocated SDK.
+file(COPY "${CMAKE_CURRENT_LIST_DIR}/fixtures/flux_asset_host" DESTINATION "${_work}")
+set(_asset_build "${_work}/flux-asset-build")
+_run_checked("Flux asset host configure" "${CMAKE_COMMAND}"
+    -S "${_work}/flux_asset_host" -B "${_asset_build}"
+    "-DCMAKE_PREFIX_PATH=${_prefix_relocated}" "-DCMAKE_BUILD_TYPE=${SDK_CONFIG}"
+    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
+_run_checked("Flux asset host build" "${CMAKE_COMMAND}" --build "${_asset_build}" --parallel 2)
+set(_asset_host "${_asset_build}/runtime/FluxAssetHost")
+_require_path("${_asset_host}")
+_require_path("${_asset_build}/runtime/project/project.crescendo")
+foreach(_asset SoftGlow RisingEmbers SparkBurst MagicDust EnergyFountain)
+    _require_path("${_work}/flux_asset_host/assets/vfx/${_asset}.vfx")
+endforeach()
+foreach(_texture glow spark smoke star atlas)
+    _require_path("${_work}/flux_asset_host/assets/textures/${_texture}.png")
+endforeach()
+foreach(_asset SoftGlow RisingEmbers SparkBurst MagicDust EnergyFountain)
+    _run_checked("Flux asset dry run (${_asset})" "${_asset_host}"
+        -project "${_work}/flux_asset_host" --vfx "assets/vfx/${_asset}.vfx" --dry-run)
+endforeach()
+_run_checked("Flux asset dry run (atlas and exposed controls)" "${_asset_host}"
+    -project "${_work}/flux_asset_host" --vfx assets/vfx/MagicDust.vfx --dry-run
+    --atlas-frame sparkles=3 --atlas-frame rune_sprites=1
+    --param density=2 --param seed=12345 --ticks 120 --animate)
+_run_checked("Flux asset dry run (translated local and world)" "${_asset_host}"
+    -project "${_work}/flux_asset_host" --vfx assets/vfx/RisingEmbers.vfx --dry-run --translate)
+_forbid_text_in_file("${_asset_build}/compile_commands.json" "Flux asset host")
+
 # Restage deleted outputs on a target-only build without forcing a relink.
 _find_built_host("${_consumer_build_relocated}" _relocated_host)
 get_filename_component(_relocated_runtime "${_relocated_host}" DIRECTORY)
