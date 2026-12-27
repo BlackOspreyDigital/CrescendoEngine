@@ -93,12 +93,17 @@ void test_workspace_logic() {
 
     expectCall(workspace.SaveAsset(&error), "SaveAsset succeeds");
     expect(!workspace.IsDirty(), "SaveAsset clears dirty state");
+    expect(workspace.TakePendingSceneReload() == workspace.CurrentPath(),
+           "SaveAsset queues the saved asset for scene playback reload");
+    expect(workspace.TakePendingSceneReload().empty(), "queued scene playback reload is consumed once");
     const std::size_t savedEmitters = workspace.CurrentAsset()->emitters.size();
     expectCall(workspace.AddEmitter(&error), "dirtying an asset before reload");
     expectCall(workspace.ReloadAsset(&error), "ReloadAsset succeeds");
     expect(!workspace.IsDirty() && workspace.CurrentAsset()->emitters.size() == savedEmitters,
            "ReloadAsset restores saved contents and clears dirty state");
     expect(!workspace.CanUndo() && !workspace.CanRedo(), "ReloadAsset clears history");
+    expect(workspace.TakePendingSceneReload() == workspace.CurrentPath(),
+           "ReloadAsset queues the reloaded asset for scene playback reload");
     expectCall(workspace.AddEmitter(&error), "dirtying a saved asset");
     expect(workspace.IsDirty(), "edit after reload is dirty");
     expect(workspace.Undo() && !workspace.IsDirty(), "Undo back to saved contents clears dirty state");

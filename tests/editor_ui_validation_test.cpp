@@ -9,6 +9,7 @@
 #include "servers/interface/FluxWorkspace.hpp"
 #include "servers/rendering/RenderingServer.hpp"
 #include "IO/SceneSerializer.hpp"
+#include "core/SceneVfxPlayback.hpp"
 #include "scene/Scene.hpp"
 
 #include <crescendo/BaseEntity.hpp>
@@ -201,6 +202,29 @@ void test_editor_lifecycle() {
     ]
   }]
 })");
+    write_text(project / "assets/vfx/SceneMulti.vfx", R"({
+  "schema_version": 1,
+  "name": "Scene Multi",
+  "duration": 2.0,
+  "looping": true,
+  "seed": 11,
+  "emitters": [{
+    "id": "e",
+    "name": "Scene Emitter",
+    "enabled": true,
+    "material": "procedural",
+    "start_delay": 0.0,
+    "duration": 2.0,
+    "capacity": 16,
+    "atlas_frame": 0,
+    "modules": [
+      {"id": "b", "type": "burst", "time": 0.0, "count": 2},
+      {"id": "life", "type": "lifetime", "min": 1.0, "max": 1.5},
+      {"id": "size", "type": "size_over_life", "start": 0.3, "end": 0.1, "aspect": 1.0},
+      {"id": "color", "type": "color_over_life", "colors": [[0.3, 0.7, 1.0, 0.9]]}
+    ]
+  }]
+})");
 
     Engine engine;
     auto editor_ui = std::make_unique<EditorUI>();
@@ -246,6 +270,51 @@ void test_editor_lifecycle() {
     engine.ProcessEvents();
     engine.Update();
     engine.Render();
+
+    {
+        const std::string sceneVfxPath =
+            VirtualFileSystem::Get().CanonicalProjectReference("assets/vfx/SceneMulti.vfx");
+        auto* sceneVfxA = engine.scene.CreateEntity("env_vfx");
+        sceneVfxA->targetName = "Engine VFX A";
+        sceneVfxA->origin = {10.0, 0.0, 2.0};
+        sceneVfxA->vfxPath = sceneVfxPath;
+        auto* sceneVfxB = engine.scene.CreateEntity("env_vfx");
+        sceneVfxB->targetName = "Engine VFX B";
+        sceneVfxB->origin = {-5.0, 4.0, 1.0};
+        sceneVfxB->vfxPath = sceneVfxPath;
+
+        engine.ProcessEvents();
+        engine.Update();
+        engine.Render();
+        auto multiStats = renderer->GetBillboardStats();
+        expect(multiStats.submitted == 4 && multiStats.accepted == 4 && multiStats.drawCalls >= 1,
+               "engine renders all attached scene VFX entities without the workspace open");
+
+        engine.currentState = EngineState::Playing;
+        engine.Update();
+        engine.Render();
+        multiStats = renderer->GetBillboardStats();
+        expect(multiStats.accepted == 4, "multi-entity scene VFX plays in Playing state");
+        engine.currentState = EngineState::Paused;
+        engine.Update();
+        engine.Render();
+        multiStats = renderer->GetBillboardStats();
+        expect(multiStats.accepted == 4, "multi-entity scene VFX renders while paused");
+        engine.currentState = EngineState::Editor;
+        engine.Update();
+        engine.Render();
+
+        engine.scene.DeleteEntity(sceneVfxB->index);
+        engine.Update();
+        engine.Render();
+        multiStats = renderer->GetBillboardStats();
+        expect(multiStats.accepted == 2, "engine scene VFX updates when one attached entity is deleted");
+        engine.scene.DeleteEntity(sceneVfxA->index);
+        engine.Update();
+        engine.Render();
+        multiStats = renderer->GetBillboardStats();
+        expect(multiStats.accepted == 0, "engine scene VFX clears when all attached entities are removed");
+    }
 
     editor->OpenFluxWorkspaceAsset("assets/vfx/Preview.vfx");
     engine.ProcessEvents();
@@ -456,6 +525,160 @@ void test_editor_lifecycle() {
         attachmentScene.DeleteEntity(attached->index);
         preview.SetScene(&attachmentScene, -1);
         expect(!preview.PreviewAttached(), "deleting an attached entity safely detaches the workspace preview");
+    }
+
+    {
+        const std::string sceneVfxPath =
+            VirtualFileSystem::Get().CanonicalProjectReference("assets/vfx/SceneMulti.vfx");
+        Scene playbackScene;
+        auto* playbackA = playbackScene.CreateEntity("env_vfx");
+        playbackA->targetName = "Playback A";
+        playbackA->origin = {8.0, 0.0, 0.0};
+        playbackA->vfxPath = sceneVfxPath;
+        auto* playbackB = playbackScene.CreateEntity("env_vfx");
+        playbackB->targetName = "Playback B";
+        playbackB->origin = {-6.0, 4.0, 0.0};
+        playbackB->vfxPath = sceneVfxPath;
+
+        SceneVfxPlayback playback;
+        playback.SetRenderer(renderer);
+        playback.SetScene(&playbackScene);
+        playback.Advance(0.0f);
+        expect(playback.ActiveInstanceCount() == 2,
+               "scene playback creates one Flux instance per attached entity");
+
+        PreviewSink playbackSink;
+        const auto countNear = [&](const glm::dvec3& origin) {
+            return static_cast<std::size_t>(std::count_if(playbackSink.sprites.begin(), playbackSink.sprites.end(),
+                [&](const Billboard& sprite) { return glm::length(sprite.center - origin) < 0.01; }));
+        };
+        playback.GatherBillboards(playbackSink);
+        expect(playbackSink.sprites.size() == 4 && countNear(playbackA->origin) == 2 &&
+                   countNear(playbackB->origin) == 2,
+               "scene playback gathers billboards for every attached entity at its origin");
+
+        playbackA->origin = {12.0, -2.0, 3.0};
+        playbackSink.sprites.clear();
+        playback.GatherBillboards(playbackSink);
+        expect(countNear(playbackA->origin) == 2 && countNear(playbackB->origin) == 2,
+               "scene playback follows entity movement without resyncing");
+
+        playback.SetWorkspacePreviewEntity(playbackA);
+        playbackSink.sprites.clear();
+        playback.GatherBillboards(playbackSink);
+        expect(playbackSink.sprites.size() == 2 && countNear(playbackB->origin) == 2,
+               "workspace preview exclusion prevents duplicate entity effects");
+        playback.SetWorkspacePreviewEntity(nullptr);
+
+        playbackScene.DeleteEntity(playbackB->index);
+        playbackSink.sprites.clear();
+        playback.GatherBillboards(playbackSink);
+        expect(playbackSink.sprites.size() == 2 && countNear(playbackA->origin) == 2,
+               "scene playback safely skips a deleted entity before resync");
+        playback.Advance(0.0f);
+        expect(playback.ActiveInstanceCount() == 1,
+               "scene playback prunes deleted entities on sync");
+
+        write_text(project / "assets/vfx/SceneMulti.vfx", R"({
+  "schema_version": 1,
+  "name": "Scene Multi Reloaded",
+  "duration": 2.0,
+  "looping": true,
+  "seed": 11,
+  "emitters": [{
+    "id": "e",
+    "name": "Scene Emitter",
+    "enabled": true,
+    "material": "procedural",
+    "start_delay": 0.0,
+    "duration": 2.0,
+    "capacity": 16,
+    "atlas_frame": 0,
+    "modules": [
+      {"id": "b", "type": "burst", "time": 0.0, "count": 3},
+      {"id": "life", "type": "lifetime", "min": 1.0, "max": 1.5},
+      {"id": "size", "type": "size_over_life", "start": 0.3, "end": 0.1, "aspect": 1.0},
+      {"id": "color", "type": "color_over_life", "colors": [[0.3, 0.7, 1.0, 0.9]]}
+    ]
+  }]
+})");
+        std::string reloadError;
+        expect(playback.ReloadAsset("assets/vfx/SceneMulti.vfx", &reloadError),
+               "scene playback reloads a changed effect: " + reloadError);
+        playback.Advance(0.0f);
+        playbackSink.sprites.clear();
+        playback.GatherBillboards(playbackSink);
+        expect(playback.ActiveInstanceCount() == 1 && countNear(playbackA->origin) == 3,
+               "scene playback applies reloaded effect counts to existing entities");
+
+        playback.Reset();
+        playbackSink.sprites.clear();
+        playback.GatherBillboards(playbackSink);
+        expect(playback.ActiveInstanceCount() == 0 && playbackSink.sprites.empty(),
+               "scene playback reset releases instances and billboards");
+
+        const std::string texturedPath =
+            VirtualFileSystem::Get().CanonicalProjectReference("assets/vfx/TexturedPreview.vfx");
+        Scene texturedScene;
+        auto* texturedA = texturedScene.CreateEntity("env_vfx");
+        texturedA->targetName = "Textured A";
+        texturedA->origin = {4.0, 0.0, 1.0};
+        texturedA->vfxPath = texturedPath;
+        auto* texturedB = texturedScene.CreateEntity("env_vfx");
+        texturedB->targetName = "Textured B";
+        texturedB->origin = {-4.0, 2.0, 1.0};
+        texturedB->vfxPath = texturedPath;
+        SceneVfxPlayback texturedPlayback;
+        texturedPlayback.SetRenderer(renderer);
+        texturedPlayback.SetScene(&texturedScene);
+        texturedPlayback.Advance(0.0f);
+        PreviewSink texturedSink;
+        texturedPlayback.GatherBillboards(texturedSink);
+        expect(texturedPlayback.ActiveInstanceCount() == 2 && texturedSink.sprites.size() == 4 &&
+                   std::all_of(texturedSink.sprites.begin(), texturedSink.sprites.end(),
+                               [](const Billboard& sprite) { return sprite.material != 0; }),
+               "scene playback binds textured materials for every attached entity");
+        texturedPlayback.Reset();
+    }
+
+    {
+        const std::string previewPath =
+            VirtualFileSystem::Get().CanonicalProjectReference("assets/vfx/Preview.vfx");
+        auto* uiVfxA = engine.scene.CreateEntity("env_vfx");
+        uiVfxA->targetName = "Editor VFX A";
+        uiVfxA->origin = {6.0, 0.0, 0.0};
+        uiVfxA->vfxPath = previewPath;
+        auto* uiVfxB = engine.scene.CreateEntity("env_vfx");
+        uiVfxB->targetName = "Editor VFX B";
+        uiVfxB->origin = {-6.0, 2.0, 0.0};
+        uiVfxB->vfxPath = previewPath;
+
+        editor->OpenFluxWorkspaceAsset("assets/vfx/Preview.vfx");
+        engine.ProcessEvents();
+        engine.Update();
+        engine.Render();
+        auto uiStats = renderer->GetBillboardStats();
+        expect(uiStats.accepted == 8,
+               "workspace attached preview deduplicates its entity from multi-entity scene playback");
+
+        engine.currentState = EngineState::Playing;
+        engine.Update();
+        engine.Render();
+        uiStats = renderer->GetBillboardStats();
+        expect(uiStats.accepted == 8, "Playing state gathers every attached scene entity without workspace preview");
+        engine.currentState = EngineState::Paused;
+        engine.Update();
+        engine.Render();
+        uiStats = renderer->GetBillboardStats();
+        expect(uiStats.accepted == 8, "Paused state renders every attached scene entity");
+        engine.currentState = EngineState::Editor;
+        engine.Update();
+        engine.Render();
+
+        engine.scene.DeleteEntity(uiVfxB->index);
+        engine.scene.DeleteEntity(uiVfxA->index);
+        engine.Update();
+        engine.Render();
     }
 
     // Viewport resizing through the real SDL window and swapchain path.
