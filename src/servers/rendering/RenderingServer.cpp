@@ -2259,6 +2259,19 @@ namespace Crescendo {
             slot.intensity == desc.emissiveIntensity)
             return {slot.id, {}};
         if (slot.references > 1) {
+            if (!canonicalPath.empty()) {
+                const auto matching = std::find_if(billboardMaterials.begin(), billboardMaterials.end(),
+                    [&](const auto& material) {
+                        return &material != &slot && material.id != 0 && material.references != 0 &&
+                               material.texturePath == canonicalPath && material.role == desc.texture.role &&
+                               material.intensity == desc.emissiveIntensity;
+                    });
+                if (matching != billboardMaterials.end()) {
+                    ++matching->references;
+                    --slot.references;
+                    return {matching->id, {}};
+                }
+            }
             const auto replacement = std::find_if(billboardMaterials.begin(), billboardMaterials.end(),
                 [](const auto& material) { return material.id == 0; });
             if (replacement == billboardMaterials.end()) return {0, "Billboard material limit reached"};
