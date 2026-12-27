@@ -7,6 +7,7 @@
 
 #include "modules/gltf/AssetLoader.hpp"
 #include "core/ProjectSession.hpp"
+#include "core/SceneVfxPlayback.hpp"
 #include "IO/VirtualFileSystem.hpp"
 #include "servers/audio/AudioServer.hpp"
 #include "imgui.h"
@@ -637,6 +638,7 @@ namespace {
             if (session && engineState == EngineState::Playing &&
                 session->DrawInterface(*scene, projectRoot, position, size, runtimeOnly)) leavePlay();
             if (!runtimeOnly && engineState != EngineState::Editor) DrawPlayToolbar(engineState);
+            if (projectFrame.sceneVfx) projectFrame.sceneVfx->SetWorkspacePreviewEntity(nullptr);
             ImGui::Render();
             return;
         }
@@ -2223,6 +2225,24 @@ namespace {
                 pendingWorkspaceProjectRequest = {};
                 showWorkspaceProjectConfirm = false;
             }
+        }
+
+        if (projectFrame.sceneVfx) {
+            if (fluxWorkspace) {
+                const std::string reloadedPath = fluxWorkspace->TakePendingSceneReload();
+                if (!reloadedPath.empty()) {
+                    std::string reloadError;
+                    if (!projectFrame.sceneVfx->ReloadAsset(reloadedPath, &reloadError) && !reloadError.empty())
+                        std::cerr << "[SceneVfx] " << reloadError << '\n';
+                }
+            }
+            const CBaseEntity* workspacePreviewEntity = nullptr;
+            if (engineState == EngineState::Editor && fluxWorkspace && fluxWorkspace->PreviewAttached()) {
+                const int attachedIndex = fluxWorkspace->AttachedEntityIndex();
+                if (attachedIndex >= 0 && static_cast<std::size_t>(attachedIndex) < scene->entities.size())
+                    workspacePreviewEntity = scene->entities[static_cast<std::size_t>(attachedIndex)];
+            }
+            projectFrame.sceneVfx->SetWorkspacePreviewEntity(workspacePreviewEntity);
         }
 
         ImGui::Render(); 

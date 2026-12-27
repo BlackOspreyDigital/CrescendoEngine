@@ -181,6 +181,7 @@ struct FluxWorkspace::Impl {
     enum class Pending { None, Open, New, Reload };
     Pending pending = Pending::None;
     std::string pendingOpenPath;
+    std::string pendingSceneReloadPath;
     bool confirmPopupRequested = false;
 
     bool Fail(const std::string& message, std::string* error = nullptr) {
@@ -350,6 +351,7 @@ struct FluxWorkspace::Impl {
         attachedEntity = nullptr;
         pending = Pending::None;
         pendingOpenPath.clear();
+        pendingSceneReloadPath.clear();
         confirmPopupRequested = false;
     }
 
@@ -574,6 +576,7 @@ struct FluxWorkspace::Impl {
         savedJson = committedJson;
         RefreshDiagnostics();
         RefreshAssets();
+        pendingSceneReloadPath = currentPath;
         return Succeed("Saved " + currentPath, error);
     }
 
@@ -592,6 +595,7 @@ struct FluxWorkspace::Impl {
         ValidateAttachment();
         ApplyPreviewTransform();
         RefreshAssets();
+        pendingSceneReloadPath = currentPath;
         return Succeed("Reloaded " + currentPath, error);
     }
 
@@ -1278,6 +1282,11 @@ bool FluxWorkspace::AttachPreviewToEntity(int entityIndex, std::string* error) {
 }
 void FluxWorkspace::DetachPreview() { impl_->DetachPreview(); }
 bool FluxWorkspace::PreviewAttached() const { return impl_->PreviewAttached(); }
+std::string FluxWorkspace::TakePendingSceneReload() {
+    std::string path = std::move(impl_->pendingSceneReloadPath);
+    impl_->pendingSceneReloadPath.clear();
+    return path;
+}
 int FluxWorkspace::AttachedEntityIndex() const { return impl_->AttachedEntityIndex(); }
 std::string FluxWorkspace::AttachedEntityName() const { return impl_->AttachedEntityName(); }
 bool FluxWorkspace::PlayPreview() { return impl_->PlayPreview(); }

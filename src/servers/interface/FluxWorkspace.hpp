@@ -50,6 +50,9 @@ public:
     bool SaveAsset(std::string* error = nullptr);
     bool ReloadAsset(std::string* error = nullptr);
     void RequestReloadAsset();
+    // Returns and clears an asset path whose saved content changed and should
+    // refresh scene playback instances.
+    std::string TakePendingSceneReload();
 
     bool AddEmitter(std::string* error = nullptr);
     bool RemoveEmitter(std::size_t index, std::string* error = nullptr);
