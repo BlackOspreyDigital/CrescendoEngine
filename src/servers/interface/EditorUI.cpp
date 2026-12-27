@@ -1,6 +1,7 @@
 #include "servers/interface/EditorUI.hpp"
 #include "servers/interface/EditorTheme.hpp"
 #include "servers/interface/EditorInspectors.hpp"
+#include "servers/interface/FluxWorkspace.hpp"
 
 #include "IO/SceneSerializer.hpp"
 
@@ -302,6 +303,7 @@ namespace {
 
     // --- CONSTRUCTOR / DESTRUCTOR ---
     EditorUI::EditorUI(bool standaloneGame) : runtimeOnly(standaloneGame) {
+        fluxWorkspace = std::make_unique<FluxWorkspace>();
         mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
         mCurrentGizmoMode = ImGuizmo::WORLD;
         activeSynthParams = SoundSynth::GetPresetCannon();
@@ -486,6 +488,7 @@ namespace {
         retroSettingsError = shadowSettingsError = false;
         pendingRetroHeight = 0;
         textureFilteringError = nullptr;
+        if (fluxWorkspace) fluxWorkspace->Reset();
     }
 
     void EditorUI::ReleaseProjectResources() {
@@ -497,6 +500,7 @@ namespace {
         projectRoot = root;
         assetRoot = root.empty() ? std::string{} : "project://assets";
         currentAssetDirectory = assetRoot;
+        if (fluxWorkspace) fluxWorkspace->SetProjectRoot(projectRoot);
     }
 
     void EditorUI::ResetEditHistory() {
@@ -855,6 +859,14 @@ namespace {
         ImGui::DockSpaceOverViewport(dockSpaceId, mainViewport, ImGuiDockNodeFlags_PassthruCentralNode);
 
         const std::string dialogDirectory = projectRoot.empty() ? std::string(".") : projectRoot;
+        const auto requestProjectChange = [&](ProjectRequest request) {
+            if (fluxWorkspace && fluxWorkspace->IsDirty()) {
+                pendingWorkspaceProjectRequest = std::move(request);
+                showWorkspaceProjectConfirm = true;
+            } else {
+                projectFrame.request = std::move(request);
+            }
+        };
         const auto loadSky = [&]() {
             auto selection = pfd::open_file("Load Sky", dialogDirectory, {"HDR Files", "*.hdr"}).result();
             if (!selection.empty()) rendererRef->loadSkybox(selection[0], scene);
@@ -895,7 +907,7 @@ namespace {
             std::string selectedRoot = VirtualFileSystem::DiscoverProjectRootForScene(selectedScene);
             if (!projectRoot.empty() && VirtualFileSystem::IsPathContained(projectRoot, selectedScene))
                 selectedRoot = projectRoot;
-            projectFrame.request = {ProjectRequest::Action::Open, selectedScene, selectedRoot};
+            requestProjectChange({ProjectRequest::Action::Open, selectedScene, selectedRoot});
         }
                 }
 
@@ -912,7 +924,7 @@ namespace {
 
                 if (ImGui::MenuItem("Close Project", nullptr, false,
                                     engineState == EngineState::Editor && !projectRoot.empty())) {
-                    projectFrame.request = {ProjectRequest::Action::Close, {}, {}};
+                    requestProjectChange({ProjectRequest::Action::Close, {}, {}});
                 }
 
                 if (ImGui::MenuItem("Exit", "Alt+F4")) {
@@ -934,6 +946,8 @@ namespace {
                 ImGui::MenuItem("Engine Settings", nullptr, &showSettingsWindow);
                 ImGui::MenuItem("Console", nullptr, &showConsole);
                 ImGui::MenuItem("Audio Synthesizer", nullptr, &showAudioSynthWindow);
+                ImGui::MenuItem("Flux Workspace", nullptr, &showFluxWorkspace,
+                                engineState == EngineState::Editor);
                 ImGui::EndMenu();
             }
             if (ImGui::BeginMenu("Help")) {
@@ -1803,6 +1817,7 @@ namespace {
 
                 VkDescriptorSet displayIcon = VK_NULL_HANDLE;
                 bool isModel = false;
+                bool isVfx = false;
 
                 // --- 1. DETERMINE THE CORRECT ICON ---
                 if (directoryEntry.isDirectory) {
@@ -1823,6 +1838,9 @@ namespace {
                         displayIcon = icons.scriptIcon;
                     } else if (ext == ".json" || ext == ".scene") { 
                         displayIcon = icons.projectFolderIcon;
+                    } else if (ext == ".vfx") {
+                        displayIcon = icons.fileIcon;
+                        isVfx = true;
                     } else {
                         displayIcon = icons.fileIcon; // Generic file fallback
                     }
@@ -1846,13 +1864,19 @@ namespace {
                     if (displayIcon) {
                         
                         if (ImGui::ImageButton("##file", (ImTextureID)displayIcon, ImVec2(thumbnailSize, thumbnailSize))) {
-                            if (isModel) { 
+                            if (isVfx) {
+                                showFluxWorkspace = true;
+                                if (fluxWorkspace) fluxWorkspace->RequestOpenAsset(directoryEntry.resourceId);
+                            } else if (isModel) {
                                 Crescendo::AssetLoader::loadModel(rendererRef, directoryEntry.resourceId, scene);
                             }
                         }
                     } else {
                         if (ImGui::Button("FILE", ImVec2(thumbnailSize, thumbnailSize))) {
-                            if (isModel) {
+                            if (isVfx) {
+                                showFluxWorkspace = true;
+                                if (fluxWorkspace) fluxWorkspace->RequestOpenAsset(directoryEntry.resourceId);
+                            } else if (isModel) {
                                 Crescendo::AssetLoader::loadModel(rendererRef, directoryEntry.resourceId, scene);
                             }
                         }
@@ -2128,6 +2152,49 @@ namespace {
         } // Closes if (showConsole)
         if (showAudioSynthWindow) {
             DrawAudioSynthesizerWindow();
+        }
+        if (showFluxWorkspace && engineState == EngineState::Editor && fluxWorkspace) {
+            fluxWorkspace->Draw(&showFluxWorkspace);
+        }
+        if (showWorkspaceProjectConfirm && fluxWorkspace) {
+            ImGui::SetNextWindowSize(ImVec2(460.0f, 0.0f), ImGuiCond_Always);
+            ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+            bool open = true;
+            if (ImGui::Begin("Unsaved Flux workspace", &open,
+                             ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoDocking)) {
+                ImGui::TextWrapped("The Flux workspace has unsaved changes in %s.",
+                                   fluxWorkspace->CurrentPath().c_str());
+                ImGui::TextWrapped("Save or discard them before changing projects.");
+                ImGui::Separator();
+                if (ImGui::Button("Save Effect")) {
+                    if (fluxWorkspace->SaveAsset()) {
+                        projectFrame.request = pendingWorkspaceProjectRequest;
+                        pendingWorkspaceProjectRequest = {};
+                        showWorkspaceProjectConfirm = false;
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Discard Changes")) {
+                    projectFrame.request = pendingWorkspaceProjectRequest;
+                    pendingWorkspaceProjectRequest = {};
+                    showWorkspaceProjectConfirm = false;
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel")) {
+                    pendingWorkspaceProjectRequest = {};
+                    showWorkspaceProjectConfirm = false;
+                }
+                if (!fluxWorkspace->Status().empty())
+                    ImGui::TextWrapped("%s", fluxWorkspace->Status().c_str());
+                if (!fluxWorkspace->Diagnostics().empty())
+                    ImGui::TextWrapped("%s", fluxWorkspace->Diagnostics().c_str());
+            }
+            ImGui::End();
+            if (!open) {
+                pendingWorkspaceProjectRequest = {};
+                showWorkspaceProjectConfirm = false;
+            }
         }
 
         ImGui::Render(); 

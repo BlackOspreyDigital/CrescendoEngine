@@ -6,6 +6,7 @@
 #include "deps/imgui/ImGuizmo.h"
 #include <glm/glm.hpp>
 #include "core/EngineState.hpp"
+#include "core/ProjectSession.hpp"
 #include "scene/Heightfield.hpp"
 #include "servers/camera/Camera.hpp"
 #include <string>
@@ -32,6 +33,7 @@ namespace Crescendo {
     struct RoadSplineSettings;
     class SceneManager;
     class Camera;
+    class FluxWorkspace;
 
     void UpdateEditorCamera(Crescendo::Camera& editorCam, float deltaTime);
 
@@ -226,6 +228,10 @@ namespace Crescendo {
         bool showSelection = true;
         bool showSelectionOutline = true;
         bool showAudioSynthWindow = false;
+        bool showFluxWorkspace = false;
+        std::unique_ptr<FluxWorkspace> fluxWorkspace;
+        bool showWorkspaceProjectConfirm = false;
+        ProjectRequest pendingWorkspaceProjectRequest;
 
         // Audio Synthesizer Tool State
         SynthSoundParams activeSynthParams;
