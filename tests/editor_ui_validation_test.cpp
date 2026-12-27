@@ -745,6 +745,97 @@ void test_editor_lifecycle() {
         expect(renderer->ReleaseBillboardMaterial(sharedSecond.id), "release remaining shared billboard handle");
         expect(!renderer->ReleaseBillboardMaterial(sharedSecond.id) && !renderer->ReleaseBillboardMaterial(split.id),
                "split shared billboard handles release independently");
+
+        BillboardMaterialDesc existingTarget;
+        existingTarget.texture.path = residualDesc.texture.path;
+        existingTarget.emissiveIntensity = 4.5f;
+        const auto targetMaterial = renderer->RegisterBillboardMaterial(existingTarget);
+        BillboardMaterialDesc sharedOriginal;
+        sharedOriginal.texture.path = residualDesc.texture.path;
+        sharedOriginal.emissiveIntensity = 4.0f;
+        const auto sharedOriginalA = renderer->RegisterBillboardMaterial(sharedOriginal);
+        const auto sharedOriginalB = renderer->RegisterBillboardMaterial(sharedOriginal);
+        expect(targetMaterial && sharedOriginalA && sharedOriginalB &&
+                   sharedOriginalA.id == sharedOriginalB.id,
+               "prepare shared material update to an existing description");
+        const auto moved = renderer->UpdateBillboardMaterial(sharedOriginalA.id, existingTarget);
+        expect(moved && moved.id == targetMaterial.id,
+               "updating a shared material to an existing description reuses its handle");
+        expect(renderer->ReleaseBillboardMaterial(targetMaterial.id), "release original target material reference");
+        expect(renderer->ReleaseBillboardMaterial(targetMaterial.id), "release moved shared material reference");
+        expect(renderer->ReleaseBillboardMaterial(sharedOriginalB.id), "release remaining original shared reference");
+        expect(!renderer->ReleaseBillboardMaterial(targetMaterial.id) &&
+                   !renderer->ReleaseBillboardMaterial(sharedOriginalB.id),
+               "reused shared material handles release independently");
+
+        write_text(project / "assets/vfx/SceneRetry.vfx", R"({
+  "schema_version": 1,
+  "name": "Scene Retry",
+  "duration": 2.0,
+  "looping": true,
+  "seed": 23,
+  "materials": [{
+    "id": "glow",
+    "name": "Glow",
+    "kind": "texture",
+    "texture": "assets/textures/glow.png",
+    "role": "color",
+    "emissive_intensity": 99.0
+  }],
+  "emitters": [{
+    "id": "e",
+    "name": "Retry Emitter",
+    "enabled": true,
+    "material": "glow",
+    "start_delay": 0.0,
+    "duration": 2.0,
+    "capacity": 4,
+    "atlas_frame": 0,
+    "modules": [
+      {"id": "b", "type": "burst", "time": 0.0, "count": 1},
+      {"id": "life", "type": "lifetime", "min": 1.0, "max": 1.0},
+      {"id": "size", "type": "size_over_life", "start": 0.5, "end": 0.5, "aspect": 1.0},
+      {"id": "color", "type": "color_over_life", "colors": [[1.0, 0.8, 0.4, 0.9]]}
+    ]
+  }]
+})");
+        std::vector<BillboardMaterialId> fillHandles;
+        for (int i = 0; i < 128; ++i) {
+            BillboardMaterialDesc fillDesc;
+            fillDesc.texture.path = residualDesc.texture.path;
+            fillDesc.texture.role = MaterialTextureRole::Color;
+            fillDesc.emissiveIntensity = 10.0f + static_cast<float>(i) * 0.01f;
+            const auto fill = renderer->RegisterBillboardMaterial(fillDesc);
+            if (!fill) break;
+            fillHandles.push_back(fill.id);
+        }
+        expect(!fillHandles.empty(), "fill remaining billboard material slots for retry coverage");
+
+        Scene retryScene;
+        auto* retryEntity = retryScene.CreateEntity("env_vfx");
+        retryEntity->targetName = "Retry VFX";
+        retryEntity->vfxPath =
+            VirtualFileSystem::Get().CanonicalProjectReference("assets/vfx/SceneRetry.vfx");
+        SceneVfxPlayback retryPlayback;
+        retryPlayback.SetRenderer(renderer);
+        retryPlayback.SetScene(&retryScene);
+        retryPlayback.Advance(0.0f);
+        expect(retryPlayback.ActiveInstanceCount() == 0 && !retryPlayback.LastError().empty(),
+               "material-slot exhaustion leaves a scene entity invalid with an error");
+
+        expect(renderer->ReleaseBillboardMaterial(fillHandles.back()), "free one billboard material slot");
+        fillHandles.pop_back();
+        retryPlayback.Advance(0.0f);
+        PreviewSink retrySink;
+        retryPlayback.GatherSceneBillboards(retrySink);
+        expect(retryPlayback.ActiveInstanceCount() == 1 && retrySink.sprites.size() == 1 &&
+                   retrySink.sprites.front().material != 0,
+               "scene playback retries failed instances when a material slot becomes available");
+        retryPlayback.Reset();
+
+        bool fillReleased = true;
+        for (const auto handle : fillHandles) fillReleased &= renderer->ReleaseBillboardMaterial(handle);
+        expect(fillReleased, "release filled billboard material slots after retry coverage");
     }
 
     {
@@ -783,6 +874,41 @@ void test_editor_lifecycle() {
 
         engine.scene.DeleteEntity(uiVfxB->index);
         engine.scene.DeleteEntity(uiVfxA->index);
+        engine.Update();
+        engine.Render();
+    }
+
+    {
+        const std::string previewPath =
+            VirtualFileSystem::Get().CanonicalProjectReference("assets/vfx/Preview.vfx");
+        auto* uiVfx = engine.scene.CreateEntity("env_vfx");
+        uiVfx->targetName = "Editor Preview Yield";
+        uiVfx->origin = {4.0, 0.0, 0.0};
+        uiVfx->vfxPath = previewPath;
+
+        expect(editor->SetFluxWorkspacePreviewEnabled(true), "editor enables workspace preview before yield test");
+        editor->OpenFluxWorkspaceAsset("assets/vfx/Preview.vfx");
+        engine.Update();
+        engine.Render();
+        auto yieldStats = renderer->GetBillboardStats();
+        expect(yieldStats.accepted == 4,
+               "attached workspace preview owns the single attached entity in Editor");
+
+        expect(editor->SetFluxWorkspacePreviewEnabled(false), "editor disables workspace preview while attached");
+        engine.Update();
+        engine.Render();
+        yieldStats = renderer->GetBillboardStats();
+        expect(yieldStats.accepted == 4,
+               "disabled workspace preview yields its attached entity to scene playback");
+
+        expect(editor->SetFluxWorkspacePreviewEnabled(true), "editor re-enables workspace preview while attached");
+        engine.Update();
+        engine.Render();
+        yieldStats = renderer->GetBillboardStats();
+        expect(yieldStats.accepted == 4,
+               "re-enabled workspace preview resumes ownership of its attached entity");
+
+        engine.scene.DeleteEntity(uiVfx->index);
         engine.Update();
         engine.Render();
     }
