@@ -23,6 +23,17 @@ target_compile_definitions(crescendo_flux_asset_test PRIVATE
 add_test(NAME crescendo_flux_asset_test COMMAND crescendo_flux_asset_test)
 set_tests_properties(crescendo_flux_asset_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+add_executable(crescendo_flux_workspace_test flux_workspace_test.cpp)
+target_link_libraries(crescendo_flux_workspace_test PRIVATE Crescendo::SpectraHost)
+target_include_directories(crescendo_flux_workspace_test PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/src
+)
+target_compile_features(crescendo_flux_workspace_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_flux_workspace_test PRIVATE -Wall)
+add_test(NAME crescendo_flux_workspace_test COMMAND crescendo_flux_workspace_test)
+set_tests_properties(crescendo_flux_workspace_test PROPERTIES LABELS "unit" TIMEOUT 30)
+
 # Lightweight, display-independent VFS namespace tests.
 add_executable(crescendo_vfs_resource_test
     vfs_resource_test.cpp
