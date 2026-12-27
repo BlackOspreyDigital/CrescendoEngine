@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -22,6 +23,17 @@ public:
     void SetProjectRoot(const std::string& root);
     void Reset();
     void RefreshAssets();
+    // Preview uses its own Flux runtime and borrows the renderer for material bindings.
+    void SetRenderer(IRenderer* renderer);
+    void PreparePreview(IRenderer& renderer, float frameDelta, bool visible);
+    void GatherPreviewBillboards(BillboardSink& sink) const;
+    bool PlayPreview();
+    bool PausePreview();
+    bool RestartPreview();
+    bool SetPreviewEnabled(bool enabled);
+    bool SetPreviewTransform(const Flux::InstanceTransform& transform);
+    std::optional<Flux::EffectStatus> PreviewStatus() const;
+    const std::string& PreviewError() const;
 
     bool OpenAsset(std::string_view path, std::string* error = nullptr);
     void RequestOpenAsset(std::string path);

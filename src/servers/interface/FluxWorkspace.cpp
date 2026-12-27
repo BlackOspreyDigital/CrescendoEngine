@@ -49,6 +49,16 @@ const char* TargetName(ExposedParameterTarget target) {
     }
     return "unknown";
 }
+const char* PlaybackName(Playback playback) {
+    switch (playback) {
+        case Playback::Stopped: return "Stopped";
+        case Playback::Playing: return "Playing";
+        case Playback::Paused: return "Paused";
+        case Playback::Finished: return "Finished";
+    }
+    return "Unknown";
+}
+
 
 bool LowerExtension(const std::string& path) {
     const auto slash = path.find_last_of("/\\");
@@ -154,6 +164,15 @@ struct FluxWorkspace::Impl {
     std::string diagnostics;
     std::shared_ptr<const CompiledEffect> compiled;
 
+    IRenderer* renderer = nullptr;
+    Runtime previewRuntime;
+    Instance previewInstance;
+    std::shared_ptr<const CompiledEffect> previewEffect;
+    std::string previewError;
+    bool previewVisible = false;
+    bool previewEnabled = true;
+    InstanceTransform previewTransform{};
+
     enum class Pending { None, Open, New, Reload };
     Pending pending = Pending::None;
     std::string pendingOpenPath;
@@ -176,21 +195,68 @@ struct FluxWorkspace::Impl {
         return asset->ToJson() != savedJson;
     }
 
+    void ClearPreview() {
+        previewInstance.ReleaseMaterials();
+        previewInstance.Release();
+        previewRuntime.Clear();
+        previewEffect.reset();
+        previewError.clear();
+    }
+
+    void SyncPreview() {
+        previewError.clear();
+        if (!renderer || !compiled) {
+            ClearPreview();
+            return;
+        }
+        if (previewEffect && previewInstance.Valid()) {
+            std::string error;
+            if (previewInstance.ApplyAsset(compiled, &error)) {
+                previewEffect = compiled;
+                previewInstance.SetTransform(previewTransform);
+                return;
+            }
+            ClearPreview();
+            previewError = "Preview update failed: " + error;
+            return;
+        }
+        ClearPreview();
+        std::string error;
+        if (!previewInstance.Initialize(previewRuntime, compiled, Flux::Drive::Automatic, &error)) {
+            previewError = "Preview: " + error;
+            return;
+        }
+        if (!previewInstance.BindMaterials(*renderer, &error)) {
+            previewInstance.Release();
+            previewError = "Preview: " + error;
+            return;
+        }
+        previewInstance.SetTransform(previewTransform);
+        previewEffect = compiled;
+        previewInstance.Play();
+    }
+
     void RefreshDiagnostics() {
         compiled.reset();
         diagnostics.clear();
-        if (!asset) return;
+        if (!asset) {
+            ClearPreview();
+            return;
+        }
         std::string error;
         if (!asset->Validate(&error)) {
             diagnostics = error;
+            ClearPreview();
             return;
         }
         auto result = asset->Compile(true);
         if (!result) {
             diagnostics = result.error;
+            ClearPreview();
             return;
         }
         compiled = result.effect;
+        SyncPreview();
     }
 
     void ResetContent() {
@@ -206,9 +272,64 @@ struct FluxWorkspace::Impl {
         status.clear();
         diagnostics.clear();
         compiled.reset();
+        ClearPreview();
+        previewVisible = false;
+        previewTransform = {};
+        previewEnabled = true;
         pending = Pending::None;
         pendingOpenPath.clear();
         confirmPopupRequested = false;
+    }
+
+    void SetRenderer(IRenderer* nextRenderer) {
+        if (renderer == nextRenderer) return;
+        ClearPreview();
+        renderer = nextRenderer;
+        if (renderer && compiled) SyncPreview();
+    }
+
+    void PreparePreview(IRenderer& nextRenderer, float frameDelta, bool visible) {
+        if (renderer != &nextRenderer) SetRenderer(&nextRenderer);
+        previewVisible = visible;
+        if (!previewVisible || !previewEnabled || !compiled) return;
+        if (!previewEffect || previewEffect != compiled) SyncPreview();
+        if (previewInstance.Valid() && previewError.empty()) {
+            previewRuntime.AdvanceFrame(frameDelta);
+        }
+    }
+
+    void GatherPreviewBillboards(BillboardSink& sink) const {
+        if (!previewVisible || !previewEnabled || !compiled ||
+            previewEffect != compiled || !previewError.empty() || !previewInstance.Valid()) return;
+        previewInstance.GatherBillboards(sink);
+    }
+
+    bool PlayPreview() {
+        if (!previewInstance.Valid()) return false;
+        const auto status = previewInstance.Status();
+        if (status && status->playback == Playback::Paused) return previewInstance.Resume();
+        return previewInstance.Play();
+    }
+
+    bool PausePreview() { return previewInstance.Valid() && previewInstance.Pause(); }
+    bool RestartPreview() { return previewInstance.Valid() && previewInstance.Restart(); }
+
+    bool SetPreviewEnabled(bool enabled) {
+        previewEnabled = enabled;
+        return true;
+    }
+
+    bool SetPreviewTransform(const InstanceTransform& transform) {
+        if (!std::isfinite(transform.translation.x) || !std::isfinite(transform.translation.y) ||
+            !std::isfinite(transform.translation.z)) return false;
+        previewTransform = transform;
+        if (previewInstance.Valid() && !previewInstance.SetTransform(transform)) return false;
+        return true;
+    }
+
+    std::optional<EffectStatus> PreviewStatus() const {
+        if (!previewInstance.Valid()) return std::nullopt;
+        return previewInstance.Status();
     }
 
     void CommitMutation(const Asset& before, std::string* error) {
@@ -280,6 +401,7 @@ struct FluxWorkspace::Impl {
         std::string referenceError;
         const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(path, &referenceError);
         if (canonical.empty()) return Fail("Could not resolve effect path: " + referenceError, error);
+        ClearPreview();
         currentPath = canonical;
         asset = std::move(*loaded.asset);
         committedAsset = *asset;
@@ -314,6 +436,7 @@ struct FluxWorkspace::Impl {
                                              chosen.size() - std::string("assets/vfx/NewEffect.vfx").size());
         std::string saveError;
         if (!fresh.Save(canonical, &saveError)) return Fail(saveError, error);
+        ClearPreview();
         currentPath = canonical;
         asset = std::move(fresh);
         committedAsset = *asset;
@@ -346,6 +469,7 @@ struct FluxWorkspace::Impl {
         if (currentPath.empty()) return Fail("No Flux asset is open.", error);
         auto loaded = Asset::Load(currentPath);
         if (!loaded) return Fail("Reload failed: " + loaded.error, error);
+        ClearPreview();
         asset = std::move(*loaded.asset);
         committedAsset = *asset;
         committedJson = asset->ToJson();
@@ -827,6 +951,33 @@ struct FluxWorkspace::Impl {
             ImGui::TextDisabled("Compiled: %zu emitters, %zu materials, capacity %zu",
                                 compiled->emitters.size(), compiled->materials.size(), compiled->totalCapacity);
         }
+        if (ImGui::CollapsingHeader("Viewport Preview", ImGuiTreeNodeFlags_DefaultOpen)) {
+            bool enabled = previewEnabled;
+            if (ImGui::Checkbox("Show in Editor Viewport", &enabled)) SetPreviewEnabled(enabled);
+            if (ImGui::Button("Play")) PlayPreview();
+            ImGui::SameLine();
+            if (ImGui::Button("Pause")) PausePreview();
+            ImGui::SameLine();
+            if (ImGui::Button("Restart")) RestartPreview();
+            if (const auto status = PreviewStatus()) {
+                ImGui::Text("State: %s  Time: %.2f s  Particles: %zu",
+                            PlaybackName(status->playback), status->time, status->particles);
+            } else {
+                ImGui::TextDisabled("Preview available after a valid effect compiles.");
+            }
+            if (!previewError.empty()) {
+                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.45f, 0.35f, 1.0f));
+                ImGui::PushTextWrapPos(0.0f);
+                ImGui::TextWrapped("%s", previewError.c_str());
+                ImGui::PopTextWrapPos();
+                ImGui::PopStyleColor();
+            }
+            if (ImGui::DragScalarN("Preview Origin", ImGuiDataType_Double,
+                                   glm::value_ptr(previewTransform.translation), 3, 0.1, nullptr, nullptr, "%.2f")) {
+                SetPreviewTransform(previewTransform);
+            }
+            ImGui::TextDisabled("Shown in the editor viewport while this workspace is open.");
+        }
         ImGui::Separator();
         if (ImGui::CollapsingHeader("Effect", ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::InputText("Display Name", &asset->name);
@@ -978,5 +1129,19 @@ const std::string& FluxWorkspace::Diagnostics() const { return impl_->diagnostic
 const std::vector<std::string>& FluxWorkspace::Assets() const { return impl_->assets; }
 const std::shared_ptr<const Flux::CompiledEffect>& FluxWorkspace::Compiled() const { return impl_->compiled; }
 void FluxWorkspace::Draw(bool* open) { impl_->Draw(open); }
+void FluxWorkspace::SetRenderer(IRenderer* renderer) { impl_->SetRenderer(renderer); }
+void FluxWorkspace::PreparePreview(IRenderer& renderer, float frameDelta, bool visible) {
+    impl_->PreparePreview(renderer, frameDelta, visible);
+}
+void FluxWorkspace::GatherPreviewBillboards(BillboardSink& sink) const { impl_->GatherPreviewBillboards(sink); }
+bool FluxWorkspace::PlayPreview() { return impl_->PlayPreview(); }
+bool FluxWorkspace::PausePreview() { return impl_->PausePreview(); }
+bool FluxWorkspace::RestartPreview() { return impl_->RestartPreview(); }
+bool FluxWorkspace::SetPreviewEnabled(bool enabled) { return impl_->SetPreviewEnabled(enabled); }
+bool FluxWorkspace::SetPreviewTransform(const Flux::InstanceTransform& transform) {
+    return impl_->SetPreviewTransform(transform);
+}
+std::optional<Flux::EffectStatus> FluxWorkspace::PreviewStatus() const { return impl_->PreviewStatus(); }
+const std::string& FluxWorkspace::PreviewError() const { return impl_->previewError; }
 
 } // namespace Crescendo
