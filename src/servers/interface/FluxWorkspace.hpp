@@ -33,6 +33,9 @@ public:
     bool AttachPreviewToEntity(int entityIndex, std::string* error = nullptr);
     void DetachPreview();
     bool PreviewAttached() const;
+    // True when the workspace preview is actually submitting billboards for
+    // its attached entity and therefore owns that entity's Editor rendering.
+    bool PreviewAttachedVisible() const;
     int AttachedEntityIndex() const;
     std::string AttachedEntityName() const;
     bool PlayPreview();

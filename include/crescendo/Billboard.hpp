@@ -42,6 +42,14 @@ public:
     virtual void Submit(const Billboard* sprites, std::size_t count) = 0;
 };
 
+// Renderer-neutral source for engine-owned scene effect billboards.
+// Renderers call GatherSceneBillboards before project-session and editor billboards.
+class SceneBillboardSource {
+public:
+    virtual ~SceneBillboardSource() = default;
+    virtual void GatherSceneBillboards(BillboardSink& sink) = 0;
+};
+
 struct BillboardStats {
     std::size_t submitted = 0;
     std::size_t accepted = 0;

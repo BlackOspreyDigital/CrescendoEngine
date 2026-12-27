@@ -638,7 +638,8 @@ namespace {
             if (session && engineState == EngineState::Playing &&
                 session->DrawInterface(*scene, projectRoot, position, size, runtimeOnly)) leavePlay();
             if (!runtimeOnly && engineState != EngineState::Editor) DrawPlayToolbar(engineState);
-            if (projectFrame.sceneVfx) projectFrame.sceneVfx->SetWorkspacePreviewEntity(nullptr);
+            if (auto* sceneVfx = dynamic_cast<SceneVfxPlayback*>(projectFrame.sceneVfx))
+                sceneVfx->SetWorkspacePreviewEntity(nullptr);
             ImGui::Render();
             return;
         }
@@ -2227,22 +2228,22 @@ namespace {
             }
         }
 
-        if (projectFrame.sceneVfx) {
+        if (auto* sceneVfx = dynamic_cast<SceneVfxPlayback*>(projectFrame.sceneVfx)) {
             if (fluxWorkspace) {
                 const std::string reloadedPath = fluxWorkspace->TakePendingSceneReload();
                 if (!reloadedPath.empty()) {
                     std::string reloadError;
-                    if (!projectFrame.sceneVfx->ReloadAsset(reloadedPath, &reloadError) && !reloadError.empty())
+                    if (!sceneVfx->ReloadAsset(reloadedPath, &reloadError) && !reloadError.empty())
                         std::cerr << "[SceneVfx] " << reloadError << '\n';
                 }
             }
             const CBaseEntity* workspacePreviewEntity = nullptr;
-            if (engineState == EngineState::Editor && fluxWorkspace && fluxWorkspace->PreviewAttached()) {
+            if (engineState == EngineState::Editor && fluxWorkspace && fluxWorkspace->PreviewAttachedVisible()) {
                 const int attachedIndex = fluxWorkspace->AttachedEntityIndex();
                 if (attachedIndex >= 0 && static_cast<std::size_t>(attachedIndex) < scene->entities.size())
                     workspacePreviewEntity = scene->entities[static_cast<std::size_t>(attachedIndex)];
             }
-            projectFrame.sceneVfx->SetWorkspacePreviewEntity(workspacePreviewEntity);
+            sceneVfx->SetWorkspacePreviewEntity(workspacePreviewEntity);
         }
 
         ImGui::Render(); 

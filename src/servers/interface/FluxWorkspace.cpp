@@ -443,6 +443,11 @@ struct FluxWorkspace::Impl {
         return attachedEntity && AttachedEntity() != nullptr;
     }
 
+    bool PreviewAttachedVisible() const {
+        return PreviewAttached() && previewVisible && compiled && previewError.empty() &&
+               previewEffect == compiled && previewInstance.Valid();
+    }
+
     void CommitMutation(const Asset& before, std::string* error) {
         if (!asset) return;
         if (before.ToJson() == asset->ToJson()) {
@@ -1282,6 +1287,7 @@ bool FluxWorkspace::AttachPreviewToEntity(int entityIndex, std::string* error) {
 }
 void FluxWorkspace::DetachPreview() { impl_->DetachPreview(); }
 bool FluxWorkspace::PreviewAttached() const { return impl_->PreviewAttached(); }
+bool FluxWorkspace::PreviewAttachedVisible() const { return impl_->PreviewAttachedVisible(); }
 std::string FluxWorkspace::TakePendingSceneReload() {
     std::string path = std::move(impl_->pendingSceneReloadPath);
     impl_->pendingSceneReloadPath.clear();

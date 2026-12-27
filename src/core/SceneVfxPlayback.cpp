@@ -201,6 +201,10 @@ namespace Crescendo {
         }
     }
 
+    void SceneVfxPlayback::GatherSceneBillboards(BillboardSink& sink) {
+        GatherBillboards(sink);
+    }
+
     void SceneVfxPlayback::GatherBillboards(BillboardSink& sink) {
         if (!impl->scene) return;
         for (auto& entry : impl->entries) {

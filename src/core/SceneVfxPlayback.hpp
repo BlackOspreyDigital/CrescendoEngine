@@ -1,5 +1,7 @@
 #pragma once
 
+#include <crescendo/Billboard.hpp>
+
 #include <cstddef>
 #include <memory>
 #include <string>
@@ -15,7 +17,7 @@ namespace Crescendo {
     // Owns its own Flux::Runtime and per-entity Flux::Instances; renderer
     // material handles are registered through IRenderer and released before
     // the renderer is torn down. Single-threaded.
-    class SceneVfxPlayback {
+    class SceneVfxPlayback final : public SceneBillboardSource {
     public:
         SceneVfxPlayback();
         ~SceneVfxPlayback();
@@ -27,6 +29,7 @@ namespace Crescendo {
         void Sync();
         void Advance(float frameDelta);
         void Restart();
+        void GatherSceneBillboards(BillboardSink& sink) override;
         void GatherBillboards(BillboardSink& sink);
         bool ReloadAsset(std::string_view path, std::string* error = nullptr);
         void SetWorkspacePreviewEntity(const CBaseEntity* entity);
