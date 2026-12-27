@@ -9,6 +9,7 @@ struct ImDrawList;
 
 namespace Crescendo {
     class AudioServer;
+    class BillboardSink;
     class Camera;
     class CBaseEntity;
     class IRenderer;
@@ -45,6 +46,9 @@ namespace Crescendo {
         virtual void HandleInput(const ProjectSessionContext& context) {}
         virtual void Update(const ProjectSessionContext& context, float fixedDelta, float frameDelta) = 0;
         virtual void Shutdown() = 0;
+
+        // Native render gathering while playing or paused; do not retain the sink.
+        virtual void GatherBillboards(BillboardSink&) const {}
 
         // Native UI passes run inside an active ImGui frame, including while paused.
         virtual void DrawViewportOverlay(glm::vec2 position, glm::vec2 size, ImDrawList& drawList) {}

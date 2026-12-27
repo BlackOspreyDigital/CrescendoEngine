@@ -9,6 +9,7 @@
 #include "servers/interface/EditorInspectors.hpp"
 #include "servers/interface/EditorUI.hpp"
 #include "servers/rendering/RenderingServer.hpp"
+#include <crescendo/Billboard.hpp>
 #include <crescendo/components/RoadSplineComponent.hpp>
 
 #include "stb_image_write.h"
@@ -23,6 +24,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <numeric>
 #include <sstream>
 #include <string>
@@ -49,6 +51,8 @@ namespace {
         static inline Flux::EffectHandle handle;
         static inline bool liveDuringShutdown = false;
         static inline bool advancedDuringUpdate = false;
+        static inline std::vector<Billboard> billboards;
+        static inline std::size_t billboardGathers = 0;
 
         ProjectSessionPolicy PolicyFor(const Scene&) const override { return {true}; }
         bool Initialize(const ProjectSessionContext& context, glm::vec3) override {
@@ -63,6 +67,16 @@ namespace {
         void Update(const ProjectSessionContext& context, float, float) override {
             const auto status = context.flux.Status(handle);
             advancedDuringUpdate |= status && status->time > 0.0 && status->particles == 2;
+        }
+        void GatherBillboards(BillboardSink& sink) const override {
+            ++billboardGathers;
+            if (billboards.empty()) {
+                sink.Submit(nullptr, 0);
+                return;
+            }
+            const auto midpoint = billboards.size() / 2;
+            if (midpoint) sink.Submit(billboards.data(), midpoint);
+            sink.Submit(billboards.data() + midpoint, billboards.size() - midpoint);
         }
         void Shutdown() override {
             const auto status = runtime->Status(handle);
@@ -798,9 +812,94 @@ int main() {
                "session Shutdown sees its Flux effect, then Engine invalidates the handle");
     };
 
+    const auto expectBillboardFrame = [&](std::size_t submitted, std::size_t accepted,
+                                          std::size_t invalid, std::size_t overflow, bool gathers,
+                                          const std::string& label) {
+        const auto previousGathers = FluxLifecycleProbe::billboardGathers;
+        engine.Render();
+        const auto stats = renderer->GetBillboardStats();
+        constexpr std::size_t packedStride = 10 * sizeof(float);
+        const bool matches = stats.submitted == submitted && stats.accepted == accepted &&
+                             stats.invalid == invalid && stats.overflow == overflow &&
+                             stats.drawCalls == (accepted == 0 ? 0u : 1u) &&
+                             stats.uploadedBytes == accepted * packedStride &&
+                             std::isfinite(stats.preparationMicroseconds) && stats.preparationMicroseconds >= 0.0 &&
+                             FluxLifecycleProbe::billboardGathers - previousGathers == (gathers ? 1u : 0u);
+        if (!matches) {
+            std::cerr << "Billboard stats: submitted=" << stats.submitted << " accepted=" << stats.accepted
+                      << " invalid=" << stats.invalid << " overflow=" << stats.overflow
+                      << " draws=" << stats.drawCalls << " bytes=" << stats.uploadedBytes
+                      << " preparationUs=" << stats.preparationMicroseconds
+                      << " gathers=" << FluxLifecycleProbe::billboardGathers - previousGathers << "\n";
+        }
+        expect(matches, label);
+    };
+
+    auto& billboards = FluxLifecycleProbe::billboards;
     for (int i = 0; i < 3; ++i) {
         expect(engine.OpenProject((A / "scenes/main.json").string(), A.string()), "repeated switch open A");
         const auto effectA = playWithFlux();
+        if (i == 0) {
+            auto* camera = renderer->GetMainCamera();
+            camera->SetPosition({0, -3, 3});
+            camera->LookAt(glm::dvec3(0));
+
+            for (std::size_t count : {0, 1, 96, 1024, 4096, 8192, 8193, 16384}) {
+                const auto oldSize = billboards.size();
+                billboards.resize(count);
+                for (auto j = oldSize; j < count; ++j) {
+                    billboards[j] = {
+                        {0.016 * static_cast<double>(j % 128) - 1.0, 0.0,
+                         0.016 * static_cast<double>(j / 128) - 1.0},
+                        {0.012f, 0.008f}, 0.3f, {1.5f, 0.75f, 0.3f, 0.75f},
+                    };
+                }
+                const auto accepted = std::min(count, BillboardCapacity);
+                expectBillboardFrame(count, accepted, 0, count - accepted, true,
+                                     "billboard frame at submitted count " + std::to_string(count));
+                const auto stats = renderer->GetBillboardStats();
+                std::cout << "Billboards: " << stats.submitted << " submitted, " << stats.accepted
+                          << " accepted, " << stats.overflow << " overflow, " << stats.drawCalls
+                          << " draw(s), " << stats.uploadedBytes << " bytes, "
+                          << stats.preparationMicroseconds << " us renderer CPU preparation\n";
+            }
+
+            billboards.resize(BillboardCapacity + 3);
+            billboards.front().size.x = 0.0f;
+            billboards.back().color.w = std::numeric_limits<float>::quiet_NaN();
+            expectBillboardFrame(BillboardCapacity + 3, BillboardCapacity, 2, 1, true,
+                                 "invalid billboards neither consume capacity nor count as overflow");
+
+            billboards.assign(8, Billboard{});
+            billboards[0].center.x = std::numeric_limits<double>::infinity();
+            billboards[1].size.x = 0.0f;
+            billboards[2].roll = std::numeric_limits<float>::quiet_NaN();
+            billboards[4].size.y = -1.0f;
+            billboards[5].size.x = std::numeric_limits<float>::infinity();
+            billboards[6].color.w = std::numeric_limits<float>::quiet_NaN();
+            billboards[7].center.y = std::numeric_limits<double>::max();
+            expectBillboardFrame(8, 1, 7, 0, true, "billboard validation keeps only the valid entry");
+
+            billboards.clear();
+            expectBillboardFrame(0, 0, 0, 0, true, "empty gather does not reuse previous frame's billboards");
+            billboards.assign(1, Billboard{});
+            engine.currentState = EngineState::Paused;
+            engine.Update();
+            expectBillboardFrame(1, 1, 0, 0, true, "paused play still gathers billboards");
+
+            auto retro = renderer->GetRetroRendering();
+            retro.enabled = true;
+            retro.renderHeight = retro.renderHeight == 270 ? 240 : 270;
+            renderer->SetRetroRendering(retro);
+            expectBillboardFrame(1, 1, 0, 0, true, "billboards render after viewport target resize");
+            renderer->SetMSAASamples(VK_SAMPLE_COUNT_1_BIT);
+            expectBillboardFrame(1, 1, 0, 0, true, "billboards render after switching to 1x MSAA");
+            renderer->SetMSAASamples(VK_SAMPLE_COUNT_4_BIT);
+            expectBillboardFrame(1, 1, 0, 0, true, "billboards render after switching to 4x MSAA");
+            engine.currentState = EngineState::Playing;
+            engine.Update();
+            expectBillboardFrame(1, 1, 0, 0, true, "resuming play continues gathering billboards");
+        }
         expect(!engine.OpenProject((A / "scenes/missing.json").string(), A.string()) &&
                    FluxLifecycleProbe::runtime && FluxLifecycleProbe::runtime->Status(effectA),
                "failed preflight leaves active Flux effects intact");
@@ -810,7 +909,9 @@ int main() {
         AssetLoader::loadModel(renderer, "assets/models/shared.gltf", &engine.scene);
         expect(engine.OpenProject((B / "scenes/main.json").string(), B.string()), "repeated switch open B");
         expectFluxTeardown(effectA);
+        if (i == 0) expectBillboardFrame(0, 0, 0, 0, false, "reloaded project has no stale billboard draw");
         const auto effectB = playWithFlux();
+        if (i == 0) expectBillboardFrame(1, 1, 0, 0, true, "reloaded project gathers billboards in play");
         expect(FluxLifecycleProbe::runtime && !FluxLifecycleProbe::runtime->Status(effectA),
                "new scene never revives an old Flux handle");
         expect(renderer->acquireTexture("assets/textures/shared.png") > 0, "repeated switch acquire B texture");
@@ -820,6 +921,8 @@ int main() {
             engine.currentState = EngineState::Editor;
             engine.Update();
             expectFluxTeardown(effectB);
+            expectBillboardFrame(0, 0, 0, 0, false, "stopped project has no stale billboard draw");
+            billboards.clear();
         }
         engine.CloseProject();
         if (i != 0) expectFluxTeardown(effectB);

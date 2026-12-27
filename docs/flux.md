@@ -22,7 +22,9 @@ Automatic effects advance at 120 Hz, up to 16 ticks per frame. The clock applies
 
 Looping wraps emission windows without killing existing particles or reseeding. A loop must be at least one tick long. A one-shot stops emitting at its cycle end and stays at that timeline time while draining already-live particles. Each emitter has an independent continuous emission window and seed stream. Timed burst slots can occur at the cycle end and are evaluated after continuous births at that boundary. Live definition replacement keeps the number of emitters, their reserved capacities and the number of burst slots unchanged; already fired slots do not fire again until the next loop. Changing the capacity limit trims newest particles first and does not reallocate.
 
-Extraction copies up to the caller's capacity, reports the full live count and preserves emitter and spawn order. It exposes CPU positions, color, size, rotation, and age, not mesh handles, descriptors, Vulkan objects, or storage aliases. Snapshot data remains caller-owned; production rendering stays with the project or renderer. Future billboards, mesh particles and ribbons should consume renderer-owned per-frame buffers, written only after that frame's fence; GPU simulation will additionally need a declared compute-to-draw dependency, per-resource completion, quota/overflow policy, and teardown/swapchain handling. This phase submits no GPU work and changes no renderer synchronization.
+Extraction copies up to the caller's capacity, reports the full live count and preserves emitter and spawn order. It exposes CPU positions, color, size, rotation, and age, not mesh handles, descriptors, Vulkan objects, or storage aliases. Snapshot data remains caller-owned. The simulation runtime submits no GPU work and does not own renderer synchronization.
+
+The native [billboard submission API](billboards.md) can render these snapshots without exposing Flux storage or its layout to Vulkan.
 
 ## SDK example
 

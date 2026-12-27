@@ -13,6 +13,7 @@
 
 #include <array>
 #include <chrono>
+#include <crescendo/ProjectSession.hpp>
 #include <set>
 #include "scene/Scene.hpp"
 #include "scene/components/RoadSplineComponent.hpp"
@@ -21,6 +22,7 @@
 #include <algorithm>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <vector>
 #include "modules/image/ImageLoader.hpp"
@@ -1191,6 +1193,62 @@ namespace Crescendo {
        return vkCreateDescriptorPool(device, &poolInfo, nullptr, &projectDescriptorPool) == VK_SUCCESS;
     }
 
+    namespace {
+        struct BillboardInstance {
+            float centerAndRoll[4];
+            float halfSize[2];
+            float color[4];
+        };
+
+        class BillboardCollector final : public BillboardSink {
+        public:
+            BillboardCollector(void* mapped, glm::dvec3 camera, BillboardStats& stats)
+                : mapped(static_cast<char*>(mapped)), camera(camera), stats(stats) {}
+
+            void Submit(const Billboard* sprites, std::size_t count) override {
+                const auto start = std::chrono::steady_clock::now();
+                Pack(sprites, count);
+                stats.preparationMicroseconds += std::chrono::duration<double, std::micro>(
+                    std::chrono::steady_clock::now() - start).count();
+            }
+
+        private:
+            void Pack(const Billboard* sprites, std::size_t count) {
+                stats.submitted += count;
+                if (!sprites) {
+                    stats.invalid += count;
+                    return;
+                }
+                for (std::size_t i = 0; i < count; ++i) {
+                    const auto& sprite = sprites[i];
+                    const auto relative = sprite.center - camera;
+                    if (!(std::abs(relative.x) <= std::numeric_limits<float>::max() &&
+                          std::abs(relative.y) <= std::numeric_limits<float>::max() &&
+                          std::abs(relative.z) <= std::numeric_limits<float>::max() &&
+                          std::isfinite(sprite.size.x) && sprite.size.x > 0.0f &&
+                          std::isfinite(sprite.size.y) && sprite.size.y > 0.0f &&
+                          std::isfinite(sprite.roll) &&
+                          std::isfinite(sprite.color.r) && std::isfinite(sprite.color.g) &&
+                          std::isfinite(sprite.color.b) && std::isfinite(sprite.color.a))) {
+                        ++stats.invalid;
+                    } else if (stats.accepted == BillboardCapacity) {
+                        ++stats.overflow;
+                    } else {
+                        const BillboardInstance instance{
+                            {float(relative.x), float(relative.y), float(relative.z), sprite.roll},
+                            {sprite.size.x * 0.5f, sprite.size.y * 0.5f},
+                            {sprite.color.r, sprite.color.g, sprite.color.b, sprite.color.a}};
+                        std::memcpy(mapped + stats.accepted++ * sizeof(instance), &instance, sizeof(instance));
+                    }
+                }
+            }
+
+            char* mapped;
+            glm::dvec3 camera;
+            BillboardStats& stats;
+        };
+    }
+
     bool RenderingServer::createViewFrameResources(
         ViewFrameResources& frameResources,
         const ViewRenderTargets& targets) {
@@ -1232,6 +1290,11 @@ namespace Crescendo {
                 frameResources.cloudSpriteBuffers,
                 frameResources.cloudSpriteBuffersMapped,
                 2 * sizeof(AtmosphericCloudSprite) * AtmosphericCloudField::maxSprites,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.billboardBuffers,
+                frameResources.billboardBuffersMapped,
+                BillboardCapacity * sizeof(BillboardInstance),
                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
             destroyViewFrameResources(frameResources);
             return false;
@@ -1852,11 +1915,24 @@ namespace Crescendo {
             vkDestroyShaderModule(device, skyShaderStages[1].module, nullptr);
             return result == VK_SUCCESS;
         };
+        const VkVertexInputBindingDescription billboardBinding{0, sizeof(BillboardInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
+        const VkVertexInputAttributeDescription billboardAttrs[] = {
+            {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(BillboardInstance, centerAndRoll)},
+            {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(BillboardInstance, halfSize)},
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(BillboardInstance, color)}
+        };
+        auto billboardInput = spriteInput;
+        billboardInput.vertexAttributeDescriptionCount = std::size(billboardAttrs);
+        billboardInput.pVertexBindingDescriptions = &billboardBinding;
+        billboardInput.pVertexAttributeDescriptions = billboardAttrs;
+
         bool weatherPipelinesCreated =
             createWeatherSpritePipeline("shaders/rain.vert.spv", "shaders/rain.frag.spv",
                 emptyInputState, VK_BLEND_FACTOR_ONE, rainPipeline) &&
             createWeatherSpritePipeline("shaders/cloud.vert.spv", "shaders/cloud.frag.spv",
-                spriteInput, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, cloudPipeline);
+                spriteInput, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, cloudPipeline) &&
+            createWeatherSpritePipeline("shaders/billboard.vert.spv", "shaders/billboard.frag.spv",
+                billboardInput, VK_BLEND_FACTOR_ONE, billboardPipeline);
         if (weatherPipelinesCreated && cloudAtlasPipeline == VK_NULL_HANDLE) {
             // The lighting atlas is independent of viewport size and MSAA.
             renderingInfo = makeScenePipelineRenderingInfo(1, false);
@@ -3748,6 +3824,9 @@ namespace Crescendo {
         destroyMappedBuffers(
             frameResources.cloudSpriteBuffers,
             frameResources.cloudSpriteBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.billboardBuffers,
+            frameResources.billboardBuffersMapped);
     }
 
     // --------------------------------------------------------------------
@@ -4183,6 +4262,7 @@ namespace Crescendo {
     // --------------------------------------------------------------------
 
     void RenderingServer::render(Scene* scene, SceneManager*, EngineState& engineState, const ProjectFrame& projectFrame) {
+        billboardStats = {};
         if (!scene || !mainRenderView.enabled || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return;
         RenderView& renderView = mainRenderView;
         renderView.scene = scene;
@@ -4263,6 +4343,20 @@ namespace Crescendo {
         GlobalUniforms globalData{};
         std::map<CBaseEntity*, uint32_t> entityGPUIndices;
         const glm::dvec3 cameraWorldPos = camera.Position;
+        if (!lightingDebug && projectFrame.project && projectFrame.policy &&
+            (engineState == EngineState::Playing || engineState == EngineState::Paused)) {
+            BillboardCollector collector(frameResources.billboardBuffersMapped[currentFrame], cameraWorldPos, billboardStats);
+            projectFrame.project->GatherBillboards(collector);
+            const auto start = std::chrono::steady_clock::now();
+            billboardStats.uploadedBytes = billboardStats.accepted * sizeof(BillboardInstance);
+            // VMA widens the written prefix to nonCoherentAtomSize when required.
+            if (billboardStats.uploadedBytes != 0 &&
+                vmaFlushAllocation(allocator, frameResources.billboardBuffers[currentFrame].allocation,
+                                   0, billboardStats.uploadedBytes) != VK_SUCCESS)
+                throw std::runtime_error("Failed to flush billboard instances");
+            billboardStats.preparationMicroseconds += std::chrono::duration<double, std::micro>(
+                std::chrono::steady_clock::now() - start).count();
+        }
         const glm::dvec3 viewDirection(camera.Front);
         std::vector<CBaseEntity*> opaqueList;
         projectOpaqueDraws.clear();
@@ -5199,6 +5293,18 @@ namespace Crescendo {
         vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &overlayViewport);
         VkRect2D overlayScissor{{0, 0}, targets.extent};
         vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &overlayScissor);
+
+        if (billboardStats.accepted != 0) {
+            const auto cmd = commandBuffers[currentFrame];
+            const auto buffer = frameResources.billboardBuffers[currentFrame].handle;
+            constexpr VkDeviceSize offset = 0;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, billboardPipeline);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                0, 1, &sceneDescriptorSet, 0, nullptr);
+            vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &offset);
+            vkCmdDraw(cmd, 6, static_cast<uint32_t>(billboardStats.accepted), 0, 0);
+            ++billboardStats.drawCalls;
+        }
 
         if (!lightingDebug && stormWeather && rainIntensity > 0.0f) {
             constexpr uint32_t rainDrops = 24 * 24 * 3; // The grid in rain.vert.
@@ -6707,6 +6813,7 @@ namespace Crescendo {
         if (skyPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, skyPipeline, nullptr); skyPipeline = VK_NULL_HANDLE; }
         if (rainPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, rainPipeline, nullptr); rainPipeline = VK_NULL_HANDLE; }
         if (cloudPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, cloudPipeline, nullptr); cloudPipeline = VK_NULL_HANDLE; }
+        if (billboardPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, billboardPipeline, nullptr); billboardPipeline = VK_NULL_HANDLE; }
         if (opaquePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, opaquePipeline, nullptr);opaquePipeline = VK_NULL_HANDLE; }
         if (foliagePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, foliagePipeline, nullptr); foliagePipeline = VK_NULL_HANDLE; }
         if (foliageCulledPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, foliageCulledPipeline, nullptr); foliageCulledPipeline = VK_NULL_HANDLE; }
@@ -6773,6 +6880,7 @@ namespace Crescendo {
             if (skyPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, skyPipeline, nullptr);
             if (rainPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, rainPipeline, nullptr);
             if (cloudPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, cloudPipeline, nullptr);
+            if (billboardPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, billboardPipeline, nullptr);
             if (cloudAtlasPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, cloudAtlasPipeline, nullptr);
             if (graphicsPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, graphicsPipeline, nullptr);
             if (transparentPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, transparentPipeline, nullptr);

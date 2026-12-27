@@ -611,6 +611,7 @@ if (NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
         "${CMAKE_CURRENT_SOURCE_DIR}/docs/SDK_DISTRIBUTION.md"
         "${CMAKE_CURRENT_SOURCE_DIR}/docs/flux.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/billboards.md"
         DESTINATION "${CRESCENDO_INSTALL_DOC_DIR}"
     )
     install(FILES

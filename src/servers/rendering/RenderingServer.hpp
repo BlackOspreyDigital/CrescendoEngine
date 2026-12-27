@@ -1,4 +1,5 @@
 #pragma once
+#include <crescendo/Billboard.hpp>
 
 #include "servers/rendering/MaterialTexturePreview.hpp"
 
@@ -106,6 +107,8 @@ namespace Crescendo {
         std::vector<void*> foliageStorageBuffersMapped;
         std::vector<VulkanBuffer> cloudSpriteBuffers;
         std::vector<void*> cloudSpriteBuffersMapped;
+        std::vector<VulkanBuffer> billboardBuffers;
+        std::vector<void*> billboardBuffersMapped;
         std::vector<VkDescriptorSet> sceneDescriptorSets;
     };
 
@@ -303,6 +306,7 @@ namespace Crescendo {
     friend class AssetLoader;
 
     public:
+        const BillboardStats& GetBillboardStats() const { return billboardStats; }
         RenderingServer();
         explicit RenderingServer(std::unique_ptr<NativePresentation> presentation);
         ~RenderingServer();
@@ -552,6 +556,8 @@ namespace Crescendo {
         VkPipeline skyPipeline = VK_NULL_HANDLE;
         VkPipeline rainPipeline = VK_NULL_HANDLE;
         VkPipeline cloudPipeline = VK_NULL_HANDLE;
+        VkPipeline billboardPipeline = VK_NULL_HANDLE;
+        BillboardStats billboardStats{};
         VkPipeline cloudAtlasPipeline = VK_NULL_HANDLE;
         VkPipeline waterPipeline = VK_NULL_HANDLE;
         VkPipeline foliagePipeline = VK_NULL_HANDLE;
