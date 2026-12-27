@@ -33,24 +33,51 @@ void expect(bool condition, const std::string& message) {
 
 thread_local size_t g_testAllocationLimit = static_cast<size_t>(-1);
 
-void* test_alloc(size_t size, void*) {
+struct TestAllocationState {
+    size_t failMallocSize = 0;
+    size_t liveAllocations = 0;
+    bool injectedFailure = false;
+};
+
+void* test_alloc(size_t size, void* userData) {
+    auto* state = static_cast<TestAllocationState*>(userData);
+    if (state && state->failMallocSize != 0 && size == state->failMallocSize) {
+        state->injectedFailure = true;
+        return nullptr;
+    }
     if (size > g_testAllocationLimit)
         return nullptr;
-    return std::malloc(size);
+    void* ptr = std::malloc(size);
+    if (state && ptr)
+        ++state->liveAllocations;
+    return ptr;
 }
 
-void* test_realloc(void* ptr, size_t size, void*) {
-    if (size > g_testAllocationLimit)
-        return nullptr;
-    return std::realloc(ptr, size);
-}
-
-void test_free(void* ptr, void*) {
+void test_free(void* ptr, void* userData) {
+    auto* state = static_cast<TestAllocationState*>(userData);
+    if (state && ptr)
+        --state->liveAllocations;
     std::free(ptr);
 }
 
-ma_allocation_callbacks make_test_callbacks() {
+void* test_realloc(void* ptr, size_t size, void* userData) {
+    if (size == 0) {
+        test_free(ptr, userData);
+        return nullptr;
+    }
+    if (size > g_testAllocationLimit)
+        return nullptr;
+    auto* state = static_cast<TestAllocationState*>(userData);
+    const bool newAllocation = ptr == nullptr;
+    void* resized = std::realloc(ptr, size);
+    if (state && newAllocation && resized)
+        ++state->liveAllocations;
+    return resized;
+}
+
+ma_allocation_callbacks make_test_callbacks(TestAllocationState* state = nullptr) {
     ma_allocation_callbacks callbacks{};
+    callbacks.pUserData = state;
     callbacks.onMalloc = test_alloc;
     callbacks.onRealloc = test_realloc;
     callbacks.onFree = test_free;
@@ -574,6 +601,42 @@ void test_malformed_metadata_and_frame_count() {
     }
 }
 
+void test_device_failed_init_cleanup() {
+    TestAllocationState allocations;
+    ma_context_config contextConfig = ma_context_config_init();
+    contextConfig.allocationCallbacks = make_test_callbacks(&allocations);
+    const ma_backend backend = ma_backend_null;
+    ma_context context{};
+    const ma_result contextResult = ma_context_init(&backend, 1, &contextConfig, &context);
+    expect(contextResult == MA_SUCCESS, "null audio context initializes for allocation-failure test");
+    if (contextResult != MA_SUCCESS)
+        return;
+
+    ma_device_config config = ma_device_config_init(ma_device_type_duplex);
+    config.capture.format = ma_format_f32;
+    config.capture.channels = 1;
+    config.playback.format = ma_format_f32;
+    config.playback.channels = 2;
+    config.sampleRate = 48000;
+    config.periodSizeInFrames = 257;
+    config.dataCallback = silent_data_callback;
+
+    // Fail the playback intermediary malloc, after the backend thread, duplex
+    // input cache (realloc), and smaller capture intermediary buffer exist.
+    const size_t baselineAllocations = allocations.liveAllocations;
+    allocations.failMallocSize = config.periodSizeInFrames * config.playback.channels * sizeof(float);
+    ma_device device{};
+    const ma_result result = ma_device_init(&context, &config, &device);
+    expect(allocations.injectedFailure && result == MA_OUT_OF_MEMORY,
+           "duplex playback buffer allocation failure reaches the caller");
+    if (result == MA_SUCCESS)
+        ma_device_uninit(&device);
+    expect(allocations.liveAllocations == baselineAllocations,
+           "failed duplex initialization releases device allocations before returning");
+
+    ma_context_uninit(&context);
+}
+
 void test_extreme_configuration_guards() {
     ma_allocation_callbacks callbacks = make_test_callbacks();
     const size_t limit = 32u * 1024u * 1024u;
@@ -682,6 +745,7 @@ int main() {
     test_sample_rate_conversion();
     test_malformed_metadata_and_frame_count();
     test_engine_playback_looping_seeking();
+    test_device_failed_init_cleanup();
     test_extreme_configuration_guards();
 
     if (failures != 0) {

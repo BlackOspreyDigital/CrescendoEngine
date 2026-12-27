@@ -21201,16 +21201,22 @@ static ma_result ma_device_init__null(ma_device* pDevice, const ma_device_config
 
     result = ma_event_init(&pDevice->null_device.operationCompletionEvent);
     if (result != MA_SUCCESS) {
+        ma_event_uninit(&pDevice->null_device.operationEvent);
         return result;
     }
 
     result = ma_semaphore_init(1, &pDevice->null_device.operationSemaphore);    /* <-- It's important that the initial value is set to 1. */
     if (result != MA_SUCCESS) {
+        ma_event_uninit(&pDevice->null_device.operationCompletionEvent);
+        ma_event_uninit(&pDevice->null_device.operationEvent);
         return result;
     }
 
     result = ma_thread_create(&pDevice->null_device.deviceThread, pDevice->pContext->threadPriority, 0, ma_device_thread__null, pDevice, &pDevice->pContext->allocationCallbacks);
     if (result != MA_SUCCESS) {
+        ma_semaphore_uninit(&pDevice->null_device.operationSemaphore);
+        ma_event_uninit(&pDevice->null_device.operationCompletionEvent);
+        ma_event_uninit(&pDevice->null_device.operationEvent);
         return result;
     }
 
@@ -43631,6 +43637,51 @@ MA_API ma_device_config ma_device_config_init(ma_device_type deviceType)
     return config;
 }
 
+/* Only called after backend init succeeds and with no generic worker running. */
+static void ma_device_uninit__release(ma_device* pDevice, ma_bool32 uninitDuplexRB)
+{
+    if (pDevice->pContext->callbacks.onDeviceUninit != NULL) {
+        pDevice->pContext->callbacks.onDeviceUninit(pDevice);
+    }
+
+    ma_event_uninit(&pDevice->stopEvent);
+    ma_event_uninit(&pDevice->startEvent);
+    ma_event_uninit(&pDevice->wakeupEvent);
+    ma_mutex_uninit(&pDevice->startStopLock);
+
+    /* Backend-owned ring buffers (such as PulseAudio's) are released by onDeviceUninit. */
+    if (uninitDuplexRB && pDevice->type == ma_device_type_duplex && ma_context_is_backend_asynchronous(pDevice->pContext)) {
+        ma_duplex_rb_uninit(&pDevice->duplexRB);
+    }
+
+    if (pDevice->type == ma_device_type_capture || pDevice->type == ma_device_type_duplex || pDevice->type == ma_device_type_loopback) {
+        ma_data_converter_uninit(&pDevice->capture.converter, &pDevice->pContext->allocationCallbacks);
+    }
+    if (pDevice->type == ma_device_type_playback || pDevice->type == ma_device_type_duplex) {
+        ma_data_converter_uninit(&pDevice->playback.converter, &pDevice->pContext->allocationCallbacks);
+    }
+
+    if (pDevice->playback.pInputCache != NULL) {
+        ma_free(pDevice->playback.pInputCache, &pDevice->pContext->allocationCallbacks);
+    }
+
+    if (pDevice->capture.pIntermediaryBuffer != NULL) {
+        ma_free(pDevice->capture.pIntermediaryBuffer, &pDevice->pContext->allocationCallbacks);
+    }
+    if (pDevice->playback.pIntermediaryBuffer != NULL) {
+        ma_free(pDevice->playback.pIntermediaryBuffer, &pDevice->pContext->allocationCallbacks);
+    }
+
+    if (pDevice->isOwnerOfContext) {
+        ma_allocation_callbacks allocationCallbacks = pDevice->pContext->allocationCallbacks;
+
+        ma_context_uninit(pDevice->pContext);
+        ma_free(pDevice->pContext, &allocationCallbacks);
+    }
+
+    MA_ZERO_OBJECT(pDevice);
+}
+
 MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pConfig, ma_device* pDevice)
 {
     ma_result result;
@@ -43795,6 +43846,7 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
 
     result = pContext->callbacks.onDeviceInit(pDevice, pConfig, &descriptorPlayback, &descriptorCapture);
     if (result != MA_SUCCESS) {
+        ma_event_uninit(&pDevice->stopEvent);
         ma_event_uninit(&pDevice->startEvent);
         ma_event_uninit(&pDevice->wakeupEvent);
         ma_mutex_uninit(&pDevice->startStopLock);
@@ -43885,7 +43937,8 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
 
     result = ma_device_post_init(pDevice, pConfig->deviceType, &descriptorPlayback, &descriptorCapture);
     if (result != MA_SUCCESS) {
-        ma_device_uninit(pDevice);
+        /* The backend device exists, but the worker thread has not started yet. */
+        ma_device_uninit__release(pDevice, MA_FALSE);
         return result;
     }
 
@@ -43912,13 +43965,13 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
 
             if (!ma_mul_u64_checked((ma_uint64)pDevice->capture.intermediaryBufferCap, (ma_uint64)ma_get_bytes_per_frame(pDevice->capture.format, pDevice->capture.channels), &intermediaryBufferSizeInBytes) ||
                 intermediaryBufferSizeInBytes > (ma_uint64)MA_SIZE_MAX) {
-                ma_device_uninit(pDevice);
+                ma_device_uninit__release(pDevice, MA_FALSE);
                 return MA_OUT_OF_MEMORY;
             }
 
             pDevice->capture.pIntermediaryBuffer = ma_malloc((size_t)intermediaryBufferSizeInBytes, &pContext->allocationCallbacks);
             if (pDevice->capture.pIntermediaryBuffer == NULL) {
-                ma_device_uninit(pDevice);
+                ma_device_uninit__release(pDevice, MA_FALSE);
                 return MA_OUT_OF_MEMORY;
             }
 
@@ -43942,13 +43995,13 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
 
             if (!ma_mul_u64_checked((ma_uint64)pDevice->playback.intermediaryBufferCap, (ma_uint64)ma_get_bytes_per_frame(pDevice->playback.format, pDevice->playback.channels), &intermediaryBufferSizeInBytes) ||
                 intermediaryBufferSizeInBytes > (ma_uint64)MA_SIZE_MAX) {
-                ma_device_uninit(pDevice);
+                ma_device_uninit__release(pDevice, MA_FALSE);
                 return MA_OUT_OF_MEMORY;
             }
 
             pDevice->playback.pIntermediaryBuffer = ma_malloc((size_t)intermediaryBufferSizeInBytes, &pContext->allocationCallbacks);
             if (pDevice->playback.pIntermediaryBuffer == NULL) {
-                ma_device_uninit(pDevice);
+                ma_device_uninit__release(pDevice, MA_FALSE);
                 return MA_OUT_OF_MEMORY;
             }
 
@@ -43966,7 +44019,7 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
         /* The worker thread. */
         result = ma_thread_create(&pDevice->thread, pContext->threadPriority, pContext->threadStackSize, ma_worker_thread, pDevice, &pContext->allocationCallbacks);
         if (result != MA_SUCCESS) {
-            ma_device_uninit(pDevice);
+            ma_device_uninit__release(pDevice, MA_FALSE);
             return result;
         }
 
@@ -43982,7 +44035,7 @@ MA_API ma_result ma_device_init(ma_context* pContext, const ma_device_config* pC
             if (pConfig->deviceType == ma_device_type_duplex) {
                 result = ma_duplex_rb_init(pDevice->capture.format, pDevice->capture.channels, pDevice->sampleRate, pDevice->capture.internalSampleRate, pDevice->capture.internalPeriodSizeInFrames, &pDevice->pContext->allocationCallbacks, &pDevice->duplexRB);
                 if (result != MA_SUCCESS) {
-                    ma_device_uninit(pDevice);
+                    ma_device_uninit__release(pDevice, MA_FALSE);
                     return result;
                 }
             }
@@ -44170,48 +44223,7 @@ MA_API void ma_device_uninit(ma_device* pDevice)
         ma_thread_wait(&pDevice->thread);
     }
 
-    if (pDevice->pContext->callbacks.onDeviceUninit != NULL) {
-        pDevice->pContext->callbacks.onDeviceUninit(pDevice);
-    }
-
-
-    ma_event_uninit(&pDevice->stopEvent);
-    ma_event_uninit(&pDevice->startEvent);
-    ma_event_uninit(&pDevice->wakeupEvent);
-    ma_mutex_uninit(&pDevice->startStopLock);
-
-    if (ma_context_is_backend_asynchronous(pDevice->pContext)) {
-        if (pDevice->type == ma_device_type_duplex) {
-            ma_duplex_rb_uninit(&pDevice->duplexRB);
-        }
-    }
-
-    if (pDevice->type == ma_device_type_capture || pDevice->type == ma_device_type_duplex || pDevice->type == ma_device_type_loopback) {
-        ma_data_converter_uninit(&pDevice->capture.converter, &pDevice->pContext->allocationCallbacks);
-    }
-    if (pDevice->type == ma_device_type_playback || pDevice->type == ma_device_type_duplex) {
-        ma_data_converter_uninit(&pDevice->playback.converter, &pDevice->pContext->allocationCallbacks);
-    }
-
-    if (pDevice->playback.pInputCache != NULL) {
-        ma_free(pDevice->playback.pInputCache, &pDevice->pContext->allocationCallbacks);
-    }
-
-    if (pDevice->capture.pIntermediaryBuffer != NULL) {
-        ma_free(pDevice->capture.pIntermediaryBuffer, &pDevice->pContext->allocationCallbacks);
-    }
-    if (pDevice->playback.pIntermediaryBuffer != NULL) {
-        ma_free(pDevice->playback.pIntermediaryBuffer, &pDevice->pContext->allocationCallbacks);
-    }
-
-    if (pDevice->isOwnerOfContext) {
-        ma_allocation_callbacks allocationCallbacks = pDevice->pContext->allocationCallbacks;
-
-        ma_context_uninit(pDevice->pContext);
-        ma_free(pDevice->pContext, &allocationCallbacks);
-    }
-
-    MA_ZERO_OBJECT(pDevice);
+    ma_device_uninit__release(pDevice, MA_TRUE);
 }
 
 MA_API ma_context* ma_device_get_context(ma_device* pDevice)
