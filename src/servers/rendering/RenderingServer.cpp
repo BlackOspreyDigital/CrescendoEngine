@@ -42,6 +42,7 @@
 #include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "IO/ConfigManager.hpp"
 #include "IO/VirtualFileSystem.hpp"
+#include "core/SceneVfxPlayback.hpp"
 #include "servers/rendering/IRenderer.hpp"
 #include "servers/rendering/NativePresentation.hpp"
 #include "servers/rendering/ProjectShaderValidation.hpp"
@@ -4406,11 +4407,15 @@ namespace Crescendo {
         std::map<CBaseEntity*, uint32_t> entityGPUIndices;
         const glm::dvec3 cameraWorldPos = camera.Position;
         BillboardCollector billboardCollector(*this, cameraWorldPos);
-        if (!lightingDebug && projectFrame.project && projectFrame.policy &&
-            (engineState == EngineState::Playing || engineState == EngineState::Paused)) {
-            projectFrame.project->GatherBillboards(billboardCollector);
-        } else if (!lightingDebug && engineState == EngineState::Editor && presentation) {
-            presentation->GatherBillboards(billboardCollector);
+        if (!lightingDebug) {
+            if (projectFrame.sceneVfx)
+                projectFrame.sceneVfx->GatherBillboards(billboardCollector);
+            if (projectFrame.project && projectFrame.policy &&
+                (engineState == EngineState::Playing || engineState == EngineState::Paused)) {
+                projectFrame.project->GatherBillboards(billboardCollector);
+            } else if (engineState == EngineState::Editor && presentation) {
+                presentation->GatherBillboards(billboardCollector);
+            }
         }
         if (billboardStats.accepted != 0) {
             const auto start = std::chrono::steady_clock::now();

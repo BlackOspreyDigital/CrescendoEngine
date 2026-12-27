@@ -14,6 +14,7 @@
 
 namespace Crescendo {
     class ScriptSystem;
+    class SceneVfxPlayback;
 
     class Engine {
     public:
@@ -69,6 +70,7 @@ namespace Crescendo {
         ProjectSessionFactory projectFactory;
         DisplayServer::EventSink eventSink;
         Flux::Runtime flux;
+        std::unique_ptr<SceneVfxPlayback> sceneVfx;
         std::unique_ptr<ProjectSession> project;
         ProjectSessionPolicy playPolicy;
         ProjectRequest projectRequest;

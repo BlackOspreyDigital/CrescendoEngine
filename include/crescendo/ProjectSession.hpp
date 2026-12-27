@@ -15,6 +15,7 @@ namespace Crescendo {
     class IRenderer;
     class PhysicsServer;
     class Scene;
+    class SceneVfxPlayback;
     namespace Flux { class Runtime; }
 
     struct ProjectSessionContext {
@@ -75,5 +76,8 @@ namespace Crescendo {
         ProjectSession* project;
         const ProjectSessionPolicy* policy;
         ProjectRequest& request;
+        // Engine-owned scene effect playback; renderers gather it before project
+        // and editor-presentation billboards. Optional for direct IRenderer users.
+        SceneVfxPlayback* sceneVfx = nullptr;
     };
 }

@@ -1,4 +1,5 @@
 #include "Engine.hpp"
+#include "core/SceneVfxPlayback.hpp"
 #include "core/ScriptSystem.hpp"
 #include <iostream>
 #include <algorithm>
@@ -23,7 +24,7 @@
 namespace Crescendo {
 
     Engine::Engine(ProjectSessionFactory projectFactory, DisplayServer::EventSink eventSink)
-        : projectFactory(projectFactory), eventSink(eventSink) {}
+        : projectFactory(projectFactory), eventSink(eventSink), sceneVfx(std::make_unique<SceneVfxPlayback>()) {}
     Engine::~Engine() {
         Shutdown();
     }
@@ -56,6 +57,7 @@ namespace Crescendo {
 
         renderer->SetTagEditorConfig(this->isTagEditorMode, currentProjectRoot);
         if (!renderer->initialize(&displayServer)) return false;
+        if (sceneVfx) sceneVfx->SetRenderer(renderer.get());
 
         physicsServer.Initialize();
         scene.physics = &physicsServer;
@@ -100,6 +102,9 @@ namespace Crescendo {
         if (renderer) renderer->PrepareProjectChange();
         // Synchronize all outstanding GPU work before any component/renderer resource is destroyed.
         if (renderer) renderer->WaitForGpuIdle();
+        // Release scene VFX instances and their renderer billboard materials
+        // while both the scene and renderer are still alive.
+        if (sceneVfx) sceneVfx->Reset();
 
         // Component destructors may destroy colliders and procedural meshes, so
         // destroy scene entities while physics and renderer still own those systems.
@@ -256,6 +261,7 @@ namespace Crescendo {
         }
         if (!playActive && currentState == EngineState::Paused) currentState = EngineState::Editor;
 
+        const bool enteringPlay = currentState == EngineState::Playing && !playActive;
         const bool fluxAlreadyPlaying = playActive && previousState == EngineState::Playing;
         const ProjectSessionContext context{scene, *cam, physicsServer, *renderer, audioServer, flux};
         if (currentState == EngineState::Playing && !playActive) {
@@ -286,7 +292,13 @@ namespace Crescendo {
                 return;
             }
             playActive = true;
+            if (enteringPlay && sceneVfx) {
+                sceneVfx->SetScene(&scene);
+                sceneVfx->Sync();
+                sceneVfx->Restart();
+            }
             if (playPolicy.ownsSimulation) {
+                if (sceneVfx) sceneVfx->Advance(wallDelta);
                 previousState = currentState;
                 return;
             }
@@ -312,7 +324,10 @@ namespace Crescendo {
                 if (fluxAlreadyPlaying) flux.AdvanceFrame(wallDelta);
                 project->Update(context, dt, frameDelta);
             }
-            if (playPolicy.ownsSimulation) return;
+            if (playPolicy.ownsSimulation) {
+                if (sceneVfx) sceneVfx->Advance(wallDelta);
+                return;
+            }
 
             physicsServer.Update(dt, scene.entities);
 
@@ -332,13 +347,25 @@ namespace Crescendo {
                     }
                 }
             }
+            if (sceneVfx) sceneVfx->Advance(wallDelta);
+        } else if (currentState == EngineState::Paused) {
+            if (sceneVfx) {
+                sceneVfx->SetScene(&scene);
+                sceneVfx->Sync();
+            }
+        } else if (currentState == EngineState::Editor) {
+            if (sceneVfx) {
+                sceneVfx->SetScene(&scene);
+                sceneVfx->Advance(frameDelta);
+            }
         }
 
         if (!playPolicy.ownsSimulation) audioServer.UpdateListener(glm::vec3(cam->Position), cam->Front, cam->Up);
     }
 
     void Engine::Render() {
-        const ProjectFrame frame{project.get(), playActive ? &playPolicy : nullptr, projectRequest};
+        const ProjectFrame frame{project.get(), playActive ? &playPolicy : nullptr, projectRequest,
+                                 sceneVfx.get()};
         renderer->render(&scene, nullptr, currentState, frame);
     }
 
@@ -356,6 +383,10 @@ namespace Crescendo {
         project.reset();
         audioServer.Shutdown();
         if (renderer) renderer->WaitForGpuIdle();
+        if (sceneVfx) {
+            sceneVfx->Reset();
+            sceneVfx->SetRenderer(nullptr);
+        }
         scene.Clear();
 
         physicsServer.Cleanup(); 
