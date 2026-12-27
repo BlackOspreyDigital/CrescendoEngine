@@ -26,6 +26,7 @@
 #include <numeric>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace Crescendo;
@@ -41,6 +42,36 @@ namespace {
         } else {
             std::cout << "PASS: " << message << "\n";
         }
+    }
+
+    struct FluxLifecycleProbe final : ProjectSession {
+        static inline Flux::Runtime* runtime = nullptr;
+        static inline Flux::EffectHandle handle;
+        static inline bool liveDuringShutdown = false;
+        static inline bool advancedDuringUpdate = false;
+
+        ProjectSessionPolicy PolicyFor(const Scene&) const override { return {true}; }
+        bool Initialize(const ProjectSessionContext& context, glm::vec3) override {
+            Flux::EmitterDefinition emitter;
+            emitter.bursts = {{0.0, 1}, {Flux::FixedStepClock::StepSeconds, 1}};
+            std::vector<Flux::EmitterDefinition> emitters;
+            emitters.push_back(std::move(emitter));
+            runtime = &context.flux;
+            handle = runtime->Create(std::make_shared<const Flux::EffectDefinition>(1.0, false, std::move(emitters)));
+            return runtime->Play(handle);
+        }
+        void Update(const ProjectSessionContext& context, float, float) override {
+            const auto status = context.flux.Status(handle);
+            advancedDuringUpdate |= status && status->time > 0.0 && status->particles == 2;
+        }
+        void Shutdown() override {
+            const auto status = runtime->Status(handle);
+            liveDuringShutdown = status && status->particles == 2;
+        }
+    };
+
+    std::unique_ptr<ProjectSession> MakeFluxLifecycleProbe(const Scene&) {
+        return std::make_unique<FluxLifecycleProbe>();
     }
 
     RenderingServer* native_renderer(Engine& engine) {
@@ -339,7 +370,7 @@ int main() {
         return 1;
     }
 
-    Engine engine;
+    Engine engine(&MakeFluxLifecycleProbe);
     expect(engine.Initialize("Phase2Harness", 1280, 720, "",
                              std::make_unique<RenderingServer>(std::make_unique<EditorUI>())), "engine initialize");
     auto* renderer = native_renderer(engine);
@@ -744,17 +775,54 @@ int main() {
     dump("postTeardownRecovery", statsRecovered);
     expect(baseline(statsRecovered), "post-teardown recovery restores renderer baseline");
 
+    const auto playWithFlux = [&]() {
+        FluxLifecycleProbe::liveDuringShutdown = false;
+        FluxLifecycleProbe::advancedDuringUpdate = false;
+        engine.currentState = EngineState::Playing;
+        engine.Update();
+        const auto handle = FluxLifecycleProbe::handle;
+        const auto status = FluxLifecycleProbe::runtime ? FluxLifecycleProbe::runtime->Status(handle) : std::nullopt;
+        expect(status && status->particles == 1, "Play exposes a live scene-owned Flux effect");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        do {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            engine.Update();
+        } while (!FluxLifecycleProbe::advancedDuringUpdate && std::chrono::steady_clock::now() < deadline);
+        expect(FluxLifecycleProbe::advancedDuringUpdate,
+               "Engine advances automatic Flux and fires the delayed burst before session Update");
+        return handle;
+    };
+    const auto expectFluxTeardown = [&](Flux::EffectHandle handle) {
+        expect(FluxLifecycleProbe::liveDuringShutdown && FluxLifecycleProbe::runtime &&
+                   !FluxLifecycleProbe::runtime->Status(handle),
+               "session Shutdown sees its Flux effect, then Engine invalidates the handle");
+    };
+
     for (int i = 0; i < 3; ++i) {
         expect(engine.OpenProject((A / "scenes/main.json").string(), A.string()), "repeated switch open A");
+        const auto effectA = playWithFlux();
+        expect(!engine.OpenProject((A / "scenes/missing.json").string(), A.string()) &&
+                   FluxLifecycleProbe::runtime && FluxLifecycleProbe::runtime->Status(effectA),
+               "failed preflight leaves active Flux effects intact");
         expect(renderer->acquireTexture("assets/textures/shared.png") > 0, "repeated switch acquire A texture");
         expect(renderer->getImGuiTextureID("assets/ui/shared.png") != nullptr,
                "repeated switch acquire A ImGui descriptor");
         AssetLoader::loadModel(renderer, "assets/models/shared.gltf", &engine.scene);
         expect(engine.OpenProject((B / "scenes/main.json").string(), B.string()), "repeated switch open B");
+        expectFluxTeardown(effectA);
+        const auto effectB = playWithFlux();
+        expect(FluxLifecycleProbe::runtime && !FluxLifecycleProbe::runtime->Status(effectA),
+               "new scene never revives an old Flux handle");
         expect(renderer->acquireTexture("assets/textures/shared.png") > 0, "repeated switch acquire B texture");
         expect(renderer->getImGuiTextureID("assets/ui/shared.png") != nullptr,
                "repeated switch acquire B ImGui descriptor");
+        if (i == 0) {
+            engine.currentState = EngineState::Editor;
+            engine.Update();
+            expectFluxTeardown(effectB);
+        }
         engine.CloseProject();
+        if (i != 0) expectFluxTeardown(effectB);
         const auto closed = renderer->GetProjectResourceStats();
         dump("closed_" + std::to_string(i), closed);
         expect(baseline(closed), "close project restores renderer baseline");
@@ -1085,8 +1153,10 @@ int main() {
     const auto relocatedClosed = renderer->GetProjectResourceStats();
     expect(baseline(relocatedClosed), "relocated project closure restores renderer baseline");
 
-    engine.CloseProject();
+    expect(engine.OpenProject((B / "scenes/main.json").string(), B.string()), "open project before shutdown");
+    const auto lastEffect = playWithFlux();
     engine.Shutdown();
+    expectFluxTeardown(lastEffect);
     expect(!VirtualFileSystem::Get().HasProject(), "shutdown clears VFS project");
     std::cout << (failures == 0 ? "All Engine lifecycle tests passed.\n" : "Engine lifecycle tests failed.\n");
     return failures == 0 ? 0 : 1;

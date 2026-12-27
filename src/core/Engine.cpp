@@ -219,6 +219,7 @@ namespace Crescendo {
     void Engine::StopPlay() {
         const bool ownsSimulation = playPolicy.ownsSimulation;
         if (project) project->Shutdown();
+        flux.Clear();
         playActive = false;
         playPolicy = {};
         currentState = previousState = EngineState::Editor;
@@ -233,7 +234,8 @@ namespace Crescendo {
     void Engine::Update() {
         constexpr float dt = 1.0f / 60.0f;
         const auto now = std::chrono::steady_clock::now();
-        const float frameDelta = std::clamp(std::chrono::duration<float>(now - m_lastUpdate).count(), 0.0f, 0.1f);
+        const float wallDelta = std::chrono::duration<float>(now - m_lastUpdate).count();
+        const float frameDelta = std::clamp(wallDelta, 0.0f, 0.1f);
         m_lastUpdate = now;
         Input::Update();
 
@@ -254,7 +256,8 @@ namespace Crescendo {
         }
         if (!playActive && currentState == EngineState::Paused) currentState = EngineState::Editor;
 
-        const ProjectSessionContext context{scene, *cam, physicsServer, *renderer, audioServer};
+        const bool fluxAlreadyPlaying = playActive && previousState == EngineState::Playing;
+        const ProjectSessionContext context{scene, *cam, physicsServer, *renderer, audioServer, flux};
         if (currentState == EngineState::Playing && !playActive) {
             playPolicy = project ? project->PolicyFor(scene) : ProjectSessionPolicy{};
             glm::vec3 spawn = cam->GetPosition();
@@ -276,6 +279,7 @@ namespace Crescendo {
                 }
             }
             if (project && !project->Initialize(context, spawn)) {
+                flux.Clear();
                 if (!playPolicy.ownsSimulation) RestorePlayScene();
                 playPolicy = {};
                 currentState = previousState = EngineState::Editor;
@@ -305,6 +309,7 @@ namespace Crescendo {
         if (currentState == EngineState::Playing) {
             if (project) {
                 project->HandleInput(context);
+                if (fluxAlreadyPlaying) flux.AdvanceFrame(wallDelta);
                 project->Update(context, dt, frameDelta);
             }
             if (playPolicy.ownsSimulation) return;
@@ -346,6 +351,7 @@ namespace Crescendo {
         Input::UnlockMouse();
 
         if (playActive && project) project->Shutdown();
+        flux.Clear();
         playActive = false;
         project.reset();
         audioServer.Shutdown();

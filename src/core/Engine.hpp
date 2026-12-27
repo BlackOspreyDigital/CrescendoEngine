@@ -2,6 +2,7 @@
 #include <string>
 #include <memory>
 #include <chrono>
+#include <crescendo/Flux.hpp>
 #include "core/ProjectSession.hpp"
 #include "servers/display/DisplayServer.hpp"
 #include "servers/audio/AudioServer.hpp"
@@ -67,6 +68,7 @@ namespace Crescendo {
         std::chrono::steady_clock::time_point m_lastUpdate = std::chrono::steady_clock::now();
         ProjectSessionFactory projectFactory;
         DisplayServer::EventSink eventSink;
+        Flux::Runtime flux;
         std::unique_ptr<ProjectSession> project;
         ProjectSessionPolicy playPolicy;
         ProjectRequest projectRequest;

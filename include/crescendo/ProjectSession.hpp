@@ -14,6 +14,7 @@ namespace Crescendo {
     class IRenderer;
     class PhysicsServer;
     class Scene;
+    namespace Flux { class Runtime; }
 
     struct ProjectSessionContext {
         Scene& scene;
@@ -21,6 +22,7 @@ namespace Crescendo {
         PhysicsServer& physics;
         IRenderer& renderer;
         AudioServer& audio;
+        Flux::Runtime& flux;
     };
 
     struct ProjectSessionPolicy {
