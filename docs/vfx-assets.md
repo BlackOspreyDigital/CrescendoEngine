@@ -151,13 +151,18 @@ cmake --build "$build_dir" --target FluxAssetHost
 
 For a visible window, pass `-game scene.json` and omit `--dry-run`; e.g. `--vfx assets/vfx/EnergyFountain.vfx --animate --param tempo=1.5 --param seed=42`. The host prints effect metadata and billboard counts; renderer diagnostics report accepted/overflow counts, draw calls, uploaded bytes and CPU preparation time. `--dry-run` has no renderer, so it validates and compiles textured material references but only untextured procedural sprites appear in its submitted counts; the GUI path binds and renders every material.
 
-## Future Spectra integration
+## Spectra Flux workspace (first slice)
 
-The authoring and compiled layers are deliberately separate so the editor can evolve without replacing Flux simulation or renderer ownership:
+Spectra now includes an early dockable **Flux Workspace** window accessible from **Window → Flux Workspace** or by clicking a `.vfx` file in the Project browser. It uses `FluxWorkspace` on top of the public `.vfx` API:
 
-- Creating a new effect from the project browser creates a new `Asset`/`.vfx` file with `SchemaVersion 1` and an empty or starter emitter list.
-- Opening an effect in a dedicated Flux workspace loads it through `Asset::Load`, edits `Flux::Asset`/its emitters/modules/materials, and reconverts with `Compile`. Stable emitter and module IDs preserve selection and references across add/remove/undo operations.
-- Undo/redo operates on authoring snapshots and writes through `Asset::Save`; the editor can preview with `Instance::BindMaterials` and `ApplyAsset`, which is transactional and preserves live state for compatible edits.
-- Dragging an effect into a scene stores only the project-relative `.vfx` path and optional instance transform/parameter overrides in scene/project data, never runtime handles.
-- Curve/gradient editors can later replace uniform color/size arrays with versioned curve data. Node graphs or GPU simulation will add new schema modules/backends without changing the public separation: authoring data -> compiled runtime definition -> instance -> renderer-owned buffers.
-- Live preview metrics should distinguish CPU simulation/extraction/renderer prep from GPU timings; Phase 2 does not add GPU timestamps.
+- Lists every `.vfx` file under the active project's `assets` tree, opens one through `Asset::Load`, and creates a valid starter effect at `assets/vfx/NewEffect.vfx` (with a unique suffix when needed).
+- Validates and compiles the active authoring data after edits, showing the first actionable validation/resource error and a compiled summary of emitters, materials and capacity.
+- Edits effect properties (name, description, duration, looping, seed, time scales and simulation space), emitter core properties, built-in emitter modules, materials (including texture roles and atlas grids), and exposed parameters.
+- Supports adding/removing emitters, modules, materials (`Remove Material` is disabled while referenced) and exposed parameters.
+- Keeps asset-local undo/redo history and prompts before discarding unsaved changes when opening, creating or reloading another asset. `Save` and `Reload` go through the VFS and preserve the previous asset if loading fails.
+
+The first slice is authoring and validation only. It does not yet render a live preview in the editor viewport (billboards still render through playable `ProjectSession`s), drag effects into scenes, provide curve/gradient widgets, or implement the future node graph. The authoring and compiled layers remain deliberately separate so those additions do not replace Flux simulation or renderer ownership:
+
+- Future scene integration stores only the project-relative `.vfx` path and optional instance transform/parameter overrides, never runtime handles.
+- Curve/gradient editors can replace uniform color/size arrays with versioned curve data; node graphs or GPU simulation can add versioned modules/backends without changing the separation: authoring data -> compiled runtime definition -> instance -> renderer-owned buffers.
+- Live preview metrics should distinguish CPU simulation/extraction/renderer preparation from GPU timings; the workspace/joint preview work has not added GPU timestamps.
