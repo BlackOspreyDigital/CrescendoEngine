@@ -89,11 +89,14 @@ namespace Crescendo {
             bool referencesValid = true;
             const std::string modelPath = canonicalReference(ent->modelPath, "ModelPath", ent->targetName.c_str(), referencesValid);
             if (!referencesValid) return false;
+            const std::string vfxPath = canonicalReference(ent->vfxPath, "VfxPath", ent->targetName.c_str(), referencesValid);
+            if (!referencesValid) return false;
             if (!modelPath.empty() && ent->modelMesh >= 0 && ent->modelPrimitive >= 0) {
                 entityJson["ModelPath"] = modelPath;
                 entityJson["Mesh"] = ent->modelMesh;
                 entityJson["Primitive"] = ent->modelPrimitive;
             }
+            if (!vfxPath.empty()) entityJson["VfxPath"] = vfxPath;
             const auto parent = recordIndices.find(ent->moveParent);
             if (parent != recordIndices.end()) entityJson["Parent"] = parent->second;
 

@@ -92,6 +92,8 @@ public:
     int modelMesh = -1;      // Source glTF mesh, not a renderer handle.
     int modelPrimitive = -1;
     std::string assetPath = "";
+    // Canonical project:// reference to an attached Flux .vfx asset, if any.
+    std::string vfxPath = "";
 
     // Runtime only. The renderer owns the material; the entity owns its parameters.
     std::unique_ptr<ProjectMaterialBinding> projectMaterial;

@@ -9,6 +9,7 @@
 #include "IO/MaterialLibrary.hpp"
 #include "IO/VirtualFileSystem.hpp"
 #include "servers/physics/PhysicsServer.hpp"
+#include <crescendo/FluxAsset.hpp>
 #include "deps/json/json.hpp"
 #include <algorithm>
 #include <filesystem>
@@ -119,6 +120,39 @@ namespace Crescendo {
             return true;
         };
 
+        const auto validateVfxAsset = [&](const std::string& raw, const std::string& owner) {
+            if (raw.empty()) return true;
+            if (!validateReference(raw, "VfxPath", owner, true)) return false;
+            std::string referenceError;
+            const auto resolved = VirtualFileSystem::ResolveProjectReferenceForRoot(canonicalRoot, raw, &referenceError);
+            if (!resolved)
+                return fail("Invalid VfxPath '" + raw + "' on '" + owner + "': " + referenceError);
+            std::error_code sizeError;
+            const auto size = std::filesystem::file_size(resolved.physicalPath, sizeError);
+            if (sizeError || size > Flux::MaxVfxFileBytes)
+                return fail("Invalid VfxPath '" + raw + "' on '" + owner + "': asset is unreadable or exceeds the size limit");
+            std::string contents;
+            if (!readPhysicalSceneFile(resolved.physicalPath, contents))
+                return fail("Could not open VfxPath asset '" + raw + "' on '" + owner + "'");
+            const auto parsed = Flux::Asset::Parse(contents);
+            if (!parsed || !parsed.asset)
+                return fail("Invalid VfxPath asset '" + raw + "' on '" + owner + "': " + parsed.error);
+            for (const auto& material : parsed.asset->materials) {
+                if (material.kind != Flux::AssetMaterialKind::Texture) continue;
+                std::string textureError;
+                const auto texture = VirtualFileSystem::ResolveProjectReferenceForRoot(
+                    canonicalRoot, material.texture, &textureError);
+                if (!texture)
+                    return fail("Invalid texture '" + material.texture + "' in VfxPath asset '" + raw +
+                                "' on '" + owner + "': " + textureError);
+                std::error_code textureFileError;
+                if (!std::filesystem::is_regular_file(texture.physicalPath, textureFileError))
+                    return fail("Required texture '" + material.texture + "' is missing in VfxPath asset '" + raw +
+                                "' on '" + owner + "'");
+            }
+            return true;
+        };
+
         for (const auto& item : inData.at("Entities")) {
             // Preserve existing post-teardown handling for structurally invalid
             // entity records; preflight here is limited to serialized references.
@@ -129,6 +163,12 @@ namespace Crescendo {
                 if (!item.at("ModelPath").is_string())
                     return fail("Malformed ModelPath on '" + owner + "'");
                 if (!validateReference(item.at("ModelPath").get<std::string>(), "ModelPath", owner, true))
+                    return false;
+            }
+            if (item.contains("VfxPath")) {
+                if (!item.at("VfxPath").is_string())
+                    return fail("Malformed VfxPath on '" + owner + "'");
+                if (!validateVfxAsset(item.at("VfxPath").get<std::string>(), owner))
                     return false;
             }
 
@@ -274,6 +314,17 @@ namespace Crescendo {
         for (size_t i = 0; i < records.size(); ++i) {
             const auto &item = (*entities)[i];
             const auto className = item.value("ClassName", "prop_static");
+            std::string vfxPath = item.value("VfxPath", "");
+            if (!vfxPath.empty()) {
+                std::string referenceError;
+                const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(vfxPath, &referenceError);
+                if (canonical.empty()) {
+                    std::cerr << "[Serializer] Invalid VfxPath '" << vfxPath << "' on '"
+                              << item.value("TargetName", "") << "': " << referenceError << '\n';
+                    restored = false;
+                }
+                vfxPath = canonical;
+            }
             std::string modelPath = item.value("ModelPath", "");
             if (!modelPath.empty()) {
                 std::string referenceError;
@@ -324,6 +375,7 @@ namespace Crescendo {
             }
 
             ent->targetName = item.value("TargetName", "Unnamed Entity");
+            ent->vfxPath = vfxPath;
             if (item.contains("Transform")) {
                 auto &t = item["Transform"];
                 if (t.contains("Position") && t["Position"].is_array()) {
