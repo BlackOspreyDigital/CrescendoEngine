@@ -32,6 +32,8 @@ glowMaterial_ = result.id; // Store in the session; assign to Billboard::materia
 
 `Billboard::uvRect` defaults to `{0, 0, 1, 1}`, the full texture. It is `{uMin, vMin, uMax, vMax}` with a **top-left origin**, endpoints in `[0, 1]`, and a positive extent in both axes. For a region with pixel bounds `(x0, y0)` to `(x1, y1)` in a `width × height` texture, use `{x0/width, y0/height, x1/width, y1/height}` (float division). To select flipbook frames, change the UV rectangle per sprite while keeping the same material handle. Multiple tiles of the same atlas can therefore share one draw. The sampler filters the whole texture, not each rectangle independently. Keep the sampled rectangle inside its tile, leave padding between neighboring sampled regions, and allow for wider filtering at smaller sizes.
 
+[`.vfx` assets](vfx-assets.md) can carry billboard material definitions and atlas frames; the generic asset host loads them through the public SDK and binds materials before gathering.
+
 ## Compositing limits
 
 These are **late additive** sprites, drawn with a depth test against the scene's existing depth but without writing depth. Opaque objects in front of a sprite occlude it. The billboard pass runs after the normal transparency/refraction/water draws and before HDR bloom and tonemapping. It does not depth-sort or interleave with ordinary transparency and is not present in earlier refraction snapshots or screen-space reflections. Overlapping billboards add light; they do not make opaque silhouettes, erase earlier color, cast shadows, receive lighting, or create a volumetric fog effect.

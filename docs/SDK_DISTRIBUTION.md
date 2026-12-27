@@ -103,7 +103,7 @@ cmake --build build/Release --parallel "$(nproc)"
 
 Do not run independent CMake invocations concurrently against the same build directory. Installed consumers sharing an executable directory must use the same SDK resource set. See [resource namespaces](runtime.md#resource-namespaces) for relocating an executable with its staged files.
 
-For native CPU effects, use `<crescendo/Flux.hpp>` from `Crescendo::Core`. The [Flux guide](flux.md) covers standalone use and the Engine-owned project session integration.
+For native CPU effects, use `<crescendo/Flux.hpp>` from `Crescendo::Core`. The [Flux guide](flux.md) covers standalone use and the Engine-owned project session integration. Versioned authoring data and the renderer/material binding workflow use `<crescendo/FluxAsset.hpp>`, documented in the [`.vfx` asset guide](vfx-assets.md).
 
 ## Current validation scope
 

@@ -106,7 +106,7 @@ Reload is atomic per program across its MSAA variants, not across programs. A re
 
 Automatic filesystem watching and runtime compilation are not implemented. The development loop compiles source with `crescendo_compile_project_shaders` (or `glslc`/`spirv-val`) and then requests reload; Arcanum binds this to its **Reload shaders** button and F5. Distributed games need only load and validate SPIR-V; `glslc` is never a runtime dependency. WebGPU returns unsupported without changing its rendering behavior.
 
-[Textured billboards](billboards.md) share the project texture bank and filtering settings, but use a stock instanced pipeline. They do not accept Project Graphics ABI v1 shaders or material handles.
+[Textured billboards](billboards.md) share the project texture bank and filtering settings, but use a stock instanced pipeline. They do not accept Project Graphics ABI v1 shaders or material handles. [Flux `.vfx` assets](vfx-assets.md) reference those textures and roles but do not serialize shader paths or pipeline state.
 
 ## Troubleshooting
 

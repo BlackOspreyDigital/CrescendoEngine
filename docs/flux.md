@@ -24,7 +24,7 @@ Looping wraps emission windows without killing existing particles or reseeding. 
 
 Extraction copies up to the caller's capacity, reports the full live count and preserves emitter and spawn order. It exposes CPU positions, color, size, rotation, and age, not mesh handles, descriptors, Vulkan objects, or storage aliases. Snapshot data remains caller-owned. The simulation runtime submits no GPU work and does not own renderer synchronization.
 
-The native [billboard submission API](billboards.md) can render these snapshots without exposing Flux storage or its layout to Vulkan.
+The native [billboard submission API](billboards.md) can render these snapshots without exposing Flux storage or its layout to Vulkan. Versioned [`.vfx` assets](vfx-assets.md) compile authoring data into immutable Flux definitions and instance-owned runtime/material state.
 
 ## SDK example
 
