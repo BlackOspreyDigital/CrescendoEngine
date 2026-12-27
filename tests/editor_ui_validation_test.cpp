@@ -6,6 +6,7 @@
 #include "servers/interface/EditorInspectors.hpp"
 #include "servers/interface/EditorTheme.hpp"
 #include "servers/interface/EditorUI.hpp"
+#include "servers/interface/FluxWorkspace.hpp"
 #include "servers/rendering/RenderingServer.hpp"
 
 #include <crescendo/BaseEntity.hpp>
@@ -14,6 +15,7 @@
 #include <SDL2/SDL.h>
 #include <imgui.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -22,6 +24,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace Crescendo;
@@ -44,6 +47,13 @@ void write_text(const fs::path& path, const std::string& text) {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << text;
 }
+
+struct PreviewSink final : BillboardSink {
+    std::vector<Billboard> sprites;
+    void Submit(const Billboard* submitted, std::size_t count) override {
+        if (submitted && count) sprites.insert(sprites.end(), submitted, submitted + count);
+    }
+};
 
 struct TemporaryTree {
     fs::path root;
@@ -166,6 +176,29 @@ void test_editor_lifecycle() {
                "[Project]\nname = 'EditorFixture'\nstartup_scene = 'scenes/main.json'\n");
     write_text(project / "scenes/main.json",
                "{\"SceneName\":\"EditorFixture\",\"Entities\":[]}\n");
+    write_text(project / "assets/vfx/Preview.vfx", R"({
+  "schema_version": 1,
+  "name": "Editor Preview",
+  "duration": 2.0,
+  "looping": true,
+  "seed": 7,
+  "emitters": [{
+    "id": "e",
+    "name": "Preview Emitter",
+    "enabled": true,
+    "material": "procedural",
+    "start_delay": 0.0,
+    "duration": 2.0,
+    "capacity": 16,
+    "atlas_frame": 0,
+    "modules": [
+      {"id": "b", "type": "burst", "time": 0.0, "count": 4},
+      {"id": "life", "type": "lifetime", "min": 1.0, "max": 1.5},
+      {"id": "size", "type": "size_over_life", "start": 0.3, "end": 0.1, "aspect": 1.0},
+      {"id": "color", "type": "color_over_life", "colors": [[1.0, 0.6, 0.2, 0.9]]}
+    ]
+  }]
+})");
 
     Engine engine;
     auto editor_ui = std::make_unique<EditorUI>();
@@ -211,6 +244,103 @@ void test_editor_lifecycle() {
     engine.ProcessEvents();
     engine.Update();
     engine.Render();
+
+    editor->OpenFluxWorkspaceAsset("assets/vfx/Preview.vfx");
+    engine.ProcessEvents();
+    engine.Update();
+    engine.Render();
+    const auto previewStats = renderer->GetBillboardStats();
+    expect(previewStats.submitted >= 4 && previewStats.accepted >= 4 && previewStats.drawCalls >= 1,
+           "Flux workspace renders its live editor preview billboards");
+
+    {
+        std::string error;
+        FluxWorkspace preview;
+        preview.SetRenderer(renderer);
+        preview.SetProjectRoot(project.string());
+        expect(preview.OpenAsset("assets/vfx/Preview.vfx", &error), "standalone preview workspace opens fixture effect");
+        auto status = preview.PreviewStatus();
+        expect(status && status->playback == Flux::Playback::Playing && status->particles >= 4,
+               "workspace preview starts playing with burst particles");
+        expect(preview.PausePreview() && preview.PreviewStatus()->playback == Flux::Playback::Paused,
+               "workspace preview pauses");
+        const double pausedAt = preview.PreviewStatus()->time;
+        preview.PreparePreview(*renderer, 0.2f, true);
+        expect(preview.PreviewStatus()->time == pausedAt, "paused preview does not advance during frame preparation");
+        expect(preview.PlayPreview() && preview.PreviewStatus()->playback == Flux::Playback::Playing,
+               "workspace preview resumes");
+        preview.PreparePreview(*renderer, 0.1f, true);
+        expect(preview.PreviewStatus()->time > pausedAt, "playing preview advances with frame preparation");
+        expect(preview.RestartPreview() && preview.PreviewStatus()->time == 0.0 &&
+                   preview.PreviewStatus()->particles >= 4,
+               "workspace preview restarts its timeline and burst");
+
+        PreviewSink sink;
+        preview.PreparePreview(*renderer, 0.0f, true);
+        preview.GatherPreviewBillboards(sink);
+        expect(!sink.sprites.empty(), "workspace preview gathers billboards for the editor");
+        const glm::dvec3 baseCenter = sink.sprites.empty() ? glm::dvec3(0.0) : sink.sprites.front().center;
+        expect(preview.SetPreviewTransform({{10.0, -20.0, 30.0}}), "workspace preview accepts origin translation");
+        sink.sprites.clear();
+        preview.PreparePreview(*renderer, 0.0f, true);
+        preview.GatherPreviewBillboards(sink);
+        expect(!sink.sprites.empty() && glm::length(sink.sprites.front().center - (baseCenter + glm::dvec3(10.0, -20.0, 30.0))) < 0.01,
+               "preview origin translates local-space preview billboards");
+        expect(preview.SetPreviewEnabled(false), "workspace preview disable succeeds");
+        sink.sprites.clear();
+        preview.GatherPreviewBillboards(sink);
+        expect(sink.sprites.empty(), "disabled preview submits no billboards");
+        expect(preview.SetPreviewEnabled(true), "workspace preview re-enable succeeds");
+        expect(preview.AddEmitter(&error) && preview.PreviewStatus().has_value() && preview.PreviewError().empty(),
+               "live asset edit updates the workspace preview");
+
+        std::error_code copyError;
+        fs::create_directories(project / "assets/textures");
+        fs::copy_file(fs::path(CRESCENDO_FLUX_ASSET_FIXTURE_DIR) / "assets/textures/glow.png",
+                      project / "assets/textures/glow.png", fs::copy_options::overwrite_existing, copyError);
+        expect(!copyError && fs::exists(project / "assets/textures/glow.png"), "textured preview fixture copied");
+        write_text(project / "assets/vfx/TexturedPreview.vfx", R"({
+  "schema_version": 1,
+  "name": "Textured Editor Preview",
+  "duration": 2.0,
+  "looping": true,
+  "seed": 9,
+  "materials": [{
+    "id": "glow",
+    "name": "Glow",
+    "kind": "texture",
+    "texture": "assets/textures/glow.png",
+    "role": "color",
+    "emissive_intensity": 1.5
+  }],
+  "emitters": [{
+    "id": "e",
+    "name": "Textured Emitter",
+    "enabled": true,
+    "material": "glow",
+    "start_delay": 0.0,
+    "duration": 2.0,
+    "capacity": 8,
+    "atlas_frame": 0,
+    "modules": [
+      {"id": "b", "type": "burst", "time": 0.0, "count": 2},
+      {"id": "life", "type": "lifetime", "min": 1.0, "max": 1.0},
+      {"id": "size", "type": "size_over_life", "start": 0.5, "end": 0.5, "aspect": 1.0},
+      {"id": "color", "type": "color_over_life", "colors": [[1.0, 0.8, 0.4, 0.9]]}
+    ]
+  }]
+})");
+        expect(preview.OpenAsset("assets/vfx/TexturedPreview.vfx", &error) &&
+                   preview.PreviewError().empty(),
+               "textured preview effect compiles and binds its material");
+        sink.sprites.clear();
+        preview.PreparePreview(*renderer, 0.0f, true);
+        preview.GatherPreviewBillboards(sink);
+        expect(!sink.sprites.empty() &&
+                   std::any_of(sink.sprites.begin(), sink.sprites.end(),
+                               [](const Billboard& sprite) { return sprite.material != 0; }),
+               "textured preview gathers sprites with a registered material handle");
+    }
 
     // Viewport resizing through the real SDL window and swapchain path.
     SDL_Window* window = engine.displayServer.get_window();

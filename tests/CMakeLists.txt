@@ -248,6 +248,9 @@ if (CRESCENDO_BUILD_GPU_TESTS)
     )
     target_compile_features(crescendo_editor_ui_validation_test PRIVATE cxx_std_17)
     target_compile_options(crescendo_editor_ui_validation_test PRIVATE -Wall)
+    target_compile_definitions(crescendo_editor_ui_validation_test PRIVATE
+        CRESCENDO_FLUX_ASSET_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/flux_asset_host"
+    )
     set_target_properties(crescendo_editor_ui_validation_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}"
     )
