@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <string>
+#include <crescendo/ProjectMaterial.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
@@ -8,6 +11,18 @@
 namespace Crescendo {
 
 inline constexpr std::size_t BillboardCapacity = 8192;
+using BillboardMaterialId = std::uint64_t;
+
+struct BillboardMaterialDesc {
+    ProjectTextureConfig texture;
+    float emissiveIntensity = 1.0f;
+};
+
+struct BillboardMaterialResult {
+    BillboardMaterialId id = 0;
+    std::string error;
+    explicit operator bool() const { return id != 0; }
+};
 
 // World-space center, full width/height in meters, roll in radians, linear HDR tint.
 struct Billboard {
@@ -15,6 +30,8 @@ struct Billboard {
     glm::vec2 size{1.0f};
     float roll = 0.0f;
     glm::vec4 color{1.0f};
+    BillboardMaterialId material = 0; // The default procedural soft sprite.
+    glm::vec4 uvRect{0.0f, 0.0f, 1.0f, 1.0f}; // uMin, vMin, uMax, vMax; top-left origin.
 };
 
 class BillboardSink {

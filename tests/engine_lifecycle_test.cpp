@@ -348,6 +348,8 @@ int main() {
     write_project(A, "A", 1, 4, 255, 0, 0);
     write_project(B, "B", 2, 8, 0, 0, 255);
     write_sidecar_fixture(A);
+    fs::copy_file(fs::path(CRESCENDO_PROJECT_TEXTURE_FIXTURE), A / "assets/textures/project_color.ktx2");
+    write_text(A / "assets/textures/invalid.png", "not an image");
     write_text(A / "scenes/bad_entities.json", "{\"SceneName\":\"Bad\",\"Entities\":[null]}\n");
     write_text(A / "scenes/malformed.json", "{\"SceneName\":\"Broken\",\"Entities\":[\n");
     write_text(base / "outside/secret.glb", "outside");
@@ -813,15 +815,15 @@ int main() {
     };
 
     const auto expectBillboardFrame = [&](std::size_t submitted, std::size_t accepted,
-                                          std::size_t invalid, std::size_t overflow, bool gathers,
-                                          const std::string& label) {
+                                          std::size_t invalid, std::size_t overflow, std::size_t draws,
+                                          bool gathers, const std::string& label) {
         const auto previousGathers = FluxLifecycleProbe::billboardGathers;
         engine.Render();
         const auto stats = renderer->GetBillboardStats();
-        constexpr std::size_t packedStride = 10 * sizeof(float);
+        constexpr std::size_t packedStride = 56;
         const bool matches = stats.submitted == submitted && stats.accepted == accepted &&
                              stats.invalid == invalid && stats.overflow == overflow &&
-                             stats.drawCalls == (accepted == 0 ? 0u : 1u) &&
+                             stats.drawCalls == draws &&
                              stats.uploadedBytes == accepted * packedStride &&
                              std::isfinite(stats.preparationMicroseconds) && stats.preparationMicroseconds >= 0.0 &&
                              FluxLifecycleProbe::billboardGathers - previousGathers == (gathers ? 1u : 0u);
@@ -836,6 +838,175 @@ int main() {
     };
 
     auto& billboards = FluxLifecycleProbe::billboards;
+    auto& billboardRenderer = *engine.renderer;
+    const auto spriteFor = [](BillboardMaterialId material, glm::vec4 uv = {0, 0, 1, 1}) {
+        Billboard sprite;
+        sprite.material = material;
+        sprite.uvRect = uv;
+        return sprite;
+    };
+    const BillboardMaterialDesc billboardPng{{"assets/textures/shared.png", MaterialTextureRole::Color}};
+    const BillboardMaterialDesc billboardMissing{{"assets/textures/missing.png", MaterialTextureRole::Color}};
+    const auto testBillboardMaterials = [&]() {
+        const auto expectTextureDelta = [&](const RenderingServer::ProjectResourceStats& before,
+                                            std::size_t added, const std::string& label) {
+            const auto after = renderer->GetProjectResourceStats();
+            expect(after.textureBankEntries == before.textureBankEntries + added &&
+                       after.textureMapEntries == before.textureMapEntries + added &&
+                       after.textureCacheEntries == before.textureCacheEntries + added, label);
+        };
+        const auto expectRejected = [&](const BillboardMaterialDesc& desc, const std::string& label) {
+            const auto result = billboardRenderer.RegisterBillboardMaterial(desc);
+            expect(!result && result.id == 0 && !result.error.empty(), label + ": " + result.error);
+        };
+
+        const auto initialTextures = renderer->GetProjectResourceStats();
+        expectRejected({}, "reject an empty billboard texture");
+        expectRejected(billboardMissing, "reject a missing billboard texture");
+        expectRejected({{"assets/textures/invalid.png", MaterialTextureRole::Color}},
+                       "reject an undecodable billboard texture");
+        expectRejected({{"project://../B/assets/textures/shared.png", MaterialTextureRole::Color}},
+                       "reject a billboard texture outside the project");
+        expectRejected({{billboardPng.texture.path, MaterialTextureRole::Normal}},
+                       "reject the Normal role for a billboard texture");
+        expectRejected({{billboardPng.texture.path, static_cast<MaterialTextureRole>(99)}},
+                       "reject an unknown billboard texture role");
+        expectRejected({billboardPng.texture, -1.0f}, "reject negative billboard emissive intensity");
+        expectRejected({billboardPng.texture, std::numeric_limits<float>::infinity()},
+                       "reject infinite billboard emissive intensity");
+        expectRejected({billboardPng.texture, std::numeric_limits<float>::quiet_NaN()},
+                       "reject NaN billboard emissive intensity");
+        expect(!billboardRenderer.UpdateBillboardMaterial(0, billboardPng) &&
+                   !billboardRenderer.ReleaseBillboardMaterial(0),
+               "procedural material zero cannot be updated or released");
+        expectTextureDelta(initialTextures, 0, "invalid billboard registrations leave the texture cache unchanged");
+
+        const auto color = billboardRenderer.RegisterBillboardMaterial(billboardPng);
+        expect(color && color.id != 0, "register a color billboard PNG: " + color.error);
+        expectTextureDelta(initialTextures, 1, "first billboard PNG loads one project texture");
+        const auto zeroEmissive = billboardRenderer.RegisterBillboardMaterial(
+            {{"project://assets/textures/shared.png", MaterialTextureRole::Color}, 0.0f});
+        expect(zeroEmissive && zeroEmissive.id != color.id,
+               "the same billboard PNG may back an independent non-emissive material: " + zeroEmissive.error);
+        expectTextureDelta(initialTextures, 1, "canonical billboard texture paths share a cache entry");
+        const int colorTexture = renderer->acquireMaterialTexture(billboardPng.texture.path, MaterialTextureRole::Color);
+        expect(colorTexture > 0 && renderer->materialTextureIsSrgb(colorTexture),
+               "billboard color PNG uses the shared sRGB bank");
+        expectTextureDelta(initialTextures, 1, "other project materials reuse the billboard texture");
+
+        const auto data = billboardRenderer.RegisterBillboardMaterial(
+            {{billboardPng.texture.path, MaterialTextureRole::Data}, 2.0f});
+        expect(data && data.id != color.id && data.id != zeroEmissive.id,
+               "register a data billboard from the same PNG: " + data.error);
+        expectTextureDelta(initialTextures, 2, "color and data billboard textures occupy separate cache entries");
+        const int dataTexture = renderer->acquireMaterialTexture(billboardPng.texture.path, MaterialTextureRole::Data);
+        expect(dataTexture > 0 && dataTexture != colorTexture && !renderer->materialTextureIsSrgb(dataTexture),
+               "billboard data PNG uses the shared linear bank");
+        expectTextureDelta(initialTextures, 2, "acquiring billboard color and data textures incurs no reupload");
+
+        const BillboardMaterialDesc ktxDesc{{"assets/textures/project_color.ktx2", MaterialTextureRole::Color}};
+        expectRejected({{ktxDesc.texture.path, MaterialTextureRole::Data}},
+                       "reject a KTX2 whose transfer does not match the billboard texture role");
+        expectTextureDelta(initialTextures, 2, "mismatched KTX2 transfer leaves the texture cache unchanged");
+        const auto ktx = billboardRenderer.RegisterBillboardMaterial(ktxDesc);
+        expect(ktx && ktx.id != 0, "register a color billboard KTX2: " + ktx.error);
+        expectTextureDelta(initialTextures, 3, "registering the KTX2 adds one project texture");
+
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+        billboards = {
+            {},
+            spriteFor(color.id, {0.125f, 0.25f, 0.875f, 0.75f}),
+            spriteFor(data.id),
+            spriteFor(color.id),
+            spriteFor(zeroEmissive.id),
+            {},
+            spriteFor(ktx.id, {-0.01f, 0.0f, 1.0f, 1.0f}),
+            spriteFor(ktx.id, {0.0f, 0.75f, 1.0f, 0.25f}),
+            spriteFor(ktx.id, {0.0f, 0.0f, 1.0f, 1.01f}),
+            spriteFor(ktx.id, {0.0f, 0.0f, nan, 1.0f}),
+            spriteFor(ktx.id, {0.75f, 0.0f, 0.25f, 1.0f}),
+            spriteFor(0, {0.0f, 0.0f, 1.0f, std::numeric_limits<float>::infinity()}),
+        };
+        expectBillboardFrame(12, 6, 6, 0, 4, true,
+                             "mixed billboards draw once per accepted handle and reject invalid UVs");
+        auto farSprite = spriteFor(color.id);
+        farSprite.center = {10000, 0, 0};
+        billboards.assign(BillboardCapacity, farSprite);
+        const std::array<BillboardMaterialId, 5> materialIds{color.id, data.id, ktx.id, zeroEmissive.id, 0};
+        for (const std::size_t batches : {1, 2, 5}) {
+            for (std::size_t i = 0; i < billboards.size(); ++i)
+                billboards[i].material = materialIds[i % batches];
+            expectBillboardFrame(BillboardCapacity, BillboardCapacity, 0, 0, batches, true,
+                                 "full-capacity textured batch count");
+            const auto stats = renderer->GetBillboardStats();
+            std::cout << "Billboard materials: " << batches << " materials, " << stats.drawCalls
+                      << " draws, " << stats.uploadedBytes << " bytes, " << stats.preparationMicroseconds
+                      << " us renderer CPU preparation\n";
+        }
+        billboards.assign(BillboardCapacity, farSprite);
+        billboards.push_back(spriteFor(ktx.id));
+        billboards.push_back(spriteFor(data.id, {0.0f, 0.0f, nan, 1.0f}));
+        expectBillboardFrame(BillboardCapacity + 2, BillboardCapacity, 1, 1, 1, true,
+                             "overflow and invalid billboards do not introduce extra material batches");
+
+        // Both textures are already resident, so replacement need not wait for an upload.
+        const auto replaced = billboardRenderer.UpdateBillboardMaterial(color.id, ktxDesc);
+        expect(replaced && replaced.id == color.id, "replace a submitted billboard material in place: " + replaced.error);
+        billboards = {spriteFor(color.id), spriteFor(ktx.id)};
+        expectBillboardFrame(2, 2, 0, 0, 2, true, "updated and original KTX2 handles draw independently");
+        const auto missing = billboardRenderer.UpdateBillboardMaterial(color.id, billboardMissing);
+        expect(!missing && !missing.error.empty(), "reject a missing billboard replacement: " + missing.error);
+        expectBillboardFrame(2, 2, 0, 0, 2, true, "failed replacement leaves the submitted material usable");
+        expectTextureDelta(initialTextures, 3, "replacing a material retains all project-cached textures");
+
+        const auto originalFiltering = renderer->GetMaterialTextureFiltering();
+        auto alternateFiltering = originalFiltering;
+        alternateFiltering.texture = originalFiltering.texture == TextureFilter::Nearest
+            ? TextureFilter::Linear : TextureFilter::Nearest;
+        expect(renderer->SetMaterialTextureFiltering(alternateFiltering),
+               "change project texture filtering with active billboard materials");
+        expectBillboardFrame(2, 2, 0, 0, 2, true, "existing textured billboards draw after sampler replacement");
+        expect(renderer->SetMaterialTextureFiltering(originalFiltering), "restore project texture filtering");
+        expectBillboardFrame(2, 2, 0, 0, 2, true, "existing textured billboards draw after restoring filtering");
+
+        const auto originalRetro = renderer->GetRetroRendering();
+        auto resized = originalRetro;
+        resized.enabled = true;
+        resized.renderHeight = originalRetro.renderHeight == 270 ? 240 : 270;
+        renderer->SetRetroRendering(resized);
+        expectBillboardFrame(2, 2, 0, 0, 2, true, "textured billboard batches survive viewport resize");
+        renderer->SetRetroRendering(originalRetro);
+        renderer->SetMSAASamples(VK_SAMPLE_COUNT_1_BIT);
+        expectBillboardFrame(2, 2, 0, 0, 2, true, "textured billboard batches survive 1x MSAA rebuild");
+        renderer->SetMSAASamples(VK_SAMPLE_COUNT_4_BIT);
+        expectBillboardFrame(2, 2, 0, 0, 2, true, "textured billboard batches survive 4x MSAA rebuild");
+
+        expect(billboardRenderer.ReleaseBillboardMaterial(color.id), "release a submitted billboard material");
+        expect(!billboardRenderer.ReleaseBillboardMaterial(color.id) &&
+                   !billboardRenderer.UpdateBillboardMaterial(color.id, billboardPng),
+               "a released billboard handle cannot be reused for release or update");
+        expectBillboardFrame(2, 1, 1, 0, 1, true, "released handles no longer draw when resubmitted");
+
+        std::vector<BillboardMaterialId> issued{color.id, zeroEmissive.id, data.id, ktx.id};
+        bool allRegisteredAndReleased = true;
+        for (int n = 0; n < 160; ++n) {
+            const auto material = billboardRenderer.RegisterBillboardMaterial(billboardPng);
+            allRegisteredAndReleased &= static_cast<bool>(material);
+            if (material) allRegisteredAndReleased &= billboardRenderer.ReleaseBillboardMaterial(material.id);
+            issued.push_back(material.id);
+        }
+        std::sort(issued.begin(), issued.end());
+        expect(allRegisteredAndReleased && issued.front() != 0 &&
+                   std::adjacent_find(issued.begin(), issued.end()) == issued.end(),
+               "repeated registrations issue unique IDs even when materials are immediately released");
+        expectTextureDelta(initialTextures, 3, "repeated registration and release reuse project-cached images");
+
+        billboards.assign(1, Billboard{});
+        return ktx.id; // Keep the material live until project reset.
+    };
+
+    BillboardMaterialId billboardMaterialA = 0;
+    BillboardMaterialId billboardMaterialB = 0;
     for (int i = 0; i < 3; ++i) {
         expect(engine.OpenProject((A / "scenes/main.json").string(), A.string()), "repeated switch open A");
         const auto effectA = playWithFlux();
@@ -855,7 +1026,7 @@ int main() {
                     };
                 }
                 const auto accepted = std::min(count, BillboardCapacity);
-                expectBillboardFrame(count, accepted, 0, count - accepted, true,
+                expectBillboardFrame(count, accepted, 0, count - accepted, accepted == 0 ? 0 : 1, true,
                                      "billboard frame at submitted count " + std::to_string(count));
                 const auto stats = renderer->GetBillboardStats();
                 std::cout << "Billboards: " << stats.submitted << " submitted, " << stats.accepted
@@ -867,7 +1038,7 @@ int main() {
             billboards.resize(BillboardCapacity + 3);
             billboards.front().size.x = 0.0f;
             billboards.back().color.w = std::numeric_limits<float>::quiet_NaN();
-            expectBillboardFrame(BillboardCapacity + 3, BillboardCapacity, 2, 1, true,
+            expectBillboardFrame(BillboardCapacity + 3, BillboardCapacity, 2, 1, 1, true,
                                  "invalid billboards neither consume capacity nor count as overflow");
 
             billboards.assign(8, Billboard{});
@@ -878,27 +1049,28 @@ int main() {
             billboards[5].size.x = std::numeric_limits<float>::infinity();
             billboards[6].color.w = std::numeric_limits<float>::quiet_NaN();
             billboards[7].center.y = std::numeric_limits<double>::max();
-            expectBillboardFrame(8, 1, 7, 0, true, "billboard validation keeps only the valid entry");
+            expectBillboardFrame(8, 1, 7, 0, 1, true, "billboard validation keeps only the valid entry");
 
             billboards.clear();
-            expectBillboardFrame(0, 0, 0, 0, true, "empty gather does not reuse previous frame's billboards");
+            expectBillboardFrame(0, 0, 0, 0, 0, true, "empty gather does not reuse previous frame's billboards");
             billboards.assign(1, Billboard{});
             engine.currentState = EngineState::Paused;
             engine.Update();
-            expectBillboardFrame(1, 1, 0, 0, true, "paused play still gathers billboards");
+            expectBillboardFrame(1, 1, 0, 0, 1, true, "paused play still gathers billboards");
 
             auto retro = renderer->GetRetroRendering();
             retro.enabled = true;
             retro.renderHeight = retro.renderHeight == 270 ? 240 : 270;
             renderer->SetRetroRendering(retro);
-            expectBillboardFrame(1, 1, 0, 0, true, "billboards render after viewport target resize");
+            expectBillboardFrame(1, 1, 0, 0, 1, true, "billboards render after viewport target resize");
             renderer->SetMSAASamples(VK_SAMPLE_COUNT_1_BIT);
-            expectBillboardFrame(1, 1, 0, 0, true, "billboards render after switching to 1x MSAA");
+            expectBillboardFrame(1, 1, 0, 0, 1, true, "billboards render after switching to 1x MSAA");
             renderer->SetMSAASamples(VK_SAMPLE_COUNT_4_BIT);
-            expectBillboardFrame(1, 1, 0, 0, true, "billboards render after switching to 4x MSAA");
+            expectBillboardFrame(1, 1, 0, 0, 1, true, "billboards render after switching to 4x MSAA");
             engine.currentState = EngineState::Playing;
             engine.Update();
-            expectBillboardFrame(1, 1, 0, 0, true, "resuming play continues gathering billboards");
+            expectBillboardFrame(1, 1, 0, 0, 1, true, "resuming play continues gathering billboards");
+            billboardMaterialA = testBillboardMaterials();
         }
         expect(!engine.OpenProject((A / "scenes/missing.json").string(), A.string()) &&
                    FluxLifecycleProbe::runtime && FluxLifecycleProbe::runtime->Status(effectA),
@@ -909,9 +1081,20 @@ int main() {
         AssetLoader::loadModel(renderer, "assets/models/shared.gltf", &engine.scene);
         expect(engine.OpenProject((B / "scenes/main.json").string(), B.string()), "repeated switch open B");
         expectFluxTeardown(effectA);
-        if (i == 0) expectBillboardFrame(0, 0, 0, 0, false, "reloaded project has no stale billboard draw");
+        if (i == 0) expectBillboardFrame(0, 0, 0, 0, 0, false, "reloaded project has no stale billboard draw");
         const auto effectB = playWithFlux();
-        if (i == 0) expectBillboardFrame(1, 1, 0, 0, true, "reloaded project gathers billboards in play");
+        if (i == 0) {
+            expectBillboardFrame(1, 1, 0, 0, 1, true, "reloaded project gathers billboards in play");
+            const auto material = billboardRenderer.RegisterBillboardMaterial(billboardPng);
+            billboardMaterialB = material.id;
+            expect(material && billboardMaterialB != billboardMaterialA,
+                   "the next project registers a new billboard material ID: " + material.error);
+            expect(!billboardRenderer.UpdateBillboardMaterial(billboardMaterialA, billboardPng) &&
+                       !billboardRenderer.ReleaseBillboardMaterial(billboardMaterialA),
+                   "switching projects invalidates live billboard materials from the previous project");
+            billboards = {spriteFor(billboardMaterialA), spriteFor(billboardMaterialB), {}};
+            expectBillboardFrame(3, 2, 1, 0, 2, true, "new project draws only its local and procedural materials");
+        }
         expect(FluxLifecycleProbe::runtime && !FluxLifecycleProbe::runtime->Status(effectA),
                "new scene never revives an old Flux handle");
         expect(renderer->acquireTexture("assets/textures/shared.png") > 0, "repeated switch acquire B texture");
@@ -921,7 +1104,7 @@ int main() {
             engine.currentState = EngineState::Editor;
             engine.Update();
             expectFluxTeardown(effectB);
-            expectBillboardFrame(0, 0, 0, 0, false, "stopped project has no stale billboard draw");
+            expectBillboardFrame(0, 0, 0, 0, 0, false, "stopped project has no stale billboard draw");
             billboards.clear();
         }
         engine.CloseProject();
@@ -929,6 +1112,13 @@ int main() {
         const auto closed = renderer->GetProjectResourceStats();
         dump("closed_" + std::to_string(i), closed);
         expect(baseline(closed), "close project restores renderer baseline");
+        if (i == 0) {
+            const auto noProject = billboardRenderer.RegisterBillboardMaterial(billboardPng);
+            expect(!noProject && !noProject.error.empty(), "cannot register a billboard material without a project");
+            expect(!billboardRenderer.UpdateBillboardMaterial(billboardMaterialB, billboardPng) &&
+                       !billboardRenderer.ReleaseBillboardMaterial(billboardMaterialB),
+                   "closing the project invalidates its billboard materials");
+        }
         expect(engine.currentProjectRoot.empty(), "close project clears project root");
         expect(!VirtualFileSystem::Get().HasProject() && !VirtualFileSystem::Get().IsMounted(),
                "close project clears VFS context and archive");
@@ -1108,8 +1298,6 @@ int main() {
         expect(renderer->GetProjectResourceStats().retiredProjectResources == 0,
                "replaced project descriptor sets are freed after frame fences");
 
-        fs::copy_file(fs::path(CRESCENDO_PROJECT_TEXTURE_FIXTURE),
-                      relocated / "assets/textures/project_color.ktx2", fs::copy_options::overwrite_existing);
         auto withKtx = replacement;
         withKtx[0].path = "assets/textures/project_color.ktx2";
         withKtx[0].role = MaterialTextureRole::Color;

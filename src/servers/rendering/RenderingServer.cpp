@@ -1193,61 +1193,79 @@ namespace Crescendo {
        return vkCreateDescriptorPool(device, &poolInfo, nullptr, &projectDescriptorPool) == VK_SUCCESS;
     }
 
-    namespace {
-        struct BillboardInstance {
-            float centerAndRoll[4];
-            float halfSize[2];
-            float color[4];
-        };
+    class RenderingServer::BillboardCollector final : public BillboardSink {
+    public:
+        BillboardCollector(RenderingServer& renderer, glm::dvec3 camera)
+            : renderer(renderer), camera(camera), stats(renderer.billboardStats) {}
 
-        class BillboardCollector final : public BillboardSink {
-        public:
-            BillboardCollector(void* mapped, glm::dvec3 camera, BillboardStats& stats)
-                : mapped(static_cast<char*>(mapped)), camera(camera), stats(stats) {}
+        void Submit(const Billboard* sprites, std::size_t count) override {
+            const auto start = std::chrono::steady_clock::now();
+            Pack(sprites, count);
+            stats.preparationMicroseconds += std::chrono::duration<double, std::micro>(
+                std::chrono::steady_clock::now() - start).count();
+        }
 
-            void Submit(const Billboard* sprites, std::size_t count) override {
-                const auto start = std::chrono::steady_clock::now();
-                Pack(sprites, count);
-                stats.preparationMicroseconds += std::chrono::duration<double, std::micro>(
-                    std::chrono::steady_clock::now() - start).count();
+        void GroupInto(void* mapped) const {
+            if (stats.accepted == 0) return;
+            auto* destination = static_cast<char*>(mapped);
+            if (std::find(counts.begin(), counts.end(), stats.accepted) != counts.end()) {
+                std::memcpy(destination, renderer.billboardScratch.data(), stats.accepted * sizeof(BillboardInstance));
+                return;
             }
+            // Stable counting partition. Quota is applied before regrouping.
+            std::array<uint32_t, MAX_BILLBOARD_MATERIALS + 1> offsets{};
+            for (std::size_t i = 1; i < counts.size(); ++i) offsets[i] = offsets[i - 1] + counts[i - 1];
+            for (std::size_t i = 0; i < stats.accepted; ++i) {
+                const auto offset = offsets[renderer.billboardBuckets[i]]++;
+                std::memcpy(destination + offset * sizeof(BillboardInstance),
+                            &renderer.billboardScratch[i], sizeof(BillboardInstance));
+            }
+        }
 
-        private:
-            void Pack(const Billboard* sprites, std::size_t count) {
-                stats.submitted += count;
-                if (!sprites) {
-                    stats.invalid += count;
-                    return;
-                }
-                for (std::size_t i = 0; i < count; ++i) {
-                    const auto& sprite = sprites[i];
-                    const auto relative = sprite.center - camera;
-                    if (!(std::abs(relative.x) <= std::numeric_limits<float>::max() &&
-                          std::abs(relative.y) <= std::numeric_limits<float>::max() &&
-                          std::abs(relative.z) <= std::numeric_limits<float>::max() &&
-                          std::isfinite(sprite.size.x) && sprite.size.x > 0.0f &&
-                          std::isfinite(sprite.size.y) && sprite.size.y > 0.0f &&
-                          std::isfinite(sprite.roll) &&
-                          std::isfinite(sprite.color.r) && std::isfinite(sprite.color.g) &&
-                          std::isfinite(sprite.color.b) && std::isfinite(sprite.color.a))) {
-                        ++stats.invalid;
-                    } else if (stats.accepted == BillboardCapacity) {
-                        ++stats.overflow;
-                    } else {
-                        const BillboardInstance instance{
-                            {float(relative.x), float(relative.y), float(relative.z), sprite.roll},
-                            {sprite.size.x * 0.5f, sprite.size.y * 0.5f},
-                            {sprite.color.r, sprite.color.g, sprite.color.b, sprite.color.a}};
-                        std::memcpy(mapped + stats.accepted++ * sizeof(instance), &instance, sizeof(instance));
-                    }
+        std::array<uint32_t, MAX_BILLBOARD_MATERIALS + 1> counts{};
+
+    private:
+        void Pack(const Billboard* sprites, std::size_t count) {
+            stats.submitted += count;
+            if (!sprites) {
+                stats.invalid += count;
+                return;
+            }
+            for (std::size_t i = 0; i < count; ++i) {
+                const auto& sprite = sprites[i];
+                const auto relative = sprite.center - camera;
+                const auto bucket = sprite.material == 0 ? 0 : 1 + sprite.material % MAX_BILLBOARD_MATERIALS;
+                const auto& uv = sprite.uvRect;
+                if ((bucket && renderer.billboardMaterials[bucket - 1].id != sprite.material) ||
+                    !(std::abs(relative.x) <= std::numeric_limits<float>::max() &&
+                      std::abs(relative.y) <= std::numeric_limits<float>::max() &&
+                      std::abs(relative.z) <= std::numeric_limits<float>::max() &&
+                      std::isfinite(sprite.size.x) && sprite.size.x > 0.0f &&
+                      std::isfinite(sprite.size.y) && sprite.size.y > 0.0f &&
+                      std::isfinite(sprite.roll) &&
+                      std::isfinite(sprite.color.r) && std::isfinite(sprite.color.g) &&
+                      std::isfinite(sprite.color.b) && std::isfinite(sprite.color.a) &&
+                      uv.x >= 0.0f && uv.y >= 0.0f && uv.z <= 1.0f && uv.w <= 1.0f &&
+                      uv.x < uv.z && uv.y < uv.w)) {
+                    ++stats.invalid;
+                } else if (stats.accepted == BillboardCapacity) {
+                    ++stats.overflow;
+                } else {
+                    renderer.billboardScratch[stats.accepted] = {
+                        {float(relative.x), float(relative.y), float(relative.z), sprite.roll},
+                        {sprite.size.x * 0.5f, sprite.size.y * 0.5f},
+                        {sprite.color.r, sprite.color.g, sprite.color.b, sprite.color.a},
+                        {uv.x, uv.y, uv.z, uv.w}};
+                    renderer.billboardBuckets[stats.accepted++] = static_cast<uint8_t>(bucket);
+                    ++counts[bucket];
                 }
             }
+        }
 
-            char* mapped;
-            glm::dvec3 camera;
-            BillboardStats& stats;
-        };
-    }
+        RenderingServer& renderer;
+        glm::dvec3 camera;
+        BillboardStats& stats;
+    };
 
     bool RenderingServer::createViewFrameResources(
         ViewFrameResources& frameResources,
@@ -1299,6 +1317,7 @@ namespace Crescendo {
             destroyViewFrameResources(frameResources);
             return false;
         }
+        billboardScratch.resize(BillboardCapacity);
         // 1. Allocate Main Scene Sets (One per frame in flight)
         std::vector<VkDescriptorSetLayout> layouts(MAX_FRAMES_IN_FLIGHT, descriptorSetLayout);
         VkDescriptorSetAllocateInfo allocInfo{};
@@ -1919,7 +1938,8 @@ namespace Crescendo {
         const VkVertexInputAttributeDescription billboardAttrs[] = {
             {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(BillboardInstance, centerAndRoll)},
             {1, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(BillboardInstance, halfSize)},
-            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(BillboardInstance, color)}
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(BillboardInstance, color)},
+            {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(BillboardInstance, uvRect)}
         };
         auto billboardInput = spriteInput;
         billboardInput.vertexAttributeDescriptionCount = std::size(billboardAttrs);
@@ -2174,6 +2194,48 @@ namespace Crescendo {
         }
         for (std::size_t i = 0; i < pendingCount; ++i)
             registerTexture(pending[i].key, std::move(pending[i].image));
+        return true;
+    }
+
+    BillboardMaterialResult RenderingServer::loadBillboardMaterial(BillboardMaterial& material, BillboardMaterialId id,
+        const BillboardMaterialDesc& desc) {
+        if (desc.texture.path.empty()) return {0, "A textured billboard material requires a texture path"};
+        if (desc.texture.role != MaterialTextureRole::Color && desc.texture.role != MaterialTextureRole::Data)
+            return {0, "Billboard textures require the Color or Data role"};
+        if (!std::isfinite(desc.emissiveIntensity) || desc.emissiveIntensity < 0.0f)
+            return {0, "Billboard emissive intensity must be finite and nonnegative"};
+
+        std::array<ProjectTextureConfig, ProjectMaxTextures> textures{};
+        textures.front() = desc.texture;
+        std::array<int, ProjectMaxTextures> ids{};
+        std::string error;
+        if (!canonicalizeProjectTextures(textures, error) || !acquireProjectTextures(textures, ids, error))
+            return {0, std::move(error)};
+        material = {id, static_cast<uint32_t>(ids.front()), desc.emissiveIntensity};
+        return {id, {}};
+    }
+
+    BillboardMaterialResult RenderingServer::RegisterBillboardMaterial(const BillboardMaterialDesc& desc) {
+        if (device == VK_NULL_HANDLE) return {0, "Renderer not initialized"};
+        const auto slot = std::find_if(billboardMaterials.begin(), billboardMaterials.end(),
+                                      [](const auto& material) { return material.id == 0; });
+        if (slot == billboardMaterials.end()) return {0, "Billboard material limit reached"};
+        const auto id = nextBillboardMaterial++ * MAX_BILLBOARD_MATERIALS + (slot - billboardMaterials.begin());
+        return loadBillboardMaterial(*slot, id, desc);
+    }
+
+    BillboardMaterialResult RenderingServer::UpdateBillboardMaterial(BillboardMaterialId id, const BillboardMaterialDesc& desc) {
+        auto& slot = billboardMaterials[id % MAX_BILLBOARD_MATERIALS];
+        if (!id || slot.id != id) return {0, "Unknown billboard material"};
+        // Old image/sampler references live in the scene descriptor set. This
+        // edits CPU metadata only; pending draws already captured their index.
+        return loadBillboardMaterial(slot, id, desc);
+    }
+
+    bool RenderingServer::ReleaseBillboardMaterial(BillboardMaterialId id) {
+        auto& slot = billboardMaterials[id % MAX_BILLBOARD_MATERIALS];
+        if (!id || slot.id != id) return false;
+        slot = {};
         return true;
     }
 
@@ -4343,11 +4405,12 @@ namespace Crescendo {
         GlobalUniforms globalData{};
         std::map<CBaseEntity*, uint32_t> entityGPUIndices;
         const glm::dvec3 cameraWorldPos = camera.Position;
+        BillboardCollector billboardCollector(*this, cameraWorldPos);
         if (!lightingDebug && projectFrame.project && projectFrame.policy &&
             (engineState == EngineState::Playing || engineState == EngineState::Paused)) {
-            BillboardCollector collector(frameResources.billboardBuffersMapped[currentFrame], cameraWorldPos, billboardStats);
-            projectFrame.project->GatherBillboards(collector);
+            projectFrame.project->GatherBillboards(billboardCollector);
             const auto start = std::chrono::steady_clock::now();
+            billboardCollector.GroupInto(frameResources.billboardBuffersMapped[currentFrame]);
             billboardStats.uploadedBytes = billboardStats.accepted * sizeof(BillboardInstance);
             // VMA widens the written prefix to nonCoherentAtomSize when required.
             if (billboardStats.uploadedBytes != 0 &&
@@ -5302,8 +5365,21 @@ namespace Crescendo {
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
                 0, 1, &sceneDescriptorSet, 0, nullptr);
             vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &offset);
-            vkCmdDraw(cmd, 6, static_cast<uint32_t>(billboardStats.accepted), 0, 0);
-            ++billboardStats.drawCalls;
+            uint32_t firstInstance = 0;
+            for (std::size_t bucket = 0; bucket < billboardCollector.counts.size(); ++bucket) {
+                const auto count = billboardCollector.counts[bucket];
+                if (!count) continue;
+                const auto material = bucket ? billboardMaterials[bucket - 1] : BillboardMaterial{};
+                const struct {
+                    uint32_t texture;
+                    float intensity;
+                } push{material.texture, material.intensity};
+                vkCmdPushConstants(cmd, pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                                   0, sizeof(push), &push);
+                vkCmdDraw(cmd, 6, count, 0, firstInstance);
+                firstInstance += count;
+                ++billboardStats.drawCalls;
+            }
         }
 
         if (!lightingDebug && stormWeather && rainIntensity > 0.0f) {
@@ -6602,6 +6678,7 @@ namespace Crescendo {
             vkDeviceWaitIdle(device);
         }
 
+        billboardMaterials.fill({});
         destroyProjectMaterials();
 
         if (presentation) presentation->ReleaseProjectResources();
@@ -6875,6 +6952,7 @@ namespace Crescendo {
                 presentationInitialized = false;
             }
             destroyViewFrameResources(mainRenderView.frames);
+            billboardMaterials.fill({});
                     
             // 2. DESTROY PIPELINES (With Null Checks!)
             if (skyPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, skyPipeline, nullptr);

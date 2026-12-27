@@ -349,6 +349,9 @@ namespace Crescendo {
         void ReleaseProjectResources() override;
         ProjectMaterialResult RegisterProjectMaterial(const ProjectMaterialDesc& desc) override;
         ProjectShaderReloadResult ReloadProjectMaterials() override;
+        BillboardMaterialResult RegisterBillboardMaterial(const BillboardMaterialDesc& desc) override;
+        BillboardMaterialResult UpdateBillboardMaterial(BillboardMaterialId id, const BillboardMaterialDesc& desc) override;
+        bool ReleaseBillboardMaterial(BillboardMaterialId id) override;
         ProjectMaterialResult UpdateProjectMaterialTextures(ProjectMaterialId material,
             const std::array<ProjectTextureConfig, ProjectMaxTextures>& textures) override;
         
@@ -558,6 +561,25 @@ namespace Crescendo {
         VkPipeline cloudPipeline = VK_NULL_HANDLE;
         VkPipeline billboardPipeline = VK_NULL_HANDLE;
         BillboardStats billboardStats{};
+        static constexpr std::size_t MAX_BILLBOARD_MATERIALS = 64;
+        struct BillboardMaterial {
+            BillboardMaterialId id = 0;
+            uint32_t texture = 0;
+            float intensity = 1.0f;
+        };
+        struct BillboardInstance {
+            float centerAndRoll[4];
+            float halfSize[2];
+            float color[4];
+            float uvRect[4];
+        };
+        class BillboardCollector;
+        std::array<BillboardMaterial, MAX_BILLBOARD_MATERIALS> billboardMaterials{};
+        BillboardMaterialId nextBillboardMaterial = 1;
+        std::vector<BillboardInstance> billboardScratch;
+        std::array<uint8_t, BillboardCapacity> billboardBuckets;
+        BillboardMaterialResult loadBillboardMaterial(BillboardMaterial& material, BillboardMaterialId id,
+            const BillboardMaterialDesc& desc);
         VkPipeline cloudAtlasPipeline = VK_NULL_HANDLE;
         VkPipeline waterPipeline = VK_NULL_HANDLE;
         VkPipeline foliagePipeline = VK_NULL_HANDLE;

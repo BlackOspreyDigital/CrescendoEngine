@@ -506,10 +506,17 @@ _require_path("${_billboard_host}")
 foreach(_shader billboard.vert.spv billboard.frag.spv)
     _require_path("${_billboard_build}/runtime/shaders/${_shader}")
 endforeach()
+foreach(_texture glow spark smoke star atlas)
+    _require_path("${_work}/flux_billboard_host/textures/${_texture}.png")
+endforeach()
 _run_checked("Flux billboard dry run (empty)" "${_billboard_host}" --dry-run --count 0)
 _run_checked("Flux billboard dry run (translated and animated)" "${_billboard_host}"
     --dry-run --count 257 --translate --animate)
 _run_checked("Flux billboard dry run (above renderer capacity)" "${_billboard_host}" --dry-run --count 8193)
+_run_checked("Flux billboard dry run (single atlas material)" "${_billboard_host}"
+    --dry-run --count 2 --materials atlas --frame 1)
+_run_checked("Flux billboard dry run (mixed materials)" "${_billboard_host}"
+    --dry-run --count 13 --materials mixed --frame 3 --animate)
 _forbid_text_in_file("${_billboard_build}/compile_commands.json" "Flux billboard host")
 
 # Restage deleted outputs on a target-only build without forcing a relink.

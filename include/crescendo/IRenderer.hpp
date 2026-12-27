@@ -4,6 +4,7 @@
 #include <crescendo/EngineState.hpp>
 #include <crescendo/Vertex.hpp>
 #include <crescendo/ProjectMaterial.hpp>
+#include <crescendo/Billboard.hpp>
 #include <string>
 
 namespace Crescendo {
@@ -52,6 +53,15 @@ namespace Crescendo {
             ProjectMaterialId, const std::array<ProjectTextureConfig, ProjectMaxTextures>&) {
             return {0, "Project material textures are not supported by this renderer"};
         }
+        // Main/render thread before recording, outside GatherBillboards. Materials
+        // are project-scoped. A failed update leaves the old material intact.
+        virtual BillboardMaterialResult RegisterBillboardMaterial(const BillboardMaterialDesc&) {
+            return {0, "Textured billboards are not supported by this renderer"};
+        }
+        virtual BillboardMaterialResult UpdateBillboardMaterial(BillboardMaterialId, const BillboardMaterialDesc&) {
+            return {0, "Textured billboards are not supported by this renderer"};
+        }
+        virtual bool ReleaseBillboardMaterial(BillboardMaterialId) { return false; }
         virtual int acquireMesh(const std::string& path, const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) = 0;
         virtual bool updateMesh(int meshID, const std::vector<Vertex>& vertices) { return false; }
         // On the render thread before draw recording, pass -1 to allocate or a live ID
