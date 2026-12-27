@@ -4,6 +4,7 @@ Project Graphics ABI v1 keeps simulation and asset authoring outside the rendere
 
 | Milestone | Status | Engine contract and proof required |
 | --- | --- | --- |
+| CPU particle runtime | Implemented | [Flux](flux.md) supplies fixed-step CPU playback, shared immutable definitions, bounded storage, and caller-owned render snapshots in the native SDK. |
 | Storage buffers and textures | Textures implemented; storage buffers planned | Set 0 combined `sampler2D` bindings 0–3, per-material descriptor sets, white fallback, material texture bank reuse and deferred descriptor replacement are implemented and tested. Storage buffers still need a versioned reflected resource layout, access declarations and quota policy. |
 | Compute dispatch | Planned | Schedule registered passes on the renderer's queue with declared resource reads/writes, barriers and completion semantics. Validate compute-to-vertex/fragment/indirect dependencies including swapchain recreation and project teardown. Do not expose raw queue submit to sessions. |
 | GPU particles | Planned; CPU baseline remains | Start with fixed-capacity emitter buffers and deterministic test fixtures. Batch dispatch and rendering, account for overflow and indirect counts, and compare visually against the CPU baseline before switching by default. |

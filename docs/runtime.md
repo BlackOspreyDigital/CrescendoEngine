@@ -76,7 +76,7 @@ int main(int argc, char* argv[]) {
 }
 ```
 
-A factory can return `nullptr` for scenes it does not handle. Implement `PolicyFor`, `Initialize`, `Update`, and `Shutdown`; input and native UI hooks are optional. `ProjectSessionContext` borrows the active scene, camera, renderer, physics, and audio services. Do not retain references to entities or resources after project teardown. See the [public Blank template](../templates/blank/) for a complete host example.
+A factory can return `nullptr` for scenes it does not handle. Implement `PolicyFor`, `Initialize`, `Update`, and `Shutdown`; input and native UI hooks are optional. `ProjectSessionContext` borrows the active scene, camera, renderer, physics, audio, and [Flux CPU VFX runtime](flux.md). Do not retain references to entities or resources after project teardown. See the [public Blank template](../templates/blank/) for a complete host example.
 
 The engine invokes the factory after successfully opening a scene. It calls `PolicyFor` and `Initialize` on entry to Play, then calls `HandleInput` and `Update` while playing. The default simulation path runs physics, networking, and audio support and restores saved transforms on Stop; this is not a general snapshot of project state. A session using `ownsSimulation` takes responsibility for scene restoration and the simulation services it needs. Engine shuts down a successfully initialized active session on Stop or before replacing its scene or tearing down services. Failed initialization must leave no live session resources.
 

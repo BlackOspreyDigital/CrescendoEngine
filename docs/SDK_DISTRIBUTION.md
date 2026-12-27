@@ -55,7 +55,7 @@ With the default GNUInstallDirs layout (the primary library directory may vary):
   share/crescendo/conf/             engine_settings.toml
   share/crescendo/templates/        versioned public project templates
   share/crescendo/licenses/         first-party and third-party license material
-  share/doc/crescendo/               README, LICENSE, this guide
+  share/doc/crescendo/               README, LICENSE, SDK and Flux guides
 ```
 
 Lemur and CrescendoPacker are source build tools, not installed by these rules. The package includes selected Jolt, ENet, and Ozz artifacts, not their upstream install trees. Jolt's usage requirements come from the actual linked build. The public package exports `Crescendo::Core`, `Crescendo::SpectraHost`, `Crescendo::ImGui`, and `Crescendo::Jolt`; use the target that supplies the interface you need rather than manually linking archives. SDL2, Vulkan/VMA, GLM, Jolt, and ImGui types still appear in parts of the public surface, so dependency compatibility matters. Rebuild consumers when upgrading the SDK; neither API nor ABI stability is promised during the preview. Source-tree `add_subdirectory` builds are available for development, not required by installed external projects.
@@ -102,6 +102,8 @@ cmake --build build/Release --parallel "$(nproc)"
 ```
 
 Do not run independent CMake invocations concurrently against the same build directory. Installed consumers sharing an executable directory must use the same SDK resource set. See [resource namespaces](runtime.md#resource-namespaces) for relocating an executable with its staged files.
+
+For native CPU effects, use `<crescendo/Flux.hpp>` from `Crescendo::Core`. The [Flux guide](flux.md) covers standalone use and the Engine-owned project session integration.
 
 ## Current validation scope
 

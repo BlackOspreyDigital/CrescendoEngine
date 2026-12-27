@@ -436,14 +436,60 @@ function(_verify_consumer_outputs label build_dir prefix)
     _scan_binary_for_strings("${_host}" TRUE)
 endfunction()
 
-# 4. Build the consumer against the original installed prefix.
+# Materialize the installed Blank template and add a CPU-only Flux executable to it.
+set(_blank "${_work}/Flux Blank")
+set(PROJECT_IDENTIFIER FluxBlank)
+set(PROJECT_DISPLAY_NAME_CPP "Flux Blank")
+set(PROJECT_DISPLAY_NAME_TOML "Flux Blank")
+set(STARTUP_SCENE "scenes/main.json")
+set(TEXTURE_FILTER "linear")
+set(MIP_FILTER "linear")
+set(SHADOW_ATLAS_RESOLUTION 4096)
+set(RECTANGLE_SHADOW_DISTANCE 50.0)
+set(RECTANGLE_SHADOW_EDGE_BLEND 0.0)
+set(RETRO_ENABLED false)
+set(RETRO_RENDER_HEIGHT 240)
+set(RETRO_NEAREST_UPSCALING true)
+set(RETRO_ORDERED_DITHER false)
+set(_blank_template "${_templates}/blank/files")
+file(GLOB_RECURSE _blank_files RELATIVE "${_blank_template}" "${_blank_template}/*.in")
+foreach(_template IN LISTS _blank_files)
+    string(REGEX REPLACE "\\.in$" "" _file "${_template}")
+    configure_file("${_blank_template}/${_template}" "${_blank}/${_file}" @ONLY)
+endforeach()
+file(COPY_FILE "${CMAKE_CURRENT_LIST_DIR}/fixtures/flux_blank_probe.cpp" "${_blank}/src/flux_probe.cpp")
+file(APPEND "${_blank}/CMakeLists.txt" [=[
+
+add_executable(FluxBlankProbe src/flux_probe.cpp)
+target_link_libraries(FluxBlankProbe PRIVATE Crescendo::Core)
+]=])
+
+function(_build_flux_blank label prefix)
+    set(_build "${_work}/flux-${label}")
+    _run_checked("${label} Blank project configure" "${CMAKE_COMMAND}" -S "${_blank}" -B "${_build}"
+        "-DCMAKE_PREFIX_PATH=${prefix}" "-DCMAKE_BUILD_TYPE=${SDK_CONFIG}" "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
+    _run_checked("${label} Blank project build" "${CMAKE_COMMAND}" --build "${_build}" --parallel 2)
+    _run_checked("${label} Blank project Flux probe" "${_build}/FluxBlankProbe")
+    _forbid_text_in_file("${_build}/compile_commands.json" "${label} Blank project")
+    if (NOT "${prefix}" STREQUAL "${_prefix_orig}")
+        file(READ "${_build}/compile_commands.json" _commands)
+        string(FIND "${_commands}" "${_prefix_orig}" _stale_prefix)
+        if (NOT _stale_prefix EQUAL -1)
+            _fail("Relocated Flux Blank project still references the original SDK prefix")
+        endif()
+    endif()
+endfunction()
+
+# 4. Build the consumers against the original installed prefix.
 _build_consumer("original installed consumer" "${_consumer_build}" "${_prefix_orig}")
 _verify_consumer_outputs("original installed consumer" "${_consumer_build}" "${_prefix_orig}")
+_build_flux_blank("installed" "${_prefix_orig}")
 
 # 5. Relocate the installed SDK prefix and rebuild the consumer against it.
 _run_checked("copy installed prefix" "${CMAKE_COMMAND}" -E copy_directory "${_prefix_orig}" "${_prefix_relocated}")
 _build_consumer("relocated installed consumer" "${_consumer_build_relocated}" "${_prefix_relocated}")
 _verify_consumer_outputs("relocated installed consumer" "${_consumer_build_relocated}" "${_prefix_relocated}")
+_build_flux_blank("relocated" "${_prefix_relocated}")
 
 # Restage deleted outputs on a target-only build without forcing a relink.
 _find_built_host("${_consumer_build_relocated}" _relocated_host)

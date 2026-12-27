@@ -41,6 +41,7 @@ Include headers as `<crescendo/Name.hpp>` and link the exported CMake targets; d
 | [`SpectraHost.hpp`](../include/crescendo/SpectraHost.hpp), [`ProjectSession.hpp`](../include/crescendo/ProjectSession.hpp), `EngineState.hpp` | Host entry point, session factory, per-frame hooks, and Editor/Playing/Paused state. |
 | [`Scene.hpp`](../include/crescendo/Scene.hpp), `BaseEntity.hpp`, `Component.hpp`, [`Components.hpp`](../include/crescendo/Components.hpp), `components/`, `Heightfield.hpp`, `TerrainTiles.hpp`, `FoliageTypes.hpp` | Scene and entity data, component ownership, and terrain, road, and foliage types. |
 | [`Input.hpp`](../include/crescendo/Input.hpp), `Camera.hpp`, [`PhysicsServer.hpp`](../include/crescendo/PhysicsServer.hpp), [`AudioServer.hpp`](../include/crescendo/AudioServer.hpp) | SDL input, camera controls, Jolt body access and helpers, and audio playback. |
+| [`Flux.hpp`](../include/crescendo/Flux.hpp) | [Flux CPU VFX](flux.md): effect definitions, runtime handles, and bounded render snapshots. |
 | [`IRenderer.hpp`](../include/crescendo/IRenderer.hpp), `RenderTypes.hpp`, `Vertex.hpp`, `VulkanResources.hpp` | Renderer contract, mesh/vertex data, and Vulkan resource wrappers. |
 | [`VirtualFileSystem.hpp`](../include/crescendo/VirtualFileSystem.hpp), `VFSFormat.hpp`, [`AssetLoader.hpp`](../include/crescendo/AssetLoader.hpp), `MaterialTextureSource.hpp`, `MaterialTextureRole.hpp`, `MaterialTextureBindings.hpp` | Resource lookup, packed archive format, model loading and restore, and material bindings. |
 
