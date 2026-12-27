@@ -7,7 +7,6 @@
 
 #include "modules/gltf/AssetLoader.hpp"
 #include "core/ProjectSession.hpp"
-#include "core/SceneVfxPlayback.hpp"
 #include "IO/VirtualFileSystem.hpp"
 #include "servers/audio/AudioServer.hpp"
 #include "imgui.h"
@@ -511,6 +510,10 @@ namespace {
         if (fluxWorkspace) fluxWorkspace->RequestOpenAsset(assetPath);
     }
 
+    bool EditorUI::SetFluxWorkspacePreviewEnabled(bool enabled) {
+        return fluxWorkspace && fluxWorkspace->SetPreviewEnabled(enabled);
+    }
+
     void EditorUI::GatherBillboards(BillboardSink& sink) {
         if (fluxWorkspace) fluxWorkspace->GatherPreviewBillboards(sink);
     }
@@ -638,8 +641,7 @@ namespace {
             if (session && engineState == EngineState::Playing &&
                 session->DrawInterface(*scene, projectRoot, position, size, runtimeOnly)) leavePlay();
             if (!runtimeOnly && engineState != EngineState::Editor) DrawPlayToolbar(engineState);
-            if (auto* sceneVfx = dynamic_cast<SceneVfxPlayback*>(projectFrame.sceneVfx))
-                sceneVfx->SetWorkspacePreviewEntity(nullptr);
+            if (projectFrame.sceneVfx) projectFrame.sceneVfx->SetWorkspacePreviewEntity(nullptr);
             ImGui::Render();
             return;
         }
@@ -2228,12 +2230,12 @@ namespace {
             }
         }
 
-        if (auto* sceneVfx = dynamic_cast<SceneVfxPlayback*>(projectFrame.sceneVfx)) {
+        if (projectFrame.sceneVfx) {
             if (fluxWorkspace) {
                 const std::string reloadedPath = fluxWorkspace->TakePendingSceneReload();
                 if (!reloadedPath.empty()) {
                     std::string reloadError;
-                    if (!sceneVfx->ReloadAsset(reloadedPath, &reloadError) && !reloadError.empty())
+                    if (!projectFrame.sceneVfx->ReloadAsset(reloadedPath, &reloadError) && !reloadError.empty())
                         std::cerr << "[SceneVfx] " << reloadError << '\n';
                 }
             }
@@ -2243,7 +2245,7 @@ namespace {
                 if (attachedIndex >= 0 && static_cast<std::size_t>(attachedIndex) < scene->entities.size())
                     workspacePreviewEntity = scene->entities[static_cast<std::size_t>(attachedIndex)];
             }
-            sceneVfx->SetWorkspacePreviewEntity(workspacePreviewEntity);
+            projectFrame.sceneVfx->SetWorkspacePreviewEntity(workspacePreviewEntity);
         }
 
         ImGui::Render(); 

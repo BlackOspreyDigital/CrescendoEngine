@@ -31,8 +31,8 @@ namespace Crescendo {
         void Restart();
         void GatherSceneBillboards(BillboardSink& sink) override;
         void GatherBillboards(BillboardSink& sink);
-        bool ReloadAsset(std::string_view path, std::string* error = nullptr);
-        void SetWorkspacePreviewEntity(const CBaseEntity* entity);
+        bool ReloadAsset(std::string_view path, std::string* error = nullptr) override;
+        void SetWorkspacePreviewEntity(const CBaseEntity* entity) override;
         void Reset();
 
         std::size_t ActiveInstanceCount() const;

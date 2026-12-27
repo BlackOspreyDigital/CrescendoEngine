@@ -3,12 +3,15 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <crescendo/ProjectMaterial.hpp>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <glm/vec4.hpp>
 
 namespace Crescendo {
+
+class CBaseEntity;
 
 inline constexpr std::size_t BillboardCapacity = 8192;
 using BillboardMaterialId = std::uint64_t;
@@ -48,6 +51,12 @@ class SceneBillboardSource {
 public:
     virtual ~SceneBillboardSource() = default;
     virtual void GatherSceneBillboards(BillboardSink& sink) = 0;
+    // Optional editor coordination hooks. Custom sources can leave these as no-ops.
+    virtual void SetWorkspacePreviewEntity(const CBaseEntity*) {}
+    virtual bool ReloadAsset(std::string_view, std::string* error = nullptr) {
+        if (error) error->clear();
+        return true;
+    }
 };
 
 struct BillboardStats {

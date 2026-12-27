@@ -95,6 +95,7 @@ namespace Crescendo {
         void DrawLemurLayout();
         void DrawAudioSynthesizerWindow();
         void OpenFluxWorkspaceAsset(const std::string& assetPath);
+        bool SetFluxWorkspacePreviewEnabled(bool enabled);
 
     private:
         void DrawPlayToolbar(EngineState& engineState);

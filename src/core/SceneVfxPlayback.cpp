@@ -27,6 +27,7 @@ namespace Crescendo {
             std::string canonicalPath;
             Flux::Instance instance;
             std::string error;
+            std::string lastLoggedError;
             bool seen = false;
         };
 
@@ -51,10 +52,13 @@ namespace Crescendo {
             entry.error.clear();
         }
 
-        void ReportError(const EntityEntry& entry, const std::string& message) {
+        void ReportError(EntityEntry& entry, const std::string& message) {
+            entry.error = message;
             lastError = "Entity '" + (entry.entity && entry.entity->targetName.empty()
                     ? entry.entity->className : entry.entity ? entry.entity->targetName : std::string{}) +
                 "' (" + entry.canonicalPath + "): " + message;
+            if (entry.lastLoggedError == lastError) return;
+            entry.lastLoggedError = lastError;
             std::cerr << "[SceneVfx] " << lastError << '\n';
         }
 
@@ -82,33 +86,30 @@ namespace Crescendo {
 
             const auto& asset = EnsureAsset(entry.canonicalPath);
             if (!asset.effect) {
-                entry.error = asset.error;
                 ReportError(entry, asset.error);
                 return;
             }
 
             std::string error;
             if (!entry.instance.Initialize(runtime, asset.effect, Flux::Drive::Automatic, &error)) {
-                entry.error = "Initialize failed: " + error;
-                ReportError(entry, entry.error);
+                ReportError(entry, "Initialize failed: " + error);
                 return;
             }
             if (renderer && !entry.instance.BindMaterials(*renderer, &error)) {
                 entry.instance.ReleaseMaterials();
                 entry.instance.Release();
-                entry.error = "Materials failed: " + error;
-                ReportError(entry, entry.error);
+                ReportError(entry, "Materials failed: " + error);
                 return;
             }
             entry.instance.SetTransform({entity->origin});
             if (!entry.instance.Play()) {
                 entry.instance.ReleaseMaterials();
                 entry.instance.Release();
-                entry.error = "Play failed";
-                ReportError(entry, entry.error);
+                ReportError(entry, "Play failed");
                 return;
             }
             entry.error.clear();
+            entry.lastLoggedError.clear();
         }
 
         void ReleaseAllEntities() {
@@ -129,13 +130,15 @@ namespace Crescendo {
         if (!renderer) return;
 
         for (auto& entry : impl->entries) {
-            if (!entry.instance.Valid()) continue;
+            if (!entry.instance.Valid()) {
+                if (impl->FindEntity(entry.entity)) impl->BuildInstance(entry);
+                continue;
+            }
             std::string error;
             if (!entry.instance.BindMaterials(*renderer, &error)) {
                 entry.instance.ReleaseMaterials();
                 entry.instance.Release();
-                entry.error = "Materials failed: " + error;
-                impl->ReportError(entry, entry.error);
+                impl->ReportError(entry, "Materials failed: " + error);
             }
         }
     }
@@ -179,6 +182,8 @@ namespace Crescendo {
             if (existing->rawPath != entity->vfxPath || existing->canonicalPath != canonical) {
                 existing->rawPath = entity->vfxPath;
                 existing->canonicalPath = canonical;
+                impl->BuildInstance(*existing);
+            } else if (!existing->instance.Valid()) {
                 impl->BuildInstance(*existing);
             }
         }
