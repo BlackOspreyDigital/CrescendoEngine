@@ -8,6 +8,11 @@ target_link_libraries(crescendo_project_shader_validation_test PRIVATE SPIRV-Too
 add_test(NAME crescendo_project_shader_validation_test COMMAND crescendo_project_shader_validation_test)
 set_tests_properties(crescendo_project_shader_validation_test PROPERTIES LABELS "unit")
 
+add_executable(crescendo_flux_test flux_test.cpp)
+target_link_libraries(crescendo_flux_test PRIVATE Crescendo::Core)
+add_test(NAME crescendo_flux_test COMMAND crescendo_flux_test)
+set_tests_properties(crescendo_flux_test PROPERTIES LABELS "unit")
+
 # Lightweight, display-independent VFS namespace tests.
 add_executable(crescendo_vfs_resource_test
     vfs_resource_test.cpp
