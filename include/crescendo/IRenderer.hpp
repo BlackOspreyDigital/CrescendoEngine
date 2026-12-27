@@ -54,7 +54,10 @@ namespace Crescendo {
             return {0, "Project material textures are not supported by this renderer"};
         }
         // Main/render thread before recording, outside GatherBillboards. Materials
-        // are project-scoped. A failed update leaves the old material intact.
+        // are project-scoped. Register may return an existing active handle for an
+        // equivalent description; every successful call must be paired with one
+        // ReleaseBillboardMaterial reference. Update may return a replacement handle
+        // when the original is shared; a failed update leaves the old material intact.
         virtual BillboardMaterialResult RegisterBillboardMaterial(const BillboardMaterialDesc&) {
             return {0, "Textured billboards are not supported by this renderer"};
         }

@@ -566,6 +566,9 @@ namespace Crescendo {
             BillboardMaterialId id = 0;
             uint32_t texture = 0;
             float intensity = 1.0f;
+            std::string texturePath;
+            MaterialTextureRole role = MaterialTextureRole::Color;
+            std::size_t references = 0;
         };
         struct BillboardInstance {
             float centerAndRoll[4];

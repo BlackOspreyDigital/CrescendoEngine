@@ -42,7 +42,6 @@
 #include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "IO/ConfigManager.hpp"
 #include "IO/VirtualFileSystem.hpp"
-#include "core/SceneVfxPlayback.hpp"
 #include "servers/rendering/IRenderer.hpp"
 #include "servers/rendering/NativePresentation.hpp"
 #include "servers/rendering/ProjectShaderValidation.hpp"
@@ -2212,22 +2211,65 @@ namespace Crescendo {
         std::string error;
         if (!canonicalizeProjectTextures(textures, error) || !acquireProjectTextures(textures, ids, error))
             return {0, std::move(error)};
-        material = {id, static_cast<uint32_t>(ids.front()), desc.emissiveIntensity};
+        material.id = id;
+        material.texture = static_cast<uint32_t>(ids.front());
+        material.intensity = desc.emissiveIntensity;
+        material.texturePath = textures.front().path;
+        material.role = desc.texture.role;
         return {id, {}};
     }
 
     BillboardMaterialResult RenderingServer::RegisterBillboardMaterial(const BillboardMaterialDesc& desc) {
         if (device == VK_NULL_HANDLE) return {0, "Renderer not initialized"};
+        std::string canonicalPath;
+        if (!desc.texture.path.empty()) {
+            std::string referenceError;
+            canonicalPath = VirtualFileSystem::Get().CanonicalProjectReference(desc.texture.path, &referenceError);
+        }
+        if (!canonicalPath.empty()) {
+            const auto existing = std::find_if(billboardMaterials.begin(), billboardMaterials.end(),
+                [&](const auto& material) {
+                    return material.id != 0 && material.references != 0 &&
+                           material.texturePath == canonicalPath && material.role == desc.texture.role &&
+                           material.intensity == desc.emissiveIntensity;
+                });
+            if (existing != billboardMaterials.end()) {
+                ++existing->references;
+                return {existing->id, {}};
+            }
+        }
         const auto slot = std::find_if(billboardMaterials.begin(), billboardMaterials.end(),
                                       [](const auto& material) { return material.id == 0; });
         if (slot == billboardMaterials.end()) return {0, "Billboard material limit reached"};
         const auto id = nextBillboardMaterial++ * MAX_BILLBOARD_MATERIALS + (slot - billboardMaterials.begin());
-        return loadBillboardMaterial(*slot, id, desc);
+        auto result = loadBillboardMaterial(*slot, id, desc);
+        if (result) slot->references = 1;
+        return result;
     }
 
     BillboardMaterialResult RenderingServer::UpdateBillboardMaterial(BillboardMaterialId id, const BillboardMaterialDesc& desc) {
         auto& slot = billboardMaterials[id % MAX_BILLBOARD_MATERIALS];
         if (!id || slot.id != id) return {0, "Unknown billboard material"};
+        std::string canonicalPath;
+        if (!desc.texture.path.empty()) {
+            std::string referenceError;
+            canonicalPath = VirtualFileSystem::Get().CanonicalProjectReference(desc.texture.path, &referenceError);
+        }
+        if (!canonicalPath.empty() && slot.texturePath == canonicalPath && slot.role == desc.texture.role &&
+            slot.intensity == desc.emissiveIntensity)
+            return {slot.id, {}};
+        if (slot.references > 1) {
+            const auto replacement = std::find_if(billboardMaterials.begin(), billboardMaterials.end(),
+                [](const auto& material) { return material.id == 0; });
+            if (replacement == billboardMaterials.end()) return {0, "Billboard material limit reached"};
+            const auto newId = nextBillboardMaterial++ * MAX_BILLBOARD_MATERIALS +
+                (replacement - billboardMaterials.begin());
+            auto result = loadBillboardMaterial(*replacement, newId, desc);
+            if (!result) return result;
+            replacement->references = 1;
+            --slot.references;
+            return result;
+        }
         // Old image/sampler references live in the scene descriptor set. This
         // edits CPU metadata only; pending draws already captured their index.
         return loadBillboardMaterial(slot, id, desc);
@@ -2236,6 +2278,10 @@ namespace Crescendo {
     bool RenderingServer::ReleaseBillboardMaterial(BillboardMaterialId id) {
         auto& slot = billboardMaterials[id % MAX_BILLBOARD_MATERIALS];
         if (!id || slot.id != id) return false;
+        if (slot.references > 1) {
+            --slot.references;
+            return true;
+        }
         slot = {};
         return true;
     }
@@ -4409,7 +4455,7 @@ namespace Crescendo {
         BillboardCollector billboardCollector(*this, cameraWorldPos);
         if (!lightingDebug) {
             if (projectFrame.sceneVfx)
-                projectFrame.sceneVfx->GatherBillboards(billboardCollector);
+                projectFrame.sceneVfx->GatherSceneBillboards(billboardCollector);
             if (projectFrame.project && projectFrame.policy &&
                 (engineState == EngineState::Playing || engineState == EngineState::Paused)) {
                 projectFrame.project->GatherBillboards(billboardCollector);
@@ -5377,7 +5423,8 @@ namespace Crescendo {
             for (std::size_t bucket = 0; bucket < billboardCollector.counts.size(); ++bucket) {
                 const auto count = billboardCollector.counts[bucket];
                 if (!count) continue;
-                const auto material = bucket ? billboardMaterials[bucket - 1] : BillboardMaterial{};
+                const BillboardMaterial empty{};
+                const auto& material = bucket ? billboardMaterials[bucket - 1] : empty;
                 const struct {
                     uint32_t texture;
                     float intensity;
