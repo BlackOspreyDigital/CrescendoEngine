@@ -75,6 +75,7 @@ namespace Crescendo {
         void Prepare(Scene* scene, Camera& camera, VkDescriptorSet viewportDescriptor,
                      EngineState& engineState, const ProjectFrame& projectFrame) override;
         void Render(VkCommandBuffer cmd) override;
+        void GatherBillboards(BillboardSink& sink) override;
         VkDescriptorSet RegisterTexture(VkSampler sampler, VkImageView view) override;
         void UnregisterTexture(VkDescriptorSet descriptor) override;
 
@@ -93,6 +94,7 @@ namespace Crescendo {
         void SetProjectRoot(const std::string& root) override;
         void DrawLemurLayout();
         void DrawAudioSynthesizerWindow();
+        void OpenFluxWorkspaceAsset(const std::string& assetPath);
 
     private:
         void DrawPlayToolbar(EngineState& engineState);

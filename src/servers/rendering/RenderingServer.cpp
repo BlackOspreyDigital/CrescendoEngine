@@ -4409,12 +4409,15 @@ namespace Crescendo {
         if (!lightingDebug && projectFrame.project && projectFrame.policy &&
             (engineState == EngineState::Playing || engineState == EngineState::Paused)) {
             projectFrame.project->GatherBillboards(billboardCollector);
+        } else if (!lightingDebug && engineState == EngineState::Editor && presentation) {
+            presentation->GatherBillboards(billboardCollector);
+        }
+        if (billboardStats.accepted != 0) {
             const auto start = std::chrono::steady_clock::now();
             billboardCollector.GroupInto(frameResources.billboardBuffersMapped[currentFrame]);
             billboardStats.uploadedBytes = billboardStats.accepted * sizeof(BillboardInstance);
             // VMA widens the written prefix to nonCoherentAtomSize when required.
-            if (billboardStats.uploadedBytes != 0 &&
-                vmaFlushAllocation(allocator, frameResources.billboardBuffers[currentFrame].allocation,
+            if (vmaFlushAllocation(allocator, frameResources.billboardBuffers[currentFrame].allocation,
                                    0, billboardStats.uploadedBytes) != VK_SUCCESS)
                 throw std::runtime_error("Failed to flush billboard instances");
             billboardStats.preparationMicroseconds += std::chrono::duration<double, std::micro>(

@@ -323,6 +323,7 @@ namespace {
     // --- GUI SHUTDOWN ---
     void EditorUI::Initialize(RenderingServer* renderer, SDL_Window* window, VkInstance instance, VkPhysicalDevice physicalDevice, VkDevice device, VkQueue graphicsQueue, uint32_t queueFamilyIndex, VkRenderPass renderPass, uint32_t imageCount) {
         this->rendererRef = renderer;
+        if (fluxWorkspace) fluxWorkspace->SetRenderer(renderer);
         sceneManager = std::make_unique<SceneManager>(renderer);
 
         VkDescriptorPoolSize pool_sizes[] = {
@@ -394,6 +395,7 @@ namespace {
     void EditorUI::Shutdown(VkDevice device) {
         ResetEditHistory();
         historyScene = nullptr;
+        if (fluxWorkspace) fluxWorkspace->SetRenderer(nullptr);
         sceneManager.reset();
         ImGui_ImplVulkan_Shutdown();
         ImGui_ImplSDL2_Shutdown(); 
@@ -501,6 +503,15 @@ namespace {
         assetRoot = root.empty() ? std::string{} : "project://assets";
         currentAssetDirectory = assetRoot;
         if (fluxWorkspace) fluxWorkspace->SetProjectRoot(projectRoot);
+    }
+
+    void EditorUI::OpenFluxWorkspaceAsset(const std::string& assetPath) {
+        showFluxWorkspace = true;
+        if (fluxWorkspace) fluxWorkspace->RequestOpenAsset(assetPath);
+    }
+
+    void EditorUI::GatherBillboards(BillboardSink& sink) {
+        if (fluxWorkspace) fluxWorkspace->GatherPreviewBillboards(sink);
     }
 
     void EditorUI::ResetEditHistory() {
@@ -1865,8 +1876,7 @@ namespace {
                         
                         if (ImGui::ImageButton("##file", (ImTextureID)displayIcon, ImVec2(thumbnailSize, thumbnailSize))) {
                             if (isVfx) {
-                                showFluxWorkspace = true;
-                                if (fluxWorkspace) fluxWorkspace->RequestOpenAsset(directoryEntry.resourceId);
+                                OpenFluxWorkspaceAsset(directoryEntry.resourceId);
                             } else if (isModel) {
                                 Crescendo::AssetLoader::loadModel(rendererRef, directoryEntry.resourceId, scene);
                             }
@@ -1874,8 +1884,7 @@ namespace {
                     } else {
                         if (ImGui::Button("FILE", ImVec2(thumbnailSize, thumbnailSize))) {
                             if (isVfx) {
-                                showFluxWorkspace = true;
-                                if (fluxWorkspace) fluxWorkspace->RequestOpenAsset(directoryEntry.resourceId);
+                                OpenFluxWorkspaceAsset(directoryEntry.resourceId);
                             } else if (isModel) {
                                 Crescendo::AssetLoader::loadModel(rendererRef, directoryEntry.resourceId, scene);
                             }
@@ -2155,6 +2164,10 @@ namespace {
         }
         if (showFluxWorkspace && engineState == EngineState::Editor && fluxWorkspace) {
             fluxWorkspace->Draw(&showFluxWorkspace);
+        }
+        if (fluxWorkspace && rendererRef) {
+            fluxWorkspace->PreparePreview(*rendererRef, io.DeltaTime,
+                                         showFluxWorkspace && engineState == EngineState::Editor);
         }
         if (showWorkspaceProjectConfirm && fluxWorkspace) {
             ImGui::SetNextWindowSize(ImVec2(460.0f, 0.0f), ImGuiCond_Always);

@@ -10,6 +10,7 @@ struct SDL_Window;
 namespace Crescendo {
     class Camera;
     class RenderingServer;
+    class BillboardSink;
     class Scene;
     enum class EngineState;
     struct ProjectFrame;
@@ -26,6 +27,9 @@ namespace Crescendo {
         virtual void Prepare(Scene* scene, Camera& camera, VkDescriptorSet viewportDescriptor,
                              EngineState& engineState, const ProjectFrame& projectFrame) = 0;
         virtual void Render(VkCommandBuffer command) = 0;
+        // Presentation-owned editor billboards; called only in Editor state
+        // before frame command recording and before HDR bloom.
+        virtual void GatherBillboards(BillboardSink&) {}
 
         // The image is sampled in VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL.
         // Release its registration before destroying the view or shutting down the host.
