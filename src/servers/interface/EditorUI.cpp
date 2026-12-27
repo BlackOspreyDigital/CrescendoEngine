@@ -831,6 +831,14 @@ namespace {
                 mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
             }
 
+            if (ImGui::MenuItem("VFX Effect")) {
+                CBaseEntity* effect = scene->CreateEntity("env_vfx");
+                effect->targetName = "VFX Effect";
+                effect->origin = camera.Position + glm::dvec3(camera.Front * 5.0f);
+                selectedObjectIndex = effect->index;
+                mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
+            }
+
             if (project && engineState == EngineState::Editor) {
                 if (auto* entity = project->DrawAddEntityMenu(*scene, *rendererRef))
                     selectedObjectIndex = entity->index;
@@ -1299,6 +1307,7 @@ namespace {
                         clone->materialTextureOverrides = orig->materialTextureOverrides;
                         clone->materialTextureSource = orig->materialTextureSource;
                         clone->assetPath  = orig->assetPath;
+                        clone->vfxPath = orig->vfxPath;
                         clone->origin = orig->origin;
                         clone->angles = orig->angles;
                         clone->scale  = orig->scale;
@@ -1420,6 +1429,11 @@ namespace {
                     ent->targetName = nameBuf;
                 }
                 ImGui::PopItemWidth();
+                if (!ent->vfxPath.empty()) {
+                    ImGui::TextDisabled("Flux VFX: %s", ent->vfxPath.c_str());
+                    if (ImGui::Button("Open VFX in Flux Workspace"))
+                        OpenFluxWorkspaceAsset(ent->vfxPath);
+                }
 
                 DrawChildMaterials(*ent);
                 ImGui::Separator();
@@ -2162,11 +2176,12 @@ namespace {
         if (showAudioSynthWindow) {
             DrawAudioSynthesizerWindow();
         }
+        if (fluxWorkspace) fluxWorkspace->SetScene(scene, selectedObjectIndex);
         if (showFluxWorkspace && engineState == EngineState::Editor && fluxWorkspace) {
             fluxWorkspace->Draw(&showFluxWorkspace);
         }
         if (fluxWorkspace && rendererRef) {
-            fluxWorkspace->PreparePreview(*rendererRef, io.DeltaTime,
+            fluxWorkspace->PreparePreview(*rendererRef, io.DeltaTime, engineState == EngineState::Editor,
                                          showFluxWorkspace && engineState == EngineState::Editor);
         }
         if (showWorkspaceProjectConfirm && fluxWorkspace) {

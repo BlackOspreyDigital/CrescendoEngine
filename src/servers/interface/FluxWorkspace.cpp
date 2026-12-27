@@ -1,6 +1,8 @@
 #include "servers/interface/FluxWorkspace.hpp"
 
 #include "IO/VirtualFileSystem.hpp"
+#include "scene/BaseEntity.hpp"
+#include "scene/Scene.hpp"
 
 #include <imgui.h>
 #include "misc/cpp/imgui_stdlib.h"
@@ -172,6 +174,9 @@ struct FluxWorkspace::Impl {
     bool previewVisible = false;
     bool previewEnabled = true;
     InstanceTransform previewTransform{};
+    Scene* scene = nullptr;
+    int selectedEntityIndex = -1;
+    CBaseEntity* attachedEntity = nullptr;
 
     enum class Pending { None, Open, New, Reload };
     Pending pending = Pending::None;
@@ -195,6 +200,70 @@ struct FluxWorkspace::Impl {
         return asset->ToJson() != savedJson;
     }
 
+    CBaseEntity* SelectedEntity() const {
+        if (!scene || selectedEntityIndex < 0 ||
+            static_cast<std::size_t>(selectedEntityIndex) >= scene->entities.size()) return nullptr;
+        return scene->entities[static_cast<std::size_t>(selectedEntityIndex)];
+    }
+
+    CBaseEntity* AttachedEntity() const {
+        if (!scene || !attachedEntity) return nullptr;
+        for (auto* entity : scene->entities) {
+            if (entity == attachedEntity)
+                return entity->vfxPath == currentPath ? entity : nullptr;
+        }
+        return nullptr;
+    }
+
+    int AttachedEntityIndex() const {
+        if (!scene) return -1;
+        const auto* entity = AttachedEntity();
+        if (!entity) return -1;
+        for (std::size_t i = 0; i < scene->entities.size(); ++i)
+            if (scene->entities[i] == entity) return static_cast<int>(i);
+        return -1;
+    }
+
+    std::string AttachedEntityName() const {
+        const auto* entity = AttachedEntity();
+        return entity ? entity->targetName : std::string{};
+    }
+
+    bool CanAttachPreview() const {
+        return asset && !currentPath.empty() && compiled != nullptr &&
+               previewInstance.Valid() && previewError.empty();
+    }
+
+    void ValidateAttachment() {
+        if (attachedEntity && !AttachedEntity()) attachedEntity = nullptr;
+    }
+
+    void ApplyPreviewTransform() {
+        if (!previewInstance.Valid()) return;
+        if (const auto* entity = AttachedEntity()) previewInstance.SetTransform({entity->origin});
+        else previewInstance.SetTransform(previewTransform);
+    }
+
+    void DropAttachment(bool clearStoredPath) {
+        if (clearStoredPath) {
+            if (auto* entity = AttachedEntity(); entity && entity->vfxPath == currentPath)
+                entity->vfxPath.clear();
+        }
+        attachedEntity = nullptr;
+        ApplyPreviewTransform();
+    }
+
+    void AutoAttachCurrentPath() {
+        if (!scene || currentPath.empty()) return;
+        for (auto* entity : scene->entities) {
+            if (entity && entity->vfxPath == currentPath) {
+                attachedEntity = entity;
+                ApplyPreviewTransform();
+                return;
+            }
+        }
+    }
+
     void ClearPreview() {
         previewInstance.ReleaseMaterials();
         previewInstance.Release();
@@ -213,7 +282,7 @@ struct FluxWorkspace::Impl {
             std::string error;
             if (previewInstance.ApplyAsset(compiled, &error)) {
                 previewEffect = compiled;
-                previewInstance.SetTransform(previewTransform);
+                ApplyPreviewTransform();
                 return;
             }
             ClearPreview();
@@ -231,7 +300,7 @@ struct FluxWorkspace::Impl {
             previewError = "Preview: " + error;
             return;
         }
-        previewInstance.SetTransform(previewTransform);
+        ApplyPreviewTransform();
         previewEffect = compiled;
         previewInstance.Play();
     }
@@ -276,6 +345,9 @@ struct FluxWorkspace::Impl {
         previewVisible = false;
         previewTransform = {};
         previewEnabled = true;
+        scene = nullptr;
+        selectedEntityIndex = -1;
+        attachedEntity = nullptr;
         pending = Pending::None;
         pendingOpenPath.clear();
         confirmPopupRequested = false;
@@ -288,12 +360,45 @@ struct FluxWorkspace::Impl {
         if (renderer && compiled) SyncPreview();
     }
 
-    void PreparePreview(IRenderer& nextRenderer, float frameDelta, bool visible) {
+    void SetScene(Scene* nextScene, int selectedEntity) {
+        selectedEntityIndex = selectedEntity;
+        if (scene != nextScene) {
+            attachedEntity = nullptr;
+            scene = nextScene;
+            AutoAttachCurrentPath();
+        }
+        ValidateAttachment();
+        ApplyPreviewTransform();
+    }
+
+    bool AttachPreviewToEntity(int entityIndex, std::string* error = nullptr) {
+        if (!asset || currentPath.empty()) return Fail("Open a Flux asset before attaching it.", error);
+        if (!CanAttachPreview())
+            return Fail("Cannot attach a Flux effect until its preview compiles successfully.", error);
+        if (!scene || entityIndex < 0 || static_cast<std::size_t>(entityIndex) >= scene->entities.size() ||
+            !scene->entities[static_cast<std::size_t>(entityIndex)])
+            return Fail("Select a scene entity to attach the Flux effect to.", error);
+        auto* entity = scene->entities[static_cast<std::size_t>(entityIndex)];
+        attachedEntity = entity;
+        entity->vfxPath = currentPath;
+        ApplyPreviewTransform();
+        return Succeed("Attached " + currentPath + " to " + (entity->targetName.empty() ? entity->className : entity->targetName), error);
+    }
+
+    void DetachPreview() {
+        DropAttachment(true);
+        status = "Detached Flux preview from scene entity";
+    }
+
+    void PreparePreview(IRenderer& nextRenderer, float frameDelta, bool editorState, bool workspaceVisible) {
         if (renderer != &nextRenderer) SetRenderer(&nextRenderer);
-        previewVisible = visible;
-        if (!previewVisible || !previewEnabled || !compiled) return;
+        ValidateAttachment();
+        const bool attached = PreviewAttached();
+        previewVisible = editorState && previewEnabled && (attached || workspaceVisible);
+        if (!previewVisible || !compiled) return;
         if (!previewEffect || previewEffect != compiled) SyncPreview();
         if (previewInstance.Valid() && previewError.empty()) {
+            ApplyPreviewTransform();
             previewRuntime.AdvanceFrame(frameDelta);
         }
     }
@@ -330,6 +435,10 @@ struct FluxWorkspace::Impl {
     std::optional<EffectStatus> PreviewStatus() const {
         if (!previewInstance.Valid()) return std::nullopt;
         return previewInstance.Status();
+    }
+
+    bool PreviewAttached() const {
+        return attachedEntity && AttachedEntity() != nullptr;
     }
 
     void CommitMutation(const Asset& before, std::string* error) {
@@ -401,6 +510,7 @@ struct FluxWorkspace::Impl {
         std::string referenceError;
         const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(path, &referenceError);
         if (canonical.empty()) return Fail("Could not resolve effect path: " + referenceError, error);
+        DropAttachment(false);
         ClearPreview();
         currentPath = canonical;
         asset = std::move(*loaded.asset);
@@ -410,6 +520,7 @@ struct FluxWorkspace::Impl {
         undoStack.clear();
         redoStack.clear();
         RefreshDiagnostics();
+        AutoAttachCurrentPath();
         RefreshAssets();
         return Succeed("Opened " + currentPath, error);
     }
@@ -436,6 +547,7 @@ struct FluxWorkspace::Impl {
                                              chosen.size() - std::string("assets/vfx/NewEffect.vfx").size());
         std::string saveError;
         if (!fresh.Save(canonical, &saveError)) return Fail(saveError, error);
+        DropAttachment(false);
         ClearPreview();
         currentPath = canonical;
         asset = std::move(fresh);
@@ -477,6 +589,8 @@ struct FluxWorkspace::Impl {
         undoStack.clear();
         redoStack.clear();
         RefreshDiagnostics();
+        ValidateAttachment();
+        ApplyPreviewTransform();
         RefreshAssets();
         return Succeed("Reloaded " + currentPath, error);
     }
@@ -972,11 +1086,33 @@ struct FluxWorkspace::Impl {
                 ImGui::PopTextWrapPos();
                 ImGui::PopStyleColor();
             }
-            if (ImGui::DragScalarN("Preview Origin", ImGuiDataType_Double,
-                                   glm::value_ptr(previewTransform.translation), 3, 0.1, nullptr, nullptr, "%.2f")) {
-                SetPreviewTransform(previewTransform);
+            const bool attached = PreviewAttached();
+            if (attached) {
+                ImGui::Text("Attached to entity: %s", AttachedEntityName().c_str());
+                if (ImGui::Button("Detach from Entity")) DetachPreview();
+                if (const auto* entity = AttachedEntity())
+                    ImGui::TextDisabled("Entity origin: %.2f, %.2f, %.2f", entity->origin.x, entity->origin.y, entity->origin.z);
+            } else {
+                const auto* selected = SelectedEntity();
+                ImGui::BeginDisabled(selected == nullptr || !CanAttachPreview());
+                if (ImGui::Button("Attach Preview to Selected Entity"))
+                    AttachPreviewToEntity(selectedEntityIndex);
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (selected) {
+                    const auto& label = selected->targetName.empty() ? selected->className : selected->targetName;
+                    ImGui::TextDisabled("%s", label.c_str());
+                } else {
+                    ImGui::TextDisabled("Select an entity in Scene Hierarchy to attach this effect.");
+                }
+                if (ImGui::DragScalarN("Preview Origin", ImGuiDataType_Double,
+                                       glm::value_ptr(previewTransform.translation), 3, 0.1, nullptr, nullptr, "%.2f")) {
+                    SetPreviewTransform(previewTransform);
+                }
             }
-            ImGui::TextDisabled("Shown in the editor viewport while this workspace is open.");
+            ImGui::TextDisabled(attached
+                ? "Attached previews follow the entity origin and remain visible in Editor while the workspace is closed."
+                : "Shown in the editor viewport while this workspace is open.");
         }
         ImGui::Separator();
         if (ImGui::CollapsingHeader("Effect", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -1130,10 +1266,20 @@ const std::vector<std::string>& FluxWorkspace::Assets() const { return impl_->as
 const std::shared_ptr<const Flux::CompiledEffect>& FluxWorkspace::Compiled() const { return impl_->compiled; }
 void FluxWorkspace::Draw(bool* open) { impl_->Draw(open); }
 void FluxWorkspace::SetRenderer(IRenderer* renderer) { impl_->SetRenderer(renderer); }
-void FluxWorkspace::PreparePreview(IRenderer& renderer, float frameDelta, bool visible) {
-    impl_->PreparePreview(renderer, frameDelta, visible);
+void FluxWorkspace::PreparePreview(IRenderer& renderer, float frameDelta, bool editorState, bool workspaceVisible) {
+    impl_->PreparePreview(renderer, frameDelta, editorState, workspaceVisible);
 }
 void FluxWorkspace::GatherPreviewBillboards(BillboardSink& sink) const { impl_->GatherPreviewBillboards(sink); }
+void FluxWorkspace::SetScene(Scene* scene, int selectedEntityIndex) {
+    impl_->SetScene(scene, selectedEntityIndex);
+}
+bool FluxWorkspace::AttachPreviewToEntity(int entityIndex, std::string* error) {
+    return impl_->AttachPreviewToEntity(entityIndex, error);
+}
+void FluxWorkspace::DetachPreview() { impl_->DetachPreview(); }
+bool FluxWorkspace::PreviewAttached() const { return impl_->PreviewAttached(); }
+int FluxWorkspace::AttachedEntityIndex() const { return impl_->AttachedEntityIndex(); }
+std::string FluxWorkspace::AttachedEntityName() const { return impl_->AttachedEntityName(); }
 bool FluxWorkspace::PlayPreview() { return impl_->PlayPreview(); }
 bool FluxWorkspace::PausePreview() { return impl_->PausePreview(); }
 bool FluxWorkspace::RestartPreview() { return impl_->RestartPreview(); }

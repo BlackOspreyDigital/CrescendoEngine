@@ -10,6 +10,8 @@
 #include <vector>
 
 namespace Crescendo {
+class Scene;
+
 
 // Editor-only authoring state for .vfx assets. UI is dockable in Spectra; all
 // mutations go through Flux::Asset and remain independent of renderer/Vulkan state.
@@ -25,8 +27,14 @@ public:
     void RefreshAssets();
     // Preview uses its own Flux runtime and borrows the renderer for material bindings.
     void SetRenderer(IRenderer* renderer);
-    void PreparePreview(IRenderer& renderer, float frameDelta, bool visible);
+    void PreparePreview(IRenderer& renderer, float frameDelta, bool editorState, bool workspaceVisible);
     void GatherPreviewBillboards(BillboardSink& sink) const;
+    void SetScene(Scene* scene, int selectedEntityIndex = -1);
+    bool AttachPreviewToEntity(int entityIndex, std::string* error = nullptr);
+    void DetachPreview();
+    bool PreviewAttached() const;
+    int AttachedEntityIndex() const;
+    std::string AttachedEntityName() const;
     bool PlayPreview();
     bool PausePreview();
     bool RestartPreview();
