@@ -320,11 +320,13 @@ add_library(CrescendoSpectraHost STATIC src/main.cpp)
 if (NOT EMSCRIPTEN)
     target_sources(CrescendoSpectraHost PRIVATE
         deps/imgui/ImGuizmo.cpp
+        deps/imgui/misc/cpp/imgui_stdlib.cpp
         src/IO/SceneManager.cpp
         src/servers/interface/ConfigManagerAuthoring.cpp
         src/servers/interface/EditorInspectors.cpp
         src/servers/interface/EditorTheme.cpp
         src/servers/interface/EditorUI.cpp
+        src/servers/interface/FluxWorkspace.cpp
         src/servers/interface/MaterialLibraryAuthoring.cpp
         src/servers/interface/MaterialLibraryEditor.cpp
         src/servers/interface/MaterialTextureEditor.cpp
