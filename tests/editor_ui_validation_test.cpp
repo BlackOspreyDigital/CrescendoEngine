@@ -8,6 +8,8 @@
 #include "servers/interface/EditorUI.hpp"
 #include "servers/interface/FluxWorkspace.hpp"
 #include "servers/rendering/RenderingServer.hpp"
+#include "IO/SceneSerializer.hpp"
+#include "scene/Scene.hpp"
 
 #include <crescendo/BaseEntity.hpp>
 #include <crescendo/VirtualFileSystem.hpp>
@@ -265,24 +267,24 @@ void test_editor_lifecycle() {
         expect(preview.PausePreview() && preview.PreviewStatus()->playback == Flux::Playback::Paused,
                "workspace preview pauses");
         const double pausedAt = preview.PreviewStatus()->time;
-        preview.PreparePreview(*renderer, 0.2f, true);
+        preview.PreparePreview(*renderer, 0.2f, true, true);
         expect(preview.PreviewStatus()->time == pausedAt, "paused preview does not advance during frame preparation");
         expect(preview.PlayPreview() && preview.PreviewStatus()->playback == Flux::Playback::Playing,
                "workspace preview resumes");
-        preview.PreparePreview(*renderer, 0.1f, true);
+        preview.PreparePreview(*renderer, 0.1f, true, true);
         expect(preview.PreviewStatus()->time > pausedAt, "playing preview advances with frame preparation");
         expect(preview.RestartPreview() && preview.PreviewStatus()->time == 0.0 &&
                    preview.PreviewStatus()->particles >= 4,
                "workspace preview restarts its timeline and burst");
 
         PreviewSink sink;
-        preview.PreparePreview(*renderer, 0.0f, true);
+        preview.PreparePreview(*renderer, 0.0f, true, true);
         preview.GatherPreviewBillboards(sink);
         expect(!sink.sprites.empty(), "workspace preview gathers billboards for the editor");
         const glm::dvec3 baseCenter = sink.sprites.empty() ? glm::dvec3(0.0) : sink.sprites.front().center;
         expect(preview.SetPreviewTransform({{10.0, -20.0, 30.0}}), "workspace preview accepts origin translation");
         sink.sprites.clear();
-        preview.PreparePreview(*renderer, 0.0f, true);
+        preview.PreparePreview(*renderer, 0.0f, true, true);
         preview.GatherPreviewBillboards(sink);
         expect(!sink.sprites.empty() && glm::length(sink.sprites.front().center - (baseCenter + glm::dvec3(10.0, -20.0, 30.0))) < 0.01,
                "preview origin translates local-space preview billboards");
@@ -334,12 +336,126 @@ void test_editor_lifecycle() {
                    preview.PreviewError().empty(),
                "textured preview effect compiles and binds its material");
         sink.sprites.clear();
-        preview.PreparePreview(*renderer, 0.0f, true);
+        preview.PreparePreview(*renderer, 0.0f, true, true);
         preview.GatherPreviewBillboards(sink);
         expect(!sink.sprites.empty() &&
                    std::any_of(sink.sprites.begin(), sink.sprites.end(),
                                [](const Billboard& sprite) { return sprite.material != 0; }),
                "textured preview gathers sprites with a registered material handle");
+
+        Scene attachmentScene;
+        auto* leading = attachmentScene.CreateEntity("prop_dynamic");
+        leading->targetName = "Leading Entity";
+        auto* attached = attachmentScene.CreateEntity("env_vfx");
+        attached->targetName = "VFX Target";
+        attached->origin = {25.0, -10.0, 4.0};
+        preview.SetScene(&attachmentScene, attached->index);
+
+        FluxWorkspace unopened;
+        unopened.SetRenderer(renderer);
+        unopened.SetProjectRoot(project.string());
+        unopened.SetScene(&attachmentScene, attached->index);
+        expect(!unopened.AttachPreviewToEntity(attached->index, &error) && attached->vfxPath.empty(),
+               "attachment requires an open compiled effect");
+
+        preview.SetRenderer(nullptr);
+        expect(!preview.AttachPreviewToEntity(attached->index, &error) && attached->vfxPath.empty(),
+               "attachment rejects an effect with no active preview");
+        preview.SetRenderer(renderer);
+        error.clear();
+
+        expect(preview.AttachPreviewToEntity(attached->index, &error),
+               "workspace preview attaches to a scene entity: " + error);
+        expect(attached->vfxPath == preview.CurrentPath() && preview.PreviewAttached() &&
+                   preview.AttachedEntityIndex() == attached->index &&
+                   preview.AttachedEntityName() == "VFX Target",
+               "scene attachment stores the canonical VFX path and entity identity");
+
+        attached->targetName = "VFX Target Renamed";
+        preview.SetScene(&attachmentScene, attached->index);
+        expect(preview.PreviewAttached() && preview.AttachedEntityIndex() == attached->index &&
+                   preview.AttachedEntityName() == "VFX Target Renamed",
+               "renaming an attached entity preserves attachment and reports its live name");
+
+        sink.sprites.clear();
+        preview.PreparePreview(*renderer, 0.0f, true, true);
+        preview.GatherPreviewBillboards(sink);
+        expect(!sink.sprites.empty() &&
+                   glm::length(sink.sprites.front().center - attached->origin) < 0.01,
+               "attached preview follows the entity origin");
+
+        attachmentScene.DeleteEntity(leading->index);
+        preview.SetScene(&attachmentScene, attached->index);
+        expect(preview.PreviewAttached() && preview.AttachedEntityIndex() == attached->index,
+               "deleting an entity before the attached entity preserves attachment after reindexing");
+
+        attached->origin = {31.0, -7.0, 6.0};
+        sink.sprites.clear();
+        preview.PreparePreview(*renderer, 0.0f, true, false);
+        preview.GatherPreviewBillboards(sink);
+        expect(!sink.sprites.empty() &&
+                   glm::length(sink.sprites.front().center - attached->origin) < 0.01,
+               "attached preview follows entity movement and stays active with the workspace closed");
+
+        preview.DetachPreview();
+        expect(!preview.PreviewAttached() && attached->vfxPath.empty(),
+               "detaching clears the entity VFX path and preview attachment");
+        attached->vfxPath = preview.CurrentPath();
+        expect(preview.OpenAsset("assets/vfx/TexturedPreview.vfx", &error) && preview.PreviewAttached() &&
+                   preview.AttachedEntityIndex() == attached->index,
+               "opening an attached effect reattaches its preview to the scene entity");
+
+        const fs::path attachedScenePath = project / "scenes/attached.json";
+        SceneSerializer serializer(&attachmentScene, renderer);
+        expect(serializer.Serialize(attachedScenePath.string()), "scene with VfxPath serializes");
+        Scene reloadedScene;
+        SceneSerializer reloader(&reloadedScene, renderer);
+        expect(reloader.Deserialize(attachedScenePath.string()), "scene with VfxPath deserializes");
+        std::string validationError;
+        expect(SceneSerializer::ValidateProjectFile(attachedScenePath.string(), project.string(), &validationError),
+               "scene with existing VfxPath passes preflight");
+        write_text(project / "scenes/missing-vfx.json",
+                   "{\"Entities\":[{\"TargetName\":\"Missing VFX\",\"ClassName\":\"env_vfx\","
+                   "\"VfxPath\":\"assets/vfx/Missing.vfx\"}]}\n");
+        expect(!SceneSerializer::ValidateProjectFile((project / "scenes/missing-vfx.json").string(),
+                                                     project.string(), &validationError) && !validationError.empty(),
+               "scene preflight rejects a missing VfxPath reference");
+        write_text(project / "scenes/malformed-vfx.json",
+                   "{\"Entities\":[{\"TargetName\":\"Malformed VFX\",\"VfxPath\":42}]}\n");
+        expect(!SceneSerializer::ValidateProjectFile((project / "scenes/malformed-vfx.json").string(),
+                                                     project.string(), &validationError) && !validationError.empty(),
+               "scene preflight rejects a non-string VfxPath");
+        write_text(project / "assets/vfx/Broken.vfx",
+                   "{\"schema_version\":1,\"name\":\"Broken\",\"duration\":1.0,"
+                   "\"emitters\":[{\"id\":\"e\",\"capacity\":1,\"material\":\"missing\"}]}\n");
+        write_text(project / "scenes/broken-vfx.json",
+                   "{\"Entities\":[{\"TargetName\":\"Broken VFX\",\"ClassName\":\"env_vfx\","
+                   "\"VfxPath\":\"assets/vfx/Broken.vfx\"}]}\n");
+        expect(!SceneSerializer::ValidateProjectFile((project / "scenes/broken-vfx.json").string(),
+                                                     project.string(), &validationError) && !validationError.empty(),
+               "scene preflight rejects a malformed VfxPath asset");
+        write_text(project / "assets/vfx/MissingTexture.vfx", R"({
+  "schema_version": 1,
+  "name": "Missing Texture",
+  "duration": 1.0,
+  "materials": [{"id": "glow", "kind": "texture", "texture": "assets/textures/missing.png"}],
+  "emitters": [{"id": "e", "capacity": 4, "material": "glow", "modules": [
+    {"id": "b", "type": "burst", "time": 0.0, "count": 1}
+  ]}]
+})");
+        write_text(project / "scenes/missing-vfx-texture.json",
+                   "{\"Entities\":[{\"TargetName\":\"Missing Texture VFX\",\"ClassName\":\"env_vfx\","
+                   "\"VfxPath\":\"assets/vfx/MissingTexture.vfx\"}]}\n");
+        expect(!SceneSerializer::ValidateProjectFile((project / "scenes/missing-vfx-texture.json").string(),
+                                                     project.string(), &validationError) && !validationError.empty(),
+               "scene preflight rejects a VfxPath asset with missing textures");
+        const auto reloaded = std::find_if(reloadedScene.entities.begin(), reloadedScene.entities.end(),
+            [](const CBaseEntity* entity) { return entity && entity->targetName == "VFX Target Renamed"; });
+        expect(reloaded != reloadedScene.entities.end() && (*reloaded)->vfxPath == preview.CurrentPath(),
+               "scene round-trip preserves the canonical attached VFX path");
+        attachmentScene.DeleteEntity(attached->index);
+        preview.SetScene(&attachmentScene, -1);
+        expect(!preview.PreviewAttached(), "deleting an attached entity safely detaches the workspace preview");
     }
 
     // Viewport resizing through the real SDL window and swapchain path.
