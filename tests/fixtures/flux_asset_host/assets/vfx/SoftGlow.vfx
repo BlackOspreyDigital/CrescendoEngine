@@ -1,0 +1,88 @@
+{
+    "schema_version": 1,
+    "name": "Soft Glow",
+    "description": "Procedural soft glow orb with a warm pulsing HDR core.",
+    "duration": 2.0,
+    "looping": true,
+    "seed": 1031,
+    "time_scale": 1.0,
+    "rate_scale": 1.0,
+    "simulation_space": "local",
+    "emitters": [
+        {
+            "id": "glow",
+            "name": "Pulsing Glow",
+            "enabled": true,
+            "material": "procedural",
+            "start_delay": 0.0,
+            "duration": 2.0,
+            "capacity": 96,
+            "atlas_frame": 0,
+            "modules": [
+                {
+                    "id": "emit",
+                    "type": "spawn_rate",
+                    "rate": 22.0
+                },
+                {
+                    "id": "origin",
+                    "type": "initial_position",
+                    "min": [-0.22, -0.22, 0.05],
+                    "max": [0.22, 0.22, 0.25]
+                },
+                {
+                    "id": "drift",
+                    "type": "initial_velocity",
+                    "min": [-0.06, -0.06, 0.03],
+                    "max": [0.06, 0.06, 0.18]
+                },
+                {
+                    "id": "life",
+                    "type": "lifetime",
+                    "min": 0.9,
+                    "max": 1.4
+                },
+                {
+                    "id": "drag",
+                    "type": "drag",
+                    "coefficient": 0.4
+                },
+                {
+                    "id": "spin",
+                    "type": "angular_velocity",
+                    "radians_per_second": 0.35
+                },
+                {
+                    "id": "size",
+                    "type": "size_over_life",
+                    "start": 0.42,
+                    "end": 0.95,
+                    "aspect": 1.0
+                },
+                {
+                    "id": "color",
+                    "type": "color_over_life",
+                    "colors": [
+                        [2.0, 1.25, 0.55, 0.0],
+                        [2.8, 1.9, 0.9, 0.85],
+                        [3.4, 2.4, 1.1, 0.0]
+                    ]
+                }
+            ]
+        }
+    ],
+    "exposed_parameters": [
+        {
+            "id": "tempo",
+            "name": "Tempo",
+            "target": "time_scale",
+            "min_value": 0.0,
+            "max_value": 4.0
+        },
+        {
+            "id": "seed",
+            "name": "Random Seed",
+            "target": "seed"
+        }
+    ]
+}

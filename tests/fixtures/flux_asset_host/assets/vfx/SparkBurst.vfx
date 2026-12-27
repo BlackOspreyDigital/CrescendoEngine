@@ -1,0 +1,245 @@
+{
+    "schema_version": 1,
+    "name": "Spark Burst",
+    "description": "One-shot burst of data-role sparks, procedural core glow and smoke puffs.",
+    "duration": 1.6,
+    "looping": false,
+    "seed": 4401,
+    "time_scale": 1.0,
+    "rate_scale": 1.0,
+    "simulation_space": "local",
+    "materials": [
+        {
+            "id": "spark_streak",
+            "name": "Spark Streak",
+            "kind": "texture",
+            "texture": "assets/textures/spark.png",
+            "role": "data",
+            "emissive_intensity": 4.0,
+            "tint": [0.7, 0.9, 1.4, 1.0]
+        },
+        {
+            "id": "smoke_puff",
+            "name": "Smoke Puff",
+            "kind": "texture",
+            "texture": "assets/textures/smoke.png",
+            "role": "color",
+            "emissive_intensity": 0.6,
+            "tint": [0.25, 0.28, 0.35, 1.0]
+        }
+    ],
+    "emitters": [
+        {
+            "id": "sparks",
+            "name": "Spark Shower",
+            "enabled": true,
+            "material": "spark_streak",
+            "start_delay": 0.0,
+            "duration": 1.6,
+            "capacity": 160,
+            "atlas_frame": 0,
+            "modules": [
+                {
+                    "id": "burst_primary",
+                    "type": "burst",
+                    "time": 0.0,
+                    "count": 90
+                },
+                {
+                    "id": "burst_secondary",
+                    "type": "burst",
+                    "time": 0.12,
+                    "count": 35
+                },
+                {
+                    "id": "origin",
+                    "type": "initial_position",
+                    "min": [-0.05, -0.05, 0.8],
+                    "max": [0.05, 0.05, 0.95]
+                },
+                {
+                    "id": "blast",
+                    "type": "initial_velocity",
+                    "min": [-3.2, -3.2, -0.8],
+                    "max": [3.2, 3.2, 3.6]
+                },
+                {
+                    "id": "life",
+                    "type": "lifetime",
+                    "min": 0.55,
+                    "max": 1.0
+                },
+                {
+                    "id": "gravity",
+                    "type": "gravity",
+                    "acceleration": [0.0, 0.0, -6.5]
+                },
+                {
+                    "id": "drag",
+                    "type": "drag",
+                    "coefficient": 1.4
+                },
+                {
+                    "id": "spin",
+                    "type": "angular_velocity",
+                    "radians_per_second": -2.5
+                },
+                {
+                    "id": "size",
+                    "type": "size_over_life",
+                    "start": 0.24,
+                    "end": 0.03,
+                    "aspect": 0.35
+                },
+                {
+                    "id": "color",
+                    "type": "color_over_life",
+                    "colors": [
+                        [4.5, 4.0, 6.0, 0.0],
+                        [5.0, 5.2, 8.5, 1.0],
+                        [2.4, 2.0, 5.0, 0.8],
+                        [0.4, 0.2, 1.0, 0.0]
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "core",
+            "name": "Core Glow",
+            "enabled": true,
+            "material": "procedural",
+            "start_delay": 0.0,
+            "duration": 1.6,
+            "capacity": 32,
+            "atlas_frame": 0,
+            "modules": [
+                {
+                    "id": "burst_core",
+                    "type": "burst",
+                    "time": 0.0,
+                    "count": 24
+                },
+                {
+                    "id": "origin",
+                    "type": "initial_position",
+                    "min": [-0.08, -0.08, 0.82],
+                    "max": [0.08, 0.08, 0.94]
+                },
+                {
+                    "id": "push",
+                    "type": "initial_velocity",
+                    "min": [-0.9, -0.9, 0.2],
+                    "max": [0.9, 0.9, 1.3]
+                },
+                {
+                    "id": "life",
+                    "type": "lifetime",
+                    "min": 0.9,
+                    "max": 1.15
+                },
+                {
+                    "id": "drag",
+                    "type": "drag",
+                    "coefficient": 2.2
+                },
+                {
+                    "id": "spin",
+                    "type": "angular_velocity",
+                    "radians_per_second": 1.8
+                },
+                {
+                    "id": "size",
+                    "type": "size_over_life",
+                    "start": 0.6,
+                    "end": 0.08,
+                    "aspect": 1.0
+                },
+                {
+                    "id": "color",
+                    "type": "color_over_life",
+                    "colors": [
+                        [6.0, 4.8, 3.0, 0.95],
+                        [3.6, 2.2, 1.2, 0.65],
+                        [0.6, 0.3, 0.2, 0.0]
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "smoke",
+            "name": "Smoke Puffs",
+            "enabled": true,
+            "material": "smoke_puff",
+            "start_delay": 0.03,
+            "duration": 1.57,
+            "capacity": 48,
+            "atlas_frame": 0,
+            "modules": [
+                {
+                    "id": "burst_smoke",
+                    "type": "burst",
+                    "time": 0.02,
+                    "count": 24
+                },
+                {
+                    "id": "origin",
+                    "type": "initial_position",
+                    "min": [-0.12, -0.12, 0.78],
+                    "max": [0.12, 0.12, 0.94]
+                },
+                {
+                    "id": "billow",
+                    "type": "initial_velocity",
+                    "min": [-0.45, -0.45, 0.15],
+                    "max": [0.45, 0.45, 0.85]
+                },
+                {
+                    "id": "life",
+                    "type": "lifetime",
+                    "min": 0.8,
+                    "max": 1.3
+                },
+                {
+                    "id": "drag",
+                    "type": "drag",
+                    "coefficient": 2.0
+                },
+                {
+                    "id": "spin",
+                    "type": "angular_velocity",
+                    "radians_per_second": 0.75
+                },
+                {
+                    "id": "size",
+                    "type": "size_over_life",
+                    "start": 0.5,
+                    "end": 1.4,
+                    "aspect": 1.0
+                },
+                {
+                    "id": "color",
+                    "type": "color_over_life",
+                    "colors": [
+                        [0.35, 0.38, 0.48, 0.0],
+                        [0.42, 0.46, 0.58, 0.32],
+                        [0.2, 0.22, 0.3, 0.0]
+                    ]
+                }
+            ]
+        }
+    ],
+    "exposed_parameters": [
+        {
+            "id": "tempo",
+            "name": "Playback Speed",
+            "target": "time_scale",
+            "min_value": 0.0,
+            "max_value": 2.5
+        },
+        {
+            "id": "seed",
+            "name": "Random Seed",
+            "target": "seed"
+        }
+    ]
+}

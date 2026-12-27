@@ -13,6 +13,16 @@ target_link_libraries(crescendo_flux_test PRIVATE Crescendo::Core)
 add_test(NAME crescendo_flux_test COMMAND crescendo_flux_test)
 set_tests_properties(crescendo_flux_test PROPERTIES LABELS "unit")
 
+add_executable(crescendo_flux_asset_test flux_asset_test.cpp)
+target_link_libraries(crescendo_flux_asset_test PRIVATE Crescendo::Core)
+target_compile_features(crescendo_flux_asset_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_flux_asset_test PRIVATE -Wall)
+target_compile_definitions(crescendo_flux_asset_test PRIVATE
+    CRESCENDO_FLUX_ASSET_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/flux_asset_host"
+)
+add_test(NAME crescendo_flux_asset_test COMMAND crescendo_flux_asset_test)
+set_tests_properties(crescendo_flux_asset_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
 # Lightweight, display-independent VFS namespace tests.
 add_executable(crescendo_vfs_resource_test
     vfs_resource_test.cpp

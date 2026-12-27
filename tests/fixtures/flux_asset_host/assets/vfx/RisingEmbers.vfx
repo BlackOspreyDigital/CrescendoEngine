@@ -1,0 +1,168 @@
+{
+    "schema_version": 1,
+    "name": "Rising Embers",
+    "description": "World-space embers drifting upward with gravity, drag and HDR tint.",
+    "duration": 2.5,
+    "looping": true,
+    "seed": 2217,
+    "time_scale": 1.0,
+    "rate_scale": 1.0,
+    "simulation_space": "world",
+    "materials": [
+        {
+            "id": "ember_glow",
+            "name": "Ember Glow",
+            "kind": "texture",
+            "texture": "assets/textures/glow.png",
+            "role": "color",
+            "emissive_intensity": 3.0,
+            "tint": [1.6, 0.55, 0.15, 1.0]
+        }
+    ],
+    "emitters": [
+        {
+            "id": "embers",
+            "name": "Rising Embers",
+            "enabled": true,
+            "material": "ember_glow",
+            "start_delay": 0.0,
+            "duration": 2.5,
+            "capacity": 192,
+            "atlas_frame": 0,
+            "modules": [
+                {
+                    "id": "emit",
+                    "type": "spawn_rate",
+                    "rate": 55.0
+                },
+                {
+                    "id": "origin",
+                    "type": "initial_position",
+                    "min": [-0.9, -0.4, 0.0],
+                    "max": [0.9, 0.4, 0.2]
+                },
+                {
+                    "id": "rise",
+                    "type": "initial_velocity",
+                    "min": [-0.2, -0.15, 0.9],
+                    "max": [0.2, 0.15, 2.1]
+                },
+                {
+                    "id": "life",
+                    "type": "lifetime",
+                    "min": 1.1,
+                    "max": 2.1
+                },
+                {
+                    "id": "buoyancy",
+                    "type": "gravity",
+                    "acceleration": [0.15, 0.0, -1.15]
+                },
+                {
+                    "id": "drag",
+                    "type": "drag",
+                    "coefficient": 0.35
+                },
+                {
+                    "id": "spin",
+                    "type": "angular_velocity",
+                    "radians_per_second": 1.2
+                },
+                {
+                    "id": "size",
+                    "type": "size_over_life",
+                    "start": 0.28,
+                    "end": 0.08,
+                    "aspect": 0.6
+                },
+                {
+                    "id": "color",
+                    "type": "color_over_life",
+                    "colors": [
+                        [4.0, 1.8, 0.45, 0.0],
+                        [3.2, 1.1, 0.25, 0.95],
+                        [1.6, 0.3, 0.08, 0.75],
+                        [0.4, 0.05, 0.01, 0.0]
+                    ]
+                }
+            ]
+        },
+        {
+            "id": "heat_core",
+            "name": "Heat Core",
+            "enabled": true,
+            "material": "procedural",
+            "start_delay": 0.0,
+            "duration": 2.5,
+            "capacity": 48,
+            "atlas_frame": 0,
+            "modules": [
+                {
+                    "id": "emit",
+                    "type": "spawn_rate",
+                    "rate": 14.0
+                },
+                {
+                    "id": "origin",
+                    "type": "initial_position",
+                    "min": [-0.25, -0.2, 0.05],
+                    "max": [0.25, 0.2, 0.2]
+                },
+                {
+                    "id": "rise",
+                    "type": "initial_velocity",
+                    "min": [-0.08, -0.08, 0.5],
+                    "max": [0.08, 0.08, 1.0]
+                },
+                {
+                    "id": "life",
+                    "type": "lifetime",
+                    "min": 0.7,
+                    "max": 1.2
+                },
+                {
+                    "id": "drag",
+                    "type": "drag",
+                    "coefficient": 0.8
+                },
+                {
+                    "id": "size",
+                    "type": "size_over_life",
+                    "start": 0.3,
+                    "end": 0.12,
+                    "aspect": 1.0
+                },
+                {
+                    "id": "color",
+                    "type": "color_over_life",
+                    "colors": [
+                        [2.4, 0.9, 0.3, 0.0],
+                        [2.6, 1.2, 0.4, 0.55],
+                        [1.0, 0.25, 0.1, 0.0]
+                    ]
+                }
+            ]
+        }
+    ],
+    "exposed_parameters": [
+        {
+            "id": "tempo",
+            "name": "Tempo",
+            "target": "time_scale",
+            "min_value": 0.0,
+            "max_value": 3.0
+        },
+        {
+            "id": "emission",
+            "name": "Emission Rate",
+            "target": "rate_scale",
+            "min_value": 0.0,
+            "max_value": 3.0
+        },
+        {
+            "id": "seed",
+            "name": "Random Seed",
+            "target": "seed"
+        }
+    ]
+}

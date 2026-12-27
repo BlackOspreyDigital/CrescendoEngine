@@ -1,0 +1,3 @@
+[Project]
+name = "Flux Asset Validation"
+startup_scene = "scene.json"
