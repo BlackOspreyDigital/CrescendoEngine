@@ -1,3 +1,4 @@
+#include <exception>
 #include <iostream>
 #include <string>
 #include <filesystem>
@@ -30,7 +31,7 @@ int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectF
 }
 
 int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectFactory,
-               const Crescendo::SpectraHostOptions& options) {
+               const Crescendo::SpectraHostOptions& options) try {
     // --- BOOT SEQUENCE ---
     std::cout << "========================================================\n";
     std::cout << " CRESCENDO SDK - SPECTRA EDITOR (v1.0)\n";
@@ -88,4 +89,7 @@ int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectF
     engine.Shutdown();
 
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << "[Spectra] " << error.what() << '\n';
+    return -1;
 }

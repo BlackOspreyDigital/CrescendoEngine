@@ -14,9 +14,9 @@ set(_stage "${_work}/stage")
 set(_install_prefix "${_work}/prefix")
 set(_prefix_orig "${_stage}${_install_prefix}")
 set(_prefix_relocated "${_work}/prefix-relocated")
-set(_consumer_dir "${_work}/consumer")
-set(_consumer_build "${_work}/consumer-build-original")
-set(_consumer_build_relocated "${_work}/consumer-build-relocated")
+set(_consumer_dir "${_work}/consumer project/src")
+set(_consumer_build "${_work}/consumer project/build-original")
+set(_consumer_build_relocated "${_work}/consumer project/build-relocated")
 
 set(_forbidden_paths
     "${SDK_SOURCE_DIR}"
@@ -318,11 +318,42 @@ foreach(host InstalledExternalHost InstalledSiblingHost)
     add_executable(\${host} src/main.cpp)
     target_link_libraries(\${host} PRIVATE Crescendo::SpectraHost)
     crescendo_add_runtime_resources(\${host})
+    crescendo_compile_project_shaders(\${host}
+        OUTPUT_DIRECTORY \"\${CMAKE_CURRENT_BINARY_DIR}/project shaders\"
+        SOURCES shaders/project.vert shaders/project.frag
+        INCLUDE_DIRECTORIES shaders/shared
+    )
     set_target_properties(\${host} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY \"\${CMAKE_BINARY_DIR}/runtime\"
     )
 endforeach()
 ")
+
+file(WRITE "${_consumer_dir}/shaders/shared/color.glsl" "#define PROJECT_COLOR 0.25\n")
+file(WRITE "${_consumer_dir}/shaders/project.vert" [=[
+#version 450
+layout(location = 0) in vec3 position;
+layout(location = 0) out vec2 coord;
+layout(push_constant) uniform ProjectDraw {
+    mat4 clipFromLocal;
+    uvec4 params[4];
+} draw;
+void main() {
+    gl_Position = draw.clipFromLocal * vec4(position, 1.0);
+    coord = position.xy;
+}
+]=])
+file(WRITE "${_consumer_dir}/shaders/project.frag" [=[
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#include "color.glsl"
+layout(location = 0) in vec2 coord;
+layout(location = 0) out vec4 color;
+void main() {
+    if (coord.x < 0.5) discard;
+    color = vec4(PROJECT_COLOR);
+}
+]=])
 
 file(WRITE "${_consumer_dir}/src/main.cpp" [=[
 #include <crescendo/SpectraHost.hpp>
@@ -387,6 +418,12 @@ function(_verify_consumer_outputs label build_dir prefix)
     _find_built_host("${build_dir}" _host)
     get_filename_component(_runtime "${_host}" DIRECTORY)
     _require_path("${_runtime}/InstalledSiblingHost")
+    foreach(_project_shader project.vert.spv project.frag.spv)
+        _require_path("${build_dir}/project shaders/${_project_shader}")
+        if (EXISTS "${_runtime}/shaders/${_project_shader}")
+            _fail("${label} staged a project shader as an SDK runtime resource")
+        endif()
+    endforeach()
     file(GLOB _shaders RELATIVE "${prefix}/share/crescendo" "${prefix}/share/crescendo/shaders/*.spv")
     foreach(_resource conf/engine_settings.toml ${_shaders})
         file(SHA256 "${prefix}/share/crescendo/${_resource}" _expected)
@@ -412,10 +449,18 @@ _verify_consumer_outputs("relocated installed consumer" "${_consumer_build_reloc
 _find_built_host("${_consumer_build_relocated}" _relocated_host)
 get_filename_component(_relocated_runtime "${_relocated_host}" DIRECTORY)
 file(REMOVE "${_relocated_runtime}/conf/engine_settings.toml" "${_relocated_runtime}/shaders/blade.frag.spv")
+# The project helper must also notice edits to an included file on a target-only build.
+set(_project_fragment "${_consumer_build_relocated}/project shaders/project.frag.spv")
+file(SHA256 "${_project_fragment}" _original_fragment_hash)
+file(WRITE "${_consumer_dir}/shaders/shared/color.glsl" "#define PROJECT_COLOR 0.75\n")
 _run_checked("relocated installed consumer rebuild"
     "${CMAKE_COMMAND}" --build "${_consumer_build_relocated}" --parallel 2 --target InstalledExternalHost
 )
 _verify_consumer_outputs("rebuilt relocated consumer" "${_consumer_build_relocated}" "${_prefix_relocated}")
+file(SHA256 "${_project_fragment}" _rebuilt_fragment_hash)
+if (_original_fragment_hash STREQUAL _rebuilt_fragment_hash)
+    _fail("An edit to a project shader include did not rebuild the installed consumer's shader")
+endif()
 
 file(READ "${_consumer_build_relocated}/compile_commands.json" _relocated_commands)
 string(FIND "${_relocated_commands}" "${_prefix_orig}" _old_prefix_pos)

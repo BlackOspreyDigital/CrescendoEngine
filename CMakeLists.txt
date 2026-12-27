@@ -69,6 +69,9 @@ else()
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(LUA REQUIRED IMPORTED_TARGET lua5.4>=5.4)
     find_package(Ktx REQUIRED)
+    find_package(SPIRV-Tools CONFIG REQUIRED)
+    find_package(SPIRV-Headers CONFIG REQUIRED)
+    include(cmake/CrescendoProjectShaders.cmake)
 endif()
 
 # Core Physics & Networking
@@ -210,7 +213,7 @@ list(FILTER CORE_SOURCES EXCLUDE REGEX "src/main.cpp")
 list(FILTER CORE_SOURCES EXCLUDE REGEX "/src/(servers/interface/|IO/SceneManager\\.cpp$)")
 
 if (EMSCRIPTEN)
-    list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/rendering/(RenderingServer|FullscreenPresentation)\\.cpp$")
+    list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/rendering/(RenderingServer|FullscreenPresentation|ProjectShaderValidation)\\.cpp$")
     list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/display/CrescendoWindowIcon\\.cpp$")
     
     # Lua WebAssembly compilation
@@ -283,7 +286,8 @@ else()
     endif()
     target_compile_options(CrescendoCore PRIVATE ${_crescendo_native_compile_options})
     target_link_libraries(CrescendoCore PUBLIC SDL2::SDL2 Vulkan::Vulkan glm::glm)
-    target_link_libraries(CrescendoCore PRIVATE PkgConfig::LUA KTX::ktx ${CMAKE_DL_LIBS})
+    target_link_libraries(CrescendoCore PRIVATE PkgConfig::LUA KTX::ktx SPIRV-Tools
+        $<BUILD_INTERFACE:SPIRV-Headers::SPIRV-Headers> ${CMAKE_DL_LIBS})
 
     # Embed the same icon we install for desktop shells so build-tree binaries
     # and relocated SDKs can set their window icon without a resource path.
@@ -535,6 +539,7 @@ if (NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_BINARY_DIR}/CrescendoConfig.cmake"
         "${CMAKE_CURRENT_BINARY_DIR}/CrescendoConfigVersion.cmake"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CrescendoRuntimeResources.cmake"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CrescendoProjectShaders.cmake"
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/CrescendoStageRuntimeResources.cmake"
         DESTINATION "${CRESCENDO_INSTALL_CMAKE_DIR}"
     )

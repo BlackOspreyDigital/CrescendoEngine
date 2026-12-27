@@ -42,6 +42,7 @@
 #include "IO/VirtualFileSystem.hpp"
 #include "servers/rendering/IRenderer.hpp"
 #include "servers/rendering/NativePresentation.hpp"
+#include "servers/rendering/ProjectShaderValidation.hpp"
 #include "servers/rendering/vulkan/VulkanUtils.hpp"
 
 namespace Crescendo {
@@ -65,6 +66,23 @@ namespace Crescendo {
         constexpr std::array<VkFormat, OPAQUE_COLOR_COUNT> SCENE_COLOR_FORMATS = {
             SCENE_COLOR_FORMAT, SCENE_NORMAL_FORMAT, SCENE_COLOR_FORMAT, SCENE_COLOR_FORMAT
         };
+
+        constexpr VkShaderStageFlags PROJECT_DRAW_STAGES = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+        static_assert(ProjectMaxTextures == ProjectTextureSlotCount);
+        bool isKtxTexture(const std::string& path) {
+            return path.size() >= 5 && path.compare(path.size() - 5, 5, ".ktx2") == 0;
+        }
+
+        std::string materialTextureKey(const std::string& path, MaterialTextureRole role) {
+            const auto* suffix = role == MaterialTextureRole::Color ? "#srgb" :
+                role == MaterialTextureRole::Normal && !isKtxTexture(path) ? "#normal" : "#linear";
+            return VirtualFileSystem::Get().CacheIdentity(path, suffix);
+        }
+        struct ProjectDrawPush {
+            glm::mat4 clipFromLocal;
+            ProjectParameters parameters;
+        };
+        static_assert(offsetof(ProjectDrawPush, parameters) == 64 && sizeof(ProjectDrawPush) == 128);
 
         VkPipelineRenderingCreateInfo makeScenePipelineRenderingInfo(
             uint32_t colorCount = FORWARD_COLOR_COUNT, bool depth = true) {
@@ -946,7 +964,9 @@ namespace Crescendo {
             }
             const VkSampler previous = materialSampler;
             materialSampler = replacement;
+            finishProjectSubmissions();
             updateMaterialTextureDescriptors(mainRenderView.frames.sceneDescriptorSets);
+            updateProjectMaterialDescriptors();
             invalidateMaterialSphere();
             vkDestroySampler(device, previous, nullptr);
         }
@@ -1112,6 +1132,20 @@ namespace Crescendo {
             return false;
         }
 
+        // =========================================================
+        // 4. PROJECT MATERIAL LAYOUT (Set 0)
+        // =========================================================
+        std::array<VkDescriptorSetLayoutBinding, ProjectMaxTextures> projectBindings{};
+        for (uint32_t i = 0; i < projectBindings.size(); ++i) {
+            projectBindings[i] = {i, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, PROJECT_DRAW_STAGES, nullptr};
+        }
+        VkDescriptorSetLayoutCreateInfo projectLayoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        projectLayoutInfo.bindingCount = static_cast<uint32_t>(projectBindings.size());
+        projectLayoutInfo.pBindings = projectBindings.data();
+        if (vkCreateDescriptorSetLayout(device, &projectLayoutInfo, nullptr, &projectDescriptorSetLayout) != VK_SUCCESS) {
+            return false;
+        }
+
         return true;
     }
 
@@ -1123,9 +1157,9 @@ namespace Crescendo {
        poolSizes[0].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
        poolSizes[0].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT * 10);
 
-       // 2. Combined Image Samplers (Textures)
+       // 2. Combined Image Samplers (Engine textures)
        poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-       poolSizes[1].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT * (MAX_TEXTURES + 10) + 100); 
+       poolSizes[1].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT * (MAX_TEXTURES + 10) + 100);
 
        // 3. Storage Buffers (Entity Data)
        poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1139,13 +1173,22 @@ namespace Crescendo {
        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
        poolInfo.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
        poolInfo.pPoolSizes = poolSizes.data();
-       poolInfo.maxSets = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT * 5 + 50); 
+       poolInfo.maxSets = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT * 5 + 50);
        poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
 
        if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool) != VK_SUCCESS) {
            return false;
        }
-       return true;
+
+       // One live set per material plus at most one old set per submitted
+       // frame that referenced it. Project allocation cannot starve engine sets.
+       constexpr uint32_t projectSets = MAX_PROJECT_MATERIALS * (MAX_FRAMES_IN_FLIGHT + 1);
+       constexpr VkDescriptorPoolSize projectSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+           projectSets * static_cast<uint32_t>(ProjectMaxTextures)};
+       poolInfo.maxSets = projectSets;
+       poolInfo.poolSizeCount = 1;
+       poolInfo.pPoolSizes = &projectSize;
+       return vkCreateDescriptorPool(device, &poolInfo, nullptr, &projectDescriptorPool) == VK_SUCCESS;
     }
 
     bool RenderingServer::createViewFrameResources(
@@ -1508,27 +1551,30 @@ namespace Crescendo {
     }
 
     int RenderingServer::acquireMaterialTexture(const std::string& path, MaterialTextureRole role) {
-        auto& vfs = VirtualFileSystem::Get();
-        const bool srgb = role == MaterialTextureRole::Color;
-        const bool authored = path.size() >= 5 && path.compare(path.size() - 5, 5, ".ktx2") == 0;
-        const auto* suffix = srgb ? "#srgb" : role == MaterialTextureRole::Normal && !authored ? "#normal" : "#linear";
-        const std::string key = vfs.CacheIdentity(path, suffix);
+        const auto key = materialTextureKey(path, role);
         if (key.empty()) return 0;
         if (const auto cached = cache.textures.find(key); cached != cache.textures.end()) return cached->second;
         if (textureMap.size() + 1 >= MAX_TEXTURES) return 0;
-        const auto bytes = vfs.ReadFile(path);
-        if (bytes.empty()) return 0;
-        if (authored) {
-            auto image = KtxLoader::loadTexture(*this, path, bytes.data(), bytes.size());
-            const bool textureIsSrgb = image.format == VK_FORMAT_R8G8B8A8_SRGB || image.format == VK_FORMAT_BC7_SRGB_BLOCK;
-            return textureIsSrgb == srgb ? registerTexture(key, std::move(image)) : 0;
+        return registerTexture(key, loadMaterialTexture(path, role, nullptr));
+    }
+
+    VulkanImage RenderingServer::loadMaterialTexture(const std::string& path, MaterialTextureRole role, std::string* error) {
+        const auto bytes = VirtualFileSystem::Get().ReadFile(path);
+        if (bytes.empty()) {
+            if (error) *error = "Texture not found or empty";
+            return {};
         }
+        if (isKtxTexture(path))
+            return KtxLoader::loadTexture(*this, path, bytes.data(), bytes.size(), role == MaterialTextureRole::Color, error);
 
         RawImageData data = ImageLoader::decodeStandardTexture(bytes.data(), bytes.size());
-        if (!data.pixels) return 0;
+        if (!data.pixels) {
+            if (error) *error = "Could not decode texture image";
+            return {};
+        }
         const auto releasePixels = [&data](RawImageData*) { data.free(); };
         const std::unique_ptr<RawImageData, decltype(releasePixels)> pixels(&data, releasePixels);
-        return registerTexture(key, uploadMaterialTexture(data.pixels, data.width, data.height, role));
+        return uploadMaterialTexture(data.pixels, data.width, data.height, role);
     }
 
     int RenderingServer::acquireKtxTexture(const std::string& key, const void* bytes, size_t size) {
@@ -1945,6 +1991,525 @@ namespace Crescendo {
         vkDestroyShaderModule(device, fragShaderModule, nullptr);
         vkDestroyShaderModule(device, vertShaderModule, nullptr);
         return result == VK_SUCCESS;
+    }
+
+    bool RenderingServer::ProjectShaderKey::operator<(const ProjectShaderKey& other) const {
+        if (vertexShader != other.vertexShader) return vertexShader < other.vertexShader;
+        if (fragmentShader != other.fragmentShader) return fragmentShader < other.fragmentShader;
+        if (blend != other.blend) return blend < other.blend;
+        if (cull != other.cull) return cull < other.cull;
+        if (depthTest != other.depthTest) return depthTest < other.depthTest;
+        return depthWrite < other.depthWrite;
+    }
+
+    bool RenderingServer::ProjectShaderKey::operator==(const ProjectShaderKey& other) const {
+        return vertexShader == other.vertexShader && fragmentShader == other.fragmentShader &&
+            blend == other.blend && cull == other.cull && depthTest == other.depthTest &&
+            depthWrite == other.depthWrite;
+    }
+
+    std::string RenderingServer::loadProjectShader(const std::string& path, std::vector<uint32_t>& code) {
+        constexpr std::size_t maxShaderBytes = 256 * 1024;
+        auto& vfs = VirtualFileSystem::Get();
+        const auto size = vfs.FileSize(path);
+        if (!size) return "Project shader not found: " + path;
+        if (*size < 5 * sizeof(uint32_t) || *size > maxShaderBytes || *size % sizeof(uint32_t))
+            return "Invalid SPIR-V byte size: " + path;
+        const auto bytes = vfs.ReadFile(path);
+        if (bytes.size() != *size) return "Could not read complete project shader: " + path;
+        code.resize(bytes.size() / sizeof(uint32_t));
+        std::memcpy(code.data(), bytes.data(), bytes.size());
+        return {};
+    }
+
+    bool RenderingServer::canonicalizeProjectTextures(std::array<ProjectTextureConfig, ProjectMaxTextures>& textures,
+        std::string& error) {
+        auto& vfs = VirtualFileSystem::Get();
+        for (std::size_t i = 0; i < textures.size(); ++i) {
+            auto& texture = textures[i];
+            if (texture.path.empty()) {
+                texture.role = MaterialTextureRole::Color;
+                continue;
+            }
+            if (texture.role != MaterialTextureRole::Color && texture.role != MaterialTextureRole::Data &&
+                texture.role != MaterialTextureRole::Normal) {
+                error = "Texture binding " + std::to_string(i) + " has an unknown texture role";
+                return false;
+            }
+            if (std::filesystem::path(texture.path).is_absolute()) {
+                error = "Texture binding " + std::to_string(i) + " requires a project-relative path: " + texture.path;
+                return false;
+            }
+            std::string referenceError;
+            auto canonical = vfs.CanonicalProjectReference(texture.path, &referenceError);
+            if (canonical.empty()) {
+                error = "Texture binding " + std::to_string(i) + " '" + texture.path + "': " + referenceError;
+                return false;
+            }
+            texture.path = std::move(canonical);
+        }
+        return true;
+    }
+
+    bool RenderingServer::acquireProjectTextures(
+        const std::array<ProjectTextureConfig, ProjectMaxTextures>& textures,
+        std::array<int, ProjectMaxTextures>& ids, std::string& error) {
+        // Stage only uncached images. A failed binding must not consume texture
+        // bank slots or change the cache identities of any earlier bindings.
+        struct PendingTexture {
+            std::string key;
+            VulkanImage image;
+        };
+        std::array<PendingTexture, ProjectMaxTextures> pending;
+        std::size_t pendingCount = 0;
+        const auto firstNewId = textureMap.size() + 1;
+        for (std::size_t i = 0; i < textures.size(); ++i) {
+            const auto& texture = textures[i];
+            if (texture.path.empty()) continue;
+            auto fail = [&](const std::string& reason) {
+                error = "Texture binding " + std::to_string(i) + " '" + texture.path + "': " + reason;
+                return false;
+            };
+            auto key = materialTextureKey(texture.path, texture.role);
+            if (key.empty()) return fail("Not a valid project resource");
+            if (const auto cached = cache.textures.find(key); cached != cache.textures.end()) {
+                ids[i] = cached->second;
+                continue;
+            }
+            const auto end = pending.begin() + pendingCount;
+            const auto staged = std::find_if(pending.begin(), end, [&](const auto& entry) { return entry.key == key; });
+            if (staged != end) {
+                ids[i] = static_cast<int>(firstNewId + (staged - pending.begin()));
+                continue;
+            }
+            if (firstNewId + pendingCount >= MAX_TEXTURES)
+                return fail("Texture bank is full (" + std::to_string(MAX_TEXTURES - 1) + " asset slots)");
+            std::string diagnostic;
+            VulkanImage image;
+            try {
+                image = loadMaterialTexture(texture.path, texture.role, &diagnostic);
+            } catch (const std::runtime_error& e) {
+                return fail(e.what());
+            }
+            if (image.view == VK_NULL_HANDLE)
+                return fail(diagnostic.empty() ? "Could not upload texture image" : diagnostic);
+            ids[i] = static_cast<int>(firstNewId + pendingCount);
+            pending[pendingCount++] = {std::move(key), std::move(image)};
+        }
+        for (std::size_t i = 0; i < pendingCount; ++i)
+            registerTexture(pending[i].key, std::move(pending[i].image));
+        return true;
+    }
+
+    void RenderingServer::writeProjectDescriptorSet(VkDescriptorSet set,
+        const std::array<int, ProjectMaxTextures>& ids) {
+        if (set == VK_NULL_HANDLE) return;
+        std::array<VkDescriptorImageInfo, ProjectMaxTextures> images{};
+        std::array<VkWriteDescriptorSet, ProjectMaxTextures> writes{};
+        for (std::size_t i = 0; i < ProjectMaxTextures; ++i) {
+            const int id = ids[i];
+            const VkImageView view = id > 0 && static_cast<std::size_t>(id) < textureBank.size() &&
+                textureBank[id].image.view != VK_NULL_HANDLE ? textureBank[id].image.view : textureImage.view;
+            images[i] = {materialSampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = set;
+            writes[i].dstBinding = static_cast<uint32_t>(i);
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[i].descriptorCount = 1;
+            writes[i].pImageInfo = &images[i];
+        }
+        vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
+    }
+
+    VkDescriptorSet RenderingServer::allocateProjectDescriptorSet(std::string& error) {
+        VkDescriptorSetAllocateInfo alloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        alloc.descriptorPool = projectDescriptorPool;
+        alloc.descriptorSetCount = 1;
+        alloc.pSetLayouts = &projectDescriptorSetLayout;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        const VkResult result = vkAllocateDescriptorSets(device, &alloc, &set);
+        if (result != VK_SUCCESS) {
+            error = "Could not allocate project material descriptor set (VkResult " + std::to_string(result) + ")";
+            return VK_NULL_HANDLE;
+        }
+        return set;
+    }
+
+    void RenderingServer::updateProjectMaterialDescriptors() {
+        for (auto& [id, material] : projectMaterials)
+            writeProjectDescriptorSet(material.descriptorSet, material.textureIds);
+    }
+
+    void RenderingServer::destroyRetiredProjectResource(const ProjectRetirement& retirement) {
+        if (retirement.pipeline != VK_NULL_HANDLE)
+            vkDestroyPipeline(device, retirement.pipeline, nullptr);
+        if (retirement.descriptorSet != VK_NULL_HANDLE)
+            vkFreeDescriptorSets(device, projectDescriptorPool, 1, &retirement.descriptorSet);
+    }
+
+    void RenderingServer::retireProjectResource(const ProjectRetirement& retirement) {
+        if (retirement.afterSerial <= completedSubmitSerial)
+            destroyRetiredProjectResource(retirement);
+        else
+            projectRetirements.push_back(retirement);
+    }
+
+    void RenderingServer::collectRetiredProjectResources() {
+        const auto end = std::remove_if(projectRetirements.begin(), projectRetirements.end(), [&](const auto& entry) {
+            if (entry.afterSerial > completedSubmitSerial) return false;
+            destroyRetiredProjectResource(entry);
+            return true;
+        });
+        projectRetirements.erase(end, projectRetirements.end());
+    }
+
+    void RenderingServer::finishProjectSubmissions() {
+        completedSubmitSerial = lastSubmitSerial;
+        collectRetiredProjectResources();
+    }
+
+    ProjectMaterialResult RenderingServer::RegisterProjectMaterial(const ProjectMaterialDesc& desc) {
+        if (device == VK_NULL_HANDLE) return {0, "Renderer not initialized"};
+        if (projectDescriptorPool == VK_NULL_HANDLE)
+            return {0, "Project texture descriptor pool is not initialized"};
+        if (desc.blend != ProjectBlend::Opaque && desc.blend != ProjectBlend::Alpha && desc.blend != ProjectBlend::Additive)
+            return {0, "Unknown project material blend state"};
+        if (desc.cull != ProjectCull::None && desc.cull != ProjectCull::Front && desc.cull != ProjectCull::Back)
+            return {0, "Unknown project material cull state"};
+        if (desc.depthWrite && (!desc.depthTest || desc.blend != ProjectBlend::Opaque))
+            return {0, "Depth writes require an opaque material with depth testing enabled"};
+
+        auto& vfs = VirtualFileSystem::Get();
+        ProjectMaterialDesc canonical = desc;
+        std::string error;
+        for (auto* path : {&canonical.vertexShader, &canonical.fragmentShader}) {
+            if (std::filesystem::path(*path).is_absolute())
+                return {0, "Project graphics stages require project-relative paths: " + *path};
+            auto reference = vfs.CanonicalProjectReference(*path, &error);
+            if (reference.empty()) return {0, "Shader '" + *path + "': " + error};
+            *path = std::move(reference);
+        }
+        if (!canonicalizeProjectTextures(canonical.textures, error)) return {0, error};
+
+        const auto sameMaterial = [](const ProjectMaterialDesc& a, const ProjectMaterialDesc& b) {
+            if (a.vertexShader != b.vertexShader || a.fragmentShader != b.fragmentShader ||
+                a.blend != b.blend || a.cull != b.cull || a.depthTest != b.depthTest || a.depthWrite != b.depthWrite)
+                return false;
+            for (std::size_t i = 0; i < a.textures.size(); ++i) {
+                if (a.textures[i].path != b.textures[i].path || a.textures[i].role != b.textures[i].role)
+                    return false;
+            }
+            return true;
+        };
+        ProjectMaterialId match = 0;
+        for (const auto& [id, registered] : projectMaterials) {
+            if (sameMaterial(registered.desc, canonical) && (!match || id < match))
+                match = id;
+        }
+        if (match) {
+            if (!projectMaterials.at(match).program->pipelines.count(msaaSamples))
+                return {0, "Registered shader has no compatible pipeline for the current sample count"};
+            return {match, {}};
+        }
+        if (projectMaterials.size() >= MAX_PROJECT_MATERIALS)
+            return {0, "Project material limit reached (" + std::to_string(MAX_PROJECT_MATERIALS) + ")"};
+
+        ProjectShaderKey key;
+        key.vertexShader = canonical.vertexShader;
+        key.fragmentShader = canonical.fragmentShader;
+        key.blend = canonical.blend;
+        key.cull = canonical.cull;
+        key.depthTest = canonical.depthTest;
+        key.depthWrite = canonical.depthWrite;
+
+        auto programIt = projectPrograms.find(key);
+        const bool insertedProgram = programIt == projectPrograms.end();
+        if (insertedProgram) {
+            ProjectProgram program;
+            program.key = key;
+            if (auto diagnostic = loadProjectShader(key.vertexShader, program.vertex); !diagnostic.empty())
+                return {0, std::move(diagnostic)};
+            if (auto diagnostic = loadProjectShader(key.fragmentShader, program.fragment); !diagnostic.empty())
+                return {0, std::move(diagnostic)};
+            ProjectGraphicsInterface interface;
+            if (auto diagnostic = ValidateProjectGraphics(program.vertex, program.fragment, &interface); !diagnostic.empty())
+                return {0, key.vertexShader + " + " + key.fragmentShader + ": " + diagnostic};
+            program.usesUV = interface.usesUV;
+            program.textureBindings = interface.textureBindings;
+            programIt = projectPrograms.emplace(key, std::move(program)).first;
+        }
+
+        auto ensureLayout = [&]() -> std::string {
+            if (projectMaterialLayout != VK_NULL_HANDLE) return {};
+            const VkPushConstantRange range{PROJECT_DRAW_STAGES, 0, sizeof(ProjectDrawPush)};
+            const VkDescriptorSetLayout setLayouts[] = { projectDescriptorSetLayout };
+            VkPipelineLayoutCreateInfo layout{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+            layout.setLayoutCount = 1;
+            layout.pSetLayouts = setLayouts;
+            layout.pushConstantRangeCount = 1;
+            layout.pPushConstantRanges = &range;
+            const auto result = vkCreatePipelineLayout(device, &layout, nullptr, &projectMaterialLayout);
+            if (result != VK_SUCCESS)
+                return "Could not create project shader layout (VkResult " + std::to_string(result) + ")";
+            return {};
+        };
+        auto discardUnusedProgram = [&]() {
+            if (!insertedProgram || projectPrograms.find(key) == projectPrograms.end()) return;
+            for (const auto& [samples, pipeline] : projectPrograms.at(key).pipelines)
+                vkDestroyPipeline(device, pipeline, nullptr);
+            projectPrograms.erase(key);
+        };
+        if (auto diagnostic = ensureLayout(); !diagnostic.empty()) {
+            discardUnusedProgram();
+            return {0, std::move(diagnostic)};
+        }
+        auto& program = programIt->second;
+        if (!program.pipelines.count(msaaSamples)) {
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            const auto result = createProjectPipelineVariant(program, msaaSamples, pipeline);
+            if (result != VK_SUCCESS) {
+                discardUnusedProgram();
+                return {0, "Could not create project shader pipeline (VkResult " + std::to_string(result) + "): " +
+                    key.vertexShader + " + " + key.fragmentShader};
+            }
+            program.pipelines.emplace(msaaSamples, pipeline);
+        }
+
+        const VkDescriptorSet descriptorSet = allocateProjectDescriptorSet(error);
+        if (descriptorSet == VK_NULL_HANDLE) {
+            discardUnusedProgram();
+            return {0, std::move(error)};
+        }
+        std::array<int, ProjectMaxTextures> textureIds{};
+        if (!acquireProjectTextures(canonical.textures, textureIds, error)) {
+            vkFreeDescriptorSets(device, projectDescriptorPool, 1, &descriptorSet);
+            discardUnusedProgram();
+            return {0, std::move(error)};
+        }
+        writeProjectDescriptorSet(descriptorSet, textureIds);
+
+        ProjectMaterial material;
+        material.desc = std::move(canonical);
+        material.textureIds = textureIds;
+        material.descriptorSet = descriptorSet;
+        material.program = &program;
+        const ProjectMaterialId id = nextProjectMaterial++;
+        projectMaterials.emplace(id, std::move(material));
+        return {id, {}};
+    }
+
+    VkResult RenderingServer::createProjectPipelineVariant(const ProjectProgram& program,
+        VkSampleCountFlagBits samples, VkPipeline& pipeline) {
+        pipeline = VK_NULL_HANDLE;
+        if (projectMaterialLayout == VK_NULL_HANDLE) return VK_ERROR_INITIALIZATION_FAILED;
+        const bool opaque = program.key.blend == ProjectBlend::Opaque;
+        const auto vertex = createShaderModule(program.vertex);
+        if (vertex == VK_NULL_HANDLE) return VK_ERROR_INITIALIZATION_FAILED;
+        const auto fragment = createShaderModule(program.fragment);
+        if (fragment == VK_NULL_HANDLE) {
+            vkDestroyShaderModule(device, vertex, nullptr);
+            return VK_ERROR_INITIALIZATION_FAILED;
+        }
+        const VkPipelineShaderStageCreateInfo stages[] = {
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, vertex, "main"},
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, fragment, "main"}
+        };
+
+        const auto binding = Vertex::getBindingDescription();
+        const auto engineAttributes = Vertex::getAttributeDescriptions();
+        const VkVertexInputAttributeDescription attributes[] = {engineAttributes[0], engineAttributes[3]};
+        VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vertexInput.vertexBindingDescriptionCount = 1;
+        vertexInput.pVertexBindingDescriptions = &binding;
+        vertexInput.vertexAttributeDescriptionCount = program.usesUV ? 2u : 1u;
+        vertexInput.pVertexAttributeDescriptions = attributes;
+
+        VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        viewport.viewportCount = viewport.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        raster.polygonMode = VK_POLYGON_MODE_FILL;
+        raster.cullMode = program.key.cull == ProjectCull::Back ? VK_CULL_MODE_BACK_BIT :
+            program.key.cull == ProjectCull::Front ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE;
+        raster.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        raster.lineWidth = 1.0f;
+
+        VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        multisample.rasterizationSamples = samples;
+        VkPipelineDepthStencilStateCreateInfo depth{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        depth.depthTestEnable = program.key.depthTest;
+        depth.depthWriteEnable = program.key.depthWrite;
+        depth.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+
+        VkPipelineColorBlendAttachmentState attachments[OPAQUE_COLOR_COUNT]{};
+        auto& color = attachments[0]; // Custom shaders never write stock PBR outputs.
+        color.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        color.blendEnable = !opaque;
+        color.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        const bool additive = program.key.blend == ProjectBlend::Additive;
+        color.dstColorBlendFactor = additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        color.colorBlendOp = VK_BLEND_OP_ADD;
+        color.srcAlphaBlendFactor = additive ? VK_BLEND_FACTOR_ZERO : VK_BLEND_FACTOR_ONE;
+        color.dstAlphaBlendFactor = additive ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        color.alphaBlendOp = VK_BLEND_OP_ADD;
+        VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        blend.attachmentCount = opaque ? OPAQUE_COLOR_COUNT : FORWARD_COLOR_COUNT;
+        blend.pAttachments = attachments;
+        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_FRONT_FACE};
+        VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dynamic.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
+        dynamic.pDynamicStates = dynamicStates.data();
+
+        auto renderingInfo = makeScenePipelineRenderingInfo(blend.attachmentCount);
+        VkGraphicsPipelineCreateInfo createInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        createInfo.pNext = &renderingInfo;
+        createInfo.stageCount = static_cast<uint32_t>(std::size(stages));
+        createInfo.pStages = stages;
+        createInfo.pVertexInputState = &vertexInput;
+        createInfo.pInputAssemblyState = &assembly;
+        createInfo.pViewportState = &viewport;
+        createInfo.pRasterizationState = &raster;
+        createInfo.pMultisampleState = &multisample;
+        createInfo.pDepthStencilState = &depth;
+        createInfo.pColorBlendState = &blend;
+        createInfo.pDynamicState = &dynamic;
+        createInfo.layout = projectMaterialLayout;
+
+        VkPipeline handle = VK_NULL_HANDLE;
+        const auto result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &createInfo, nullptr, &handle);
+        vkDestroyShaderModule(device, fragment, nullptr);
+        vkDestroyShaderModule(device, vertex, nullptr);
+        if (result == VK_SUCCESS)
+            pipeline = handle;
+        else if (handle != VK_NULL_HANDLE)
+            vkDestroyPipeline(device, handle, nullptr);
+        return result;
+    }
+
+    ProjectShaderReloadResult RenderingServer::ReloadProjectMaterials() {
+        ProjectShaderReloadResult result;
+        if (device == VK_NULL_HANDLE) {
+            result.error = "Renderer not initialized";
+            return result;
+        }
+        if (projectPrograms.empty()) {
+            result.error = "No project materials are registered";
+            return result;
+        }
+        if (projectMaterialLayout == VK_NULL_HANDLE) {
+            result.error = "Project shader layout is not initialized";
+            return result;
+        }
+        for (auto& [key, program] : projectPrograms) {
+            ProjectProgram replacement;
+            replacement.key = key;
+            std::string diagnostic = loadProjectShader(key.vertexShader, replacement.vertex);
+            if (diagnostic.empty())
+                diagnostic = loadProjectShader(key.fragmentShader, replacement.fragment);
+            if (diagnostic.empty()) {
+                ProjectGraphicsInterface interface;
+                diagnostic = ValidateProjectGraphics(replacement.vertex, replacement.fragment, &interface);
+                if (diagnostic.empty()) {
+                    replacement.usesUV = interface.usesUV;
+                    replacement.textureBindings = interface.textureBindings;
+                }
+            }
+            std::map<VkSampleCountFlagBits, VkPipeline> variants;
+            if (diagnostic.empty()) {
+                std::set<VkSampleCountFlagBits> sampleCounts;
+                for (const auto& [samples, pipeline] : program.pipelines)
+                    sampleCounts.insert(samples);
+                sampleCounts.insert(msaaSamples);
+                for (const auto samples : sampleCounts) {
+                    VkPipeline pipeline = VK_NULL_HANDLE;
+                    const auto created = createProjectPipelineVariant(replacement, samples, pipeline);
+                    if (created != VK_SUCCESS) {
+                        diagnostic = "Could not create " + std::to_string(static_cast<unsigned>(samples)) +
+                            "x MSAA pipeline (VkResult " + std::to_string(created) + ")";
+                        break;
+                    }
+                    variants.emplace(samples, pipeline);
+                }
+            }
+            if (!diagnostic.empty()) {
+                for (const auto& [samples, pipeline] : variants)
+                    vkDestroyPipeline(device, pipeline, nullptr);
+                result.failed++;
+                if (!result.error.empty()) result.error += "; ";
+                result.error += key.fragmentShader + ": " + diagnostic;
+                continue;
+            }
+            for (const auto& [samples, pipeline] : program.pipelines)
+                retireProjectResource({program.lastUsedSerial, pipeline, VK_NULL_HANDLE});
+            program.lastUsedSerial = 0;
+            program.vertex = std::move(replacement.vertex);
+            program.fragment = std::move(replacement.fragment);
+            program.usesUV = replacement.usesUV;
+            program.textureBindings = replacement.textureBindings;
+            program.pipelines = std::move(variants);
+            result.reloaded++;
+        }
+        if (result.reloaded == 0 && result.failed == 0)
+            result.error = "No project materials were reloaded";
+        return result;
+    }
+
+    ProjectMaterialResult RenderingServer::UpdateProjectMaterialTextures(ProjectMaterialId materialId,
+        const std::array<ProjectTextureConfig, ProjectMaxTextures>& textures) {
+        if (device == VK_NULL_HANDLE) return {0, "Renderer not initialized"};
+        const auto it = projectMaterials.find(materialId);
+        if (it == projectMaterials.end())
+            return {0, "Unknown project material " + std::to_string(materialId)};
+        auto canonical = textures;
+        std::string error;
+        if (!canonicalizeProjectTextures(canonical, error)) return {0, std::move(error)};
+        bool unchanged = true;
+        for (std::size_t i = 0; i < canonical.size(); ++i) {
+            if (it->second.desc.textures[i].path != canonical[i].path ||
+                it->second.desc.textures[i].role != canonical[i].role) {
+                unchanged = false;
+                break;
+            }
+        }
+        if (unchanged) return {materialId, {}};
+
+        auto& material = it->second;
+        const bool inFlight = material.descriptorLastUsedSerial > completedSubmitSerial;
+        const VkDescriptorSet descriptorSet = inFlight ? allocateProjectDescriptorSet(error) : material.descriptorSet;
+        if (descriptorSet == VK_NULL_HANDLE) return {0, std::move(error)};
+
+        std::array<int, ProjectMaxTextures> textureIds{};
+        if (!acquireProjectTextures(canonical, textureIds, error)) {
+            if (inFlight) vkFreeDescriptorSets(device, projectDescriptorPool, 1, &descriptorSet);
+            return {0, std::move(error)};
+        }
+
+        writeProjectDescriptorSet(descriptorSet, textureIds);
+        if (inFlight)
+            retireProjectResource({material.descriptorLastUsedSerial, VK_NULL_HANDLE, material.descriptorSet});
+        material.desc.textures = std::move(canonical);
+        material.textureIds = textureIds;
+        material.descriptorSet = descriptorSet;
+        material.descriptorLastUsedSerial = 0;
+        return {materialId, {}};
+    }
+
+    void RenderingServer::destroyProjectMaterials() {
+        finishProjectSubmissions();
+        if (projectDescriptorPool != VK_NULL_HANDLE)
+            vkResetDescriptorPool(device, projectDescriptorPool, 0);
+        projectMaterials.clear();
+        for (const auto& [key, program] : projectPrograms) {
+            for (const auto& [samples, pipeline] : program.pipelines)
+                vkDestroyPipeline(device, pipeline, nullptr);
+        }
+        projectPrograms.clear();
+        projectOpaqueDraws.clear();
+        if (projectMaterialLayout != VK_NULL_HANDLE) {
+            vkDestroyPipelineLayout(device, projectMaterialLayout, nullptr);
+            projectMaterialLayout = VK_NULL_HANDLE;
+        }
     }
 
     bool RenderingServer::createFoliagePipelines() {
@@ -3640,14 +4205,24 @@ namespace Crescendo {
         if (extent.width != targets.extent.width || extent.height != targets.extent.height) {
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
-                vkDeviceWaitIdle(device);
+                if (vkDeviceWaitIdle(device) != VK_SUCCESS)
+                    throw std::runtime_error("Failed to wait for Vulkan before resizing the viewport");
+                finishProjectSubmissions();
             }
             if (!rebuildViewportTargets(extent)) {
                 throw std::runtime_error("Failed to resize the 3D viewport");
             }
         }
 
-        vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
+        const uint64_t previousSubmit = frameSubmitSerials[currentFrame];
+        if (previousSubmit > completedSubmitSerial) {
+            if (vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+                throw std::runtime_error("Failed to wait for the current frame fence");
+            // The fence's signal scope covers prior submissions on this graphics queue.
+            completedSubmitSerial = previousSubmit;
+            collectRetiredProjectResources();
+        }
+        const uint64_t drawSerial = lastSubmitSerial + 1;
 
         uint32_t imageIndex;
         VkResult result = vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphores[currentFrame], VK_NULL_HANDLE, &imageIndex);
@@ -3665,8 +4240,8 @@ namespace Crescendo {
         const auto debugView = renderSettings.lightingDebugView;
         const bool lightingDebug = debugView != LightingDebugView::Off;
         const bool useSSR = !lightingDebug && renderSettings.enableSSR;
-        vkResetFences(device, 1, &inFlightFences[currentFrame]);
-        vkResetCommandBuffer(commandBuffers[currentFrame], 0);
+        if (vkResetCommandBuffer(commandBuffers[currentFrame], 0) != VK_SUCCESS)
+            throw std::runtime_error("Failed to reset the current frame command buffer");
 
         // =========================================================================
         // PHASE 0: MODULAR SYSTEM UPDATES & SSBO UPLOAD
@@ -3690,10 +4265,23 @@ namespace Crescendo {
         const glm::dvec3 cameraWorldPos = camera.Position;
         const glm::dvec3 viewDirection(camera.Front);
         std::vector<CBaseEntity*> opaqueList;
+        projectOpaqueDraws.clear();
         std::vector<std::pair<double, CBaseEntity*>> transparentList;
 
         const auto collectEntity = [&](CBaseEntity* ent) {
             if (!ent) return;
+            if (ent->projectMaterial) {
+                if (lightingDebug || !ent->visible || ent->alpha <= 0.0f ||
+                    static_cast<size_t>(ent->modelIndex) >= meshes.size()) return;
+                const auto material = projectMaterials.find(ent->projectMaterial->material);
+                if (material == projectMaterials.end() || !material->second.program ||
+                    !material->second.program->pipelines.count(msaaSamples)) return;
+                if (material->second.desc.blend == ProjectBlend::Opaque)
+                    projectOpaqueDraws.push_back(ent);
+                else
+                    transparentList.emplace_back(glm::dot(ent->origin - cameraWorldPos, viewDirection), ent);
+                return;
+            }
 
             // Light collection is independent of the draw list and the mesh SSBO limit.
             if (ent->className == "light_probe") {
@@ -3849,7 +4437,8 @@ namespace Crescendo {
         // RENDER COMMANDS
         // ---------------------------------------------------------
         VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        vkBeginCommandBuffer(commandBuffers[currentFrame], &beginInfo);
+        if (vkBeginCommandBuffer(commandBuffers[currentFrame], &beginInfo) != VK_SUCCESS)
+            throw std::runtime_error("Failed to begin the current frame command buffer");
 
         float aspectRatio = 1.0f;
         const glm::vec2 viewportSize = presentation ? presentation->GetViewportSize()
@@ -4281,6 +4870,39 @@ namespace Crescendo {
                 vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
             };
 
+            VkPipeline boundProjectPipeline = VK_NULL_HANDLE;
+            const auto drawProject = [&](const CBaseEntity& ent) {
+                const auto& mesh = meshes[ent.modelIndex];
+                if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) return;
+                const auto& binding = *ent.projectMaterial;
+                auto& material = projectMaterials.at(binding.material);
+                const auto pipeline = material.program->pipelines.at(msaaSamples);
+                material.descriptorLastUsedSerial = drawSerial;
+                material.program->lastUsedSerial = drawSerial;
+                const auto cmd = commandBuffers[currentFrame];
+                if (pipeline != boundProjectPipeline) {
+                    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                    boundProjectPipeline = pipeline;
+                }
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, projectMaterialLayout,
+                    0, 1, &material.descriptorSet, 0, nullptr);
+                const bool mirrored = ent.scale.x * ent.scale.y * ent.scale.z < 0.0f;
+                vkCmdSetFrontFace(cmd, mirrored ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+                constexpr VkDeviceSize offset = 0;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &mesh.vertexBuffer.handle, &offset);
+                vkCmdBindIndexBuffer(cmd, mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
+                glm::mat4 model = glm::mat4_cast(ent.Rotation());
+                for (int i = 0; i < 3; ++i) model[i] *= ent.scale[i];
+                model[3] = glm::vec4(glm::vec3(ent.origin - cameraWorldPos), 1.0f);
+                const ProjectDrawPush push{vp * model, binding.parameters};
+                vkCmdPushConstants(cmd, projectMaterialLayout, PROJECT_DRAW_STAGES, 0, sizeof(push), &push);
+                vkCmdDrawIndexed(cmd, mesh.indexCount, 1, 0, 0, 0);
+            };
+
+            // Custom opaque shaders write color/depth first. Stock materials
+            // behind them must not populate the auxiliary PBR attachments.
+            for (const auto* ent : projectOpaqueDraws) drawProject(*ent);
+
             // -----------------------------------------------------------------
             // 1. DRAW OPAQUE & VOXEL TERRAIN
             // -----------------------------------------------------------------
@@ -4483,6 +5105,7 @@ namespace Crescendo {
             };
             bool transparentPassOpen = !lightingDebug && cloudCount > 0;
             bool materialPipelineBound = false;
+            boundProjectPipeline = VK_NULL_HANDLE;
             if (transparentPassOpen) {
                 beginTransparent();
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, cloudPipeline);
@@ -4499,6 +5122,15 @@ namespace Crescendo {
             // Keep foreground alpha blends and glass in the same back-to-front stream.
             for (const auto& entry : transparentList) {
                 auto* ent = entry.second;
+                if (ent->projectMaterial) {
+                    if (!transparentPassOpen) {
+                        beginTransparent();
+                        transparentPassOpen = true;
+                    }
+                    drawProject(*ent);
+                    materialPipelineBound = false;
+                    continue;
+                }
                 if (ent->alphaMode != CBaseEntity::AlphaMode::DepthBlend && !ent->fastGlass && ent->transmission > 0.0f) {
                     if (transparentPassOpen) {
                         endViewportRendering(cmd, targets, false);
@@ -4525,6 +5157,9 @@ namespace Crescendo {
                 }
                 if (!materialPipelineBound) {
                     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, transparentPipeline);
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout,
+                        0, 1, &sceneDescriptorSet, 0, nullptr);
+                    boundProjectPipeline = VK_NULL_HANDLE;
                     materialPipelineBound = true;
                 }
                 drawEntity(ent);
@@ -4535,7 +5170,7 @@ namespace Crescendo {
             std::vector<CBaseEntity*> waterList;
             if (!lightingDebug) {
                 for (auto* ent : scene->entities) {
-                    if (ent && ent->className == "prop_water") waterList.push_back(ent);
+                    if (ent && !ent->projectMaterial && ent->className == "prop_water") waterList.push_back(ent);
                 }
             }
 
@@ -4582,7 +5217,7 @@ namespace Crescendo {
 
             auto drawOutline = [&](auto& self, CBaseEntity* ent) -> void {
                 if (!ent) return; 
-                if (ent->modelIndex >= 0 && ent->modelIndex < meshes.size()) {
+                if (!ent->projectMaterial && ent->modelIndex >= 0 && ent->modelIndex < meshes.size()) {
                     MeshResource& mesh = meshes[ent->modelIndex];
                     if (mesh.vertexBuffer.handle != VK_NULL_HANDLE) {
                         VkBuffer vBuffers[] = { mesh.vertexBuffer.handle };
@@ -4700,9 +5335,12 @@ namespace Crescendo {
 
         { 
             std::lock_guard<std::mutex> lock(queueMutex);
-            if (vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFences[currentFrame]) != VK_SUCCESS) {
-                throw std::runtime_error("failed to submit draw command buffer!");
-            } 
+            if (vkResetFences(device, 1, &inFlightFences[currentFrame]) != VK_SUCCESS)
+                throw std::runtime_error("Failed to reset the current frame fence");
+            if (vkQueueSubmit(graphicsQueue, 1, &submitInfo, inFlightFences[currentFrame]) != VK_SUCCESS)
+                throw std::runtime_error("Failed to submit draw command buffer");
+            lastSubmitSerial = drawSerial;
+            frameSubmitSerials[currentFrame] = drawSerial;
         
             VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
             presentInfo.waitSemaphoreCount = 1;
@@ -4716,6 +5354,8 @@ namespace Crescendo {
     
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
             recreateSwapChain(window);
+        } else if (result != VK_SUCCESS) {
+            throw std::runtime_error("Failed to present the current frame");
         }
         currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
     }
@@ -4727,43 +5367,51 @@ namespace Crescendo {
         allocInfo.commandPool = commandPool;
         allocInfo.commandBufferCount = 1;
 
-        VkCommandBuffer commandBuffer;
-        vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer);
+        VkCommandBuffer commandBuffer = VK_NULL_HANDLE;
+        if (vkAllocateCommandBuffers(device, &allocInfo, &commandBuffer) != VK_SUCCESS)
+            throw std::runtime_error("Failed to allocate a one-time command buffer");
 
         VkCommandBufferBeginInfo beginInfo{};
         beginInfo.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         beginInfo.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-        vkBeginCommandBuffer(commandBuffer, &beginInfo);
+        if (vkBeginCommandBuffer(commandBuffer, &beginInfo) != VK_SUCCESS) {
+            vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+            throw std::runtime_error("Failed to begin a one-time command buffer");
+        }
         return commandBuffer;
     }
 
     void RenderingServer::endSingleTimeCommands(VkCommandBuffer commandBuffer) {
-        vkEndCommandBuffer(commandBuffer);
+        if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS) {
+            vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+            throw std::runtime_error("Failed to record a one-time command buffer");
+        }
 
         VkSubmitInfo submitInfo{};
         submitInfo.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         submitInfo.commandBufferCount = 1;
         submitInfo.pCommandBuffers = &commandBuffer;
 
-        // 1. Create a fence to track this specific submission
-        VkFenceCreateInfo fenceInfo{};
-        fenceInfo.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        VkFence fence;
-        vkCreateFence(device, &fenceInfo, nullptr, &fence);
-
-        {
-            // 2. Lock the mutex ONLY for the split-second queue submission
-            std::lock_guard<std::mutex> lock(queueMutex);
-            vkQueueSubmit(graphicsQueue, 1, &submitInfo, fence);
+        VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        VkFence fence = VK_NULL_HANDLE;
+        if (vkCreateFence(device, &fenceInfo, nullptr, &fence) != VK_SUCCESS) {
+            vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+            throw std::runtime_error("Failed to create a one-time submission fence");
         }
 
-        // 3. Wait on the fence (Does not block the queue, only blocks this thread)
-        vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX);
-
-        // 4. Cleanup
+        VkResult submitted;
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            submitted = vkQueueSubmit(graphicsQueue, 1, &submitInfo, fence);
+        }
+        // Never wait on a fence for a submission that was not queued.
+        const VkResult completed = submitted == VK_SUCCESS ?
+            vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) : submitted;
         vkDestroyFence(device, fence, nullptr);
         vkFreeCommandBuffers(device, commandPool, 1, &commandBuffer);
+        if (completed != VK_SUCCESS)
+            throw std::runtime_error("One-time Vulkan command failed (VkResult " + std::to_string(completed) + ")");
     }
 
     void RenderingServer::transitionImageLayout(VkCommandBuffer cmd, VkImage image, VkFormat format, VkImageLayout oldLayout, VkImageLayout newLayout, uint32_t mipLevels, uint32_t layerCount) {
@@ -4793,7 +5441,7 @@ namespace Crescendo {
             barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
             barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
             sourceStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-            destinationStage = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+            destinationStage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
 
         } else if (oldLayout == VK_IMAGE_LAYOUT_UNDEFINED && newLayout == VK_IMAGE_LAYOUT_GENERAL) {
             barrier.srcAccessMask = 0;
@@ -5761,7 +6409,8 @@ namespace Crescendo {
     void RenderingServer::WaitForGpuIdle() {
         if (device == VK_NULL_HANDLE) return;
         std::lock_guard<std::mutex> lock(queueMutex);
-        vkDeviceWaitIdle(device);
+        if (vkDeviceWaitIdle(device) == VK_SUCCESS)
+            finishProjectSubmissions();
     }
 
     void RenderingServer::clearImGuiTextureCache() {
@@ -5829,6 +6478,11 @@ namespace Crescendo {
         stats.meshEntries = meshes.size();
         stats.externalMaterialTextureEntries = cache.externalMaterialTextures.size();
         stats.imguiTextureEntries = imGuiTextureCache.size();
+        stats.projectMaterials = projectMaterials.size();
+        stats.projectPrograms = projectPrograms.size();
+        for (const auto& [key, program] : projectPrograms)
+            stats.projectPipelines += program.pipelines.size();
+        stats.retiredProjectResources = projectRetirements.size();
         stats.materialSphere = materialSphere != nullptr;
         stats.materialTexturePreview = materialTexturePreview != nullptr;
         stats.skyDefault = skyIsDefault;
@@ -5841,6 +6495,8 @@ namespace Crescendo {
             std::lock_guard<std::mutex> lock(queueMutex);
             vkDeviceWaitIdle(device);
         }
+
+        destroyProjectMaterials();
 
         if (presentation) presentation->ReleaseProjectResources();
         clearImGuiTextureCache();
@@ -5891,7 +6547,9 @@ namespace Crescendo {
 
         {
             std::lock_guard<std::mutex> lock(queueMutex);
-            vkDeviceWaitIdle(device);
+            if (vkDeviceWaitIdle(device) != VK_SUCCESS)
+                throw std::runtime_error("Failed to wait for Vulkan before recreating the swapchain");
+            finishProjectSubmissions();
         }
         const VkFormat oldFormat = swapChainImageFormat;
         const size_t oldCount = swapChainImages.size();
@@ -6038,7 +6696,9 @@ namespace Crescendo {
 
         {
             std::lock_guard<std::mutex> lock(queueMutex);
-            vkDeviceWaitIdle(device); // now protected  
+            if (vkDeviceWaitIdle(device) != VK_SUCCESS)
+                throw std::runtime_error("Failed to wait for Vulkan before rebuilding MSAA pipelines");
+            finishProjectSubmissions();
         }
 
         msaaSamples = newSamples;
@@ -6056,8 +6716,8 @@ namespace Crescendo {
         vkDestroyPipeline(device, ssrResolvePipeline, nullptr);
         ssrResolvePipeline = VK_NULL_HANDLE;
 
-        recreateSwapChain(window);
-
+        if (!rebuildViewportTargets(viewportRenderExtent(retroSettings)))
+            throw std::runtime_error("Failed to rebuild offscreen MSAA targets");
         if (!createSSRPipeline(true)) throw std::runtime_error("Failed to rebuild the MSAA SSR resolve pipeline");
         if (!createGraphicsPipeline()) throw std::runtime_error("Failed to rebuild the MSAA scene pipelines");
         createMaterialPipeline(false);
@@ -6065,6 +6725,17 @@ namespace Crescendo {
         createMaterialPipeline(true);
         createWaterPipeline();
         if (presentation) createOutlinePipeline();
+        for (auto& entry : projectPrograms) {
+            auto& program = entry.second;
+            if (program.pipelines.count(newSamples)) continue;
+            VkPipeline pipeline = VK_NULL_HANDLE;
+            const auto result = createProjectPipelineVariant(program, newSamples, pipeline);
+            if (result == VK_SUCCESS)
+                program.pipelines.emplace(newSamples, pipeline);
+            else
+                std::cerr << "[Project shaders] Could not build " << newSamples << "x MSAA pipeline for "
+                          << program.key.fragmentShader << " (VkResult " << result << ")\n";
+        }
 
         std::cout << "[Engine] MSAA successfully changed to " << newSamples << " samples." << std::endl;
     }
@@ -6082,6 +6753,8 @@ namespace Crescendo {
                 freeProceduralMeshCount = 0;
             }
 
+
+            destroyProjectMaterials();
 
             destroyPresentResources();
             clearImGuiTextureCache();
@@ -6127,6 +6800,10 @@ namespace Crescendo {
             if (computePipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device, computePipelineLayout, nullptr); computePipelineLayout = VK_NULL_HANDLE; }
             if (postProcessLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, postProcessLayout, nullptr);
             if (ssrDescriptorLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, ssrDescriptorLayout, nullptr);
+            if (projectDescriptorSetLayout != VK_NULL_HANDLE) {
+                vkDestroyDescriptorSetLayout(device, projectDescriptorSetLayout, nullptr);
+                projectDescriptorSetLayout = VK_NULL_HANDLE;
+            }
             if (computeDescriptorLayout != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device, computeDescriptorLayout, nullptr); computeDescriptorLayout = VK_NULL_HANDLE; }
             if (descriptorSetLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, descriptorSetLayout, nullptr);
             // 3. DESTROY SHADOWS
@@ -6179,6 +6856,10 @@ namespace Crescendo {
             if (nearestPresentationSampler != VK_NULL_HANDLE) vkDestroySampler(device, nearestPresentationSampler, nullptr);
             if (skySampler != VK_NULL_HANDLE) vkDestroySampler(device, skySampler, nullptr);
             if (descriptorPool != VK_NULL_HANDLE) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
+            if (projectDescriptorPool != VK_NULL_HANDLE) {
+                vkDestroyDescriptorPool(device, projectDescriptorPool, nullptr);
+                projectDescriptorPool = VK_NULL_HANDLE;
+            }
             
 
         

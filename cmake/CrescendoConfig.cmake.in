@@ -1,5 +1,9 @@
 @PACKAGE_INIT@
 
+# Nested package configs may overwrite PACKAGE_PREFIX_DIR before CMake 3.30.
+set(_crescendo_include "@PACKAGE_CMAKE_INSTALL_INCLUDEDIR@")
+set(_crescendo_resource_root "@PACKAGE_CMAKE_INSTALL_DATADIR@/crescendo")
+
 include(CMakeFindDependencyMacro)
 
 find_dependency(Threads)
@@ -9,43 +13,24 @@ find_dependency(glm)
 find_dependency(PkgConfig)
 pkg_check_modules(LUA REQUIRED IMPORTED_TARGET lua5.4>=5.4)
 find_dependency(Ktx)
+find_dependency(SPIRV-Tools CONFIG)
 
-set(_crescendo_prefix "${PACKAGE_PREFIX_DIR}")
-set(_crescendo_lib_root "${_crescendo_prefix}/@CMAKE_INSTALL_LIBDIR@/crescendo")
-set(_crescendo_include "${_crescendo_prefix}/@CMAKE_INSTALL_INCLUDEDIR@")
+include("${CMAKE_CURRENT_LIST_DIR}/CrescendoTargets.cmake")
 
-# Bundled libraries are installed under a configuration-specific directory.
-# Expose all installed configurations on each imported target so both
-# single-config and multi-config consumers select a matching library.
+# Bundled libraries are installed beside Core for every exported configuration,
+# including custom names and no-config builds. Mirror Core's configuration order.
 function(_crescendo_set_bundled_locations target filename)
-    set(_crescendo_found FALSE)
-    foreach(_crescendo_cfg Debug Release RelWithDebInfo MinSizeRel)
-        set(_crescendo_candidate "${_crescendo_lib_root}/${_crescendo_cfg}/${filename}")
-        if (EXISTS "${_crescendo_candidate}")
-            string(TOUPPER "${_crescendo_cfg}" _crescendo_cfg_upper)
-            set_property(TARGET ${target} APPEND PROPERTY IMPORTED_CONFIGURATIONS ${_crescendo_cfg_upper})
-            set_target_properties(${target} PROPERTIES
-                IMPORTED_LOCATION_${_crescendo_cfg_upper} "${_crescendo_candidate}"
-            )
-            set(_crescendo_found TRUE)
+    get_target_property(configs Crescendo::Core IMPORTED_CONFIGURATIONS)
+    foreach(config IN LISTS configs)
+        get_target_property(core Crescendo::Core IMPORTED_LOCATION_${config})
+        cmake_path(GET core PARENT_PATH directory)
+        set(library "${directory}/${filename}")
+        if (NOT EXISTS "${library}")
+            message(FATAL_ERROR "Crescendo package is missing the bundled ${config} library '${library}'.")
         endif()
+        set_property(TARGET ${target} APPEND PROPERTY IMPORTED_CONFIGURATIONS "${config}")
+        set_property(TARGET ${target} PROPERTY IMPORTED_LOCATION_${config} "${library}")
     endforeach()
-    if (NOT _crescendo_found)
-        set(_crescendo_candidate "${_crescendo_lib_root}/${filename}")
-        if (EXISTS "${_crescendo_candidate}")
-            set_property(TARGET ${target} APPEND PROPERTY IMPORTED_CONFIGURATIONS NOCONFIG)
-            set_target_properties(${target} PROPERTIES
-                IMPORTED_LOCATION_NOCONFIG "${_crescendo_candidate}"
-            )
-            set(_crescendo_found TRUE)
-        endif()
-    endif()
-    if (NOT _crescendo_found)
-        message(FATAL_ERROR
-            "Crescendo package is missing bundled library '${filename}' under '${_crescendo_lib_root}'. "
-            "Install the matching SDK configuration (Debug or Release) into this prefix."
-        )
-    endif()
 endfunction()
 
 if (NOT TARGET Crescendo::JoltLibrary)
@@ -74,9 +59,8 @@ if (NOT TARGET Crescendo::OzzAnimation)
     )
 endif()
 
-include("${CMAKE_CURRENT_LIST_DIR}/CrescendoTargets.cmake")
-
-set(CRESCENDO_INSTALLED_RESOURCE_DIR "${_crescendo_prefix}/@CMAKE_INSTALL_DATADIR@/crescendo")
+set(CRESCENDO_INSTALLED_RESOURCE_DIR "${_crescendo_resource_root}")
 include("${CMAKE_CURRENT_LIST_DIR}/CrescendoRuntimeResources.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/CrescendoProjectShaders.cmake")
 
 check_required_components(Crescendo)

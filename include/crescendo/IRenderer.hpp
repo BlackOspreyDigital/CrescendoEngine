@@ -3,6 +3,7 @@
 #include <crescendo/MaterialTextureRole.hpp>
 #include <crescendo/EngineState.hpp>
 #include <crescendo/Vertex.hpp>
+#include <crescendo/ProjectMaterial.hpp>
 #include <string>
 
 namespace Crescendo {
@@ -34,6 +35,23 @@ namespace Crescendo {
         // Releases project-owned caches, descriptors, textures and meshes while
         // preserving engine-owned defaults, shaders, pipelines and shared resources.
         virtual void ReleaseProjectResources() {}
+        // All project material operations run on the main/render thread before
+        // command recording. IDs are scoped to the active project and remain
+        // valid until ReleaseProjectResources() or renderer shutdown.
+        virtual ProjectMaterialResult RegisterProjectMaterial(const ProjectMaterialDesc&) {
+            return {0, "Project graphics materials are not supported by this renderer"};
+        }
+        // Re-reads and validates every registered shader program. Each program
+        // keeps its last working pipelines on failure; other programs can reload.
+        virtual ProjectShaderReloadResult ReloadProjectMaterials() {
+            return {0, 0, "Project shader reload is not supported by this renderer"};
+        }
+        // Replaces one material's texture bindings while preserving its ID and
+        // per-entity parameters. On failure the previous binding stays active.
+        virtual ProjectMaterialResult UpdateProjectMaterialTextures(
+            ProjectMaterialId, const std::array<ProjectTextureConfig, ProjectMaxTextures>&) {
+            return {0, "Project material textures are not supported by this renderer"};
+        }
         virtual int acquireMesh(const std::string& path, const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) = 0;
         virtual bool updateMesh(int meshID, const std::vector<Vertex>& vertices) { return false; }
         // On the render thread before draw recording, pass -1 to allocate or a live ID

@@ -1,3 +1,13 @@
+add_executable(crescendo_project_shader_validation_test
+    project_shader_validation_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/servers/rendering/ProjectShaderValidation.cpp
+)
+target_include_directories(crescendo_project_shader_validation_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_project_shader_validation_test PRIVATE cxx_std_17)
+target_link_libraries(crescendo_project_shader_validation_test PRIVATE SPIRV-Tools SPIRV-Headers::SPIRV-Headers)
+add_test(NAME crescendo_project_shader_validation_test COMMAND crescendo_project_shader_validation_test)
+set_tests_properties(crescendo_project_shader_validation_test PROPERTIES LABELS "unit")
+
 # Lightweight, display-independent VFS namespace tests.
 add_executable(crescendo_vfs_resource_test
     vfs_resource_test.cpp
@@ -186,6 +196,14 @@ if (CRESCENDO_BUILD_GPU_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}"
     )
     add_dependencies(crescendo_engine_lifecycle_test SpectraResources)
+    set(_project_shader_fixtures "${CMAKE_CURRENT_BINARY_DIR}/project_shader_fixtures")
+    crescendo_compile_project_shaders(crescendo_engine_lifecycle_test
+        OUTPUT_DIRECTORY "${_project_shader_fixtures}"
+        SOURCES fixtures/project_material.vert fixtures/project_material.frag
+            fixtures/project_material_textured.vert fixtures/project_material_textured.frag)
+    target_compile_definitions(crescendo_engine_lifecycle_test PRIVATE
+        CRESCENDO_PROJECT_SHADER_FIXTURES="${_project_shader_fixtures}"
+        CRESCENDO_PROJECT_TEXTURE_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/project_texture_srgb.ktx2")
 
     add_test(NAME crescendo_engine_lifecycle_test COMMAND crescendo_engine_lifecycle_test)
     set_tests_properties(crescendo_engine_lifecycle_test PROPERTIES

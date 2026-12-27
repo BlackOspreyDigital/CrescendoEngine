@@ -57,6 +57,10 @@ namespace {
                   << " meshes=" << stats.meshEntries
                   << " externalMaterial=" << stats.externalMaterialTextureEntries
                   << " imgui=" << stats.imguiTextureEntries
+                  << " projectMaterials=" << stats.projectMaterials
+                  << " projectPrograms=" << stats.projectPrograms
+                  << " projectPipelines=" << stats.projectPipelines
+                  << " retiredProject=" << stats.retiredProjectResources
                   << " sphere=" << stats.materialSphere
                   << " preview=" << stats.materialTexturePreview
                   << " skyDefault=" << stats.skyDefault << "\n";
@@ -67,6 +71,8 @@ namespace {
                stats.textureCacheEntries == 0 && stats.meshCacheEntries == 0 &&
                stats.meshMapEntries == 0 && stats.meshEntries == 0 &&
                stats.externalMaterialTextureEntries == 0 && stats.imguiTextureEntries == 0 &&
+               stats.projectMaterials == 0 && stats.projectPrograms == 0 &&
+               stats.projectPipelines == 0 && stats.retiredProjectResources == 0 &&
                !stats.materialSphere && !stats.materialTexturePreview && stats.skyDefault;
     }
 
@@ -80,6 +86,10 @@ namespace {
                a.meshEntries == b.meshEntries &&
                a.externalMaterialTextureEntries == b.externalMaterialTextureEntries &&
                a.imguiTextureEntries == b.imguiTextureEntries &&
+               a.projectMaterials == b.projectMaterials &&
+               a.projectPrograms == b.projectPrograms &&
+               a.projectPipelines == b.projectPipelines &&
+               a.retiredProjectResources == b.retiredProjectResources &&
                a.materialSphere == b.materialSphere &&
                a.materialTexturePreview == b.materialTexturePreview &&
                a.skyDefault == b.skyDefault;
@@ -785,6 +795,272 @@ int main() {
            "relocated project material preset applies");
     expect(ConfigManager::loadTextureFiltering(relocated.string()).texture == TextureFilter::Nearest,
            "relocated project configuration reloads");
+
+    {
+        const fs::path shaderDir = relocated / "shaders";
+        fs::create_directories(shaderDir);
+        for (const char* name : {"project_material.vert.spv", "project_material.frag.spv",
+                                 "project_material_textured.vert.spv", "project_material_textured.frag.spv"}) {
+            fs::copy_file(fs::path(CRESCENDO_PROJECT_SHADER_FIXTURES) / name, shaderDir / name);
+        }
+
+        ProjectMaterialDesc desc;
+        desc.vertexShader = "shaders/project_material.vert.spv";
+        desc.fragmentShader = "shaders/missing.frag.spv";
+        const auto missing = renderer->RegisterProjectMaterial(desc);
+        expect(!missing && missing.error.find("not found") != std::string::npos,
+               "missing fragment stage reports project asset error");
+        desc.fragmentShader = desc.vertexShader;
+        const auto wrongStage = renderer->RegisterProjectMaterial(desc);
+        expect(!wrongStage && !wrongStage.error.empty(), "vertex stage cannot be used as fragment");
+
+        desc.fragmentShader = "shaders/project_material.frag.spv";
+        desc.cull = ProjectCull::None;
+        const auto opaque = renderer->RegisterProjectMaterial(desc);
+        expect(static_cast<bool>(opaque), "opaque custom material registers: " + opaque.error);
+        desc.blend = ProjectBlend::Alpha;
+        expect(!renderer->RegisterProjectMaterial(desc), "blended depth writes are rejected");
+        desc.depthWrite = false;
+        const auto alpha = renderer->RegisterProjectMaterial(desc);
+        expect(static_cast<bool>(alpha), "alpha custom material registers: " + alpha.error);
+        desc.blend = ProjectBlend::Additive;
+        const auto additive = renderer->RegisterProjectMaterial(desc);
+        expect(static_cast<bool>(additive), "additive custom material registers: " + additive.error);
+        desc.vertexShader = "project://shaders/project_material.vert.spv";
+        expect(renderer->RegisterProjectMaterial(desc).id == additive.id,
+               "the same canonical shader references and render state share a material");
+
+        std::vector<Vertex> triangle(3);
+        triangle[0].pos = {-0.45f, -0.45f, 0};
+        triangle[1].pos = {0.45f, -0.45f, 0};
+        triangle[2].pos = {0, 0.45f, 0};
+        const int mesh = renderer->setProceduralMesh(-1, triangle, {0,1,2});
+        expect(mesh >= 0, "upload project shader test geometry");
+        auto* camera = renderer->GetMainCamera();
+        camera->SetPosition({0, -3, 3});
+        camera->LookAt(glm::dvec3(0));
+        int index = 0;
+        for (auto material : {opaque.id, alpha.id, additive.id, additive.id}) {
+            auto* ent = engine.scene.CreateEntity("prop_dynamic");
+            ent->modelIndex = mesh;
+            ent->origin = {0.6 * (index - 1), 0, 0.1 * index};
+            ent->projectMaterial = std::make_unique<ProjectMaterialBinding>();
+            ent->projectMaterial->material = material;
+            ent->projectMaterial->parameters.Set(0, glm::vec4(0.5f * ++index, 0.2f, 0.5f, 0.75f));
+        }
+        engine.Render();
+        renderer->SetMSAASamples(VK_SAMPLE_COUNT_1_BIT);
+        engine.Render();
+
+        write_png(relocated / "assets/textures/replacement.png", 4, 4, 200, 80, 255);
+        ProjectMaterialDesc textured;
+        textured.vertexShader = "shaders/project_material_textured.vert.spv";
+        textured.fragmentShader = "shaders/project_material_textured.frag.spv";
+        textured.blend = ProjectBlend::Additive;
+        textured.cull = ProjectCull::None;
+        textured.depthWrite = false;
+        textured.textures[0].path = "assets/textures/missing.png";
+        textured.textures[0].role = MaterialTextureRole::Color;
+        const auto missingTexture = renderer->RegisterProjectMaterial(textured);
+        expect(!missingTexture && missingTexture.error.find("Texture binding 0") != std::string::npos,
+               "missing project texture reports a binding diagnostic: " + missingTexture.error);
+        textured.textures[0].path = "assets/textures/shared.png";
+        textured.textures[0].role = MaterialTextureRole::Color;
+        textured.textures[1].path = "assets/textures/shared.png";
+        textured.textures[1].role = MaterialTextureRole::Data;
+        const auto texturedMaterial = renderer->RegisterProjectMaterial(textured);
+        expect(static_cast<bool>(texturedMaterial), "textured project material registers: " + texturedMaterial.error);
+        expect(texturedMaterial.id != additive.id, "texture configuration distinguishes project materials");
+        textured.vertexShader = "project://shaders/project_material_textured.vert.spv";
+        expect(renderer->RegisterProjectMaterial(textured).id == texturedMaterial.id,
+               "canonical texture configuration shares a project material");
+        auto invalidRole = textured;
+        invalidRole.textures[0].path = "assets/textures/replacement.png";
+        invalidRole.textures[0].role = static_cast<MaterialTextureRole>(99);
+        const auto rejectedRole = renderer->RegisterProjectMaterial(invalidRole);
+        expect(!rejectedRole && rejectedRole.error.find("role") != std::string::npos,
+               "unknown project texture role is rejected");
+
+        const int replacementTextureId = renderer->acquireMaterialTexture(
+            "assets/textures/replacement.png", MaterialTextureRole::Color);
+        expect(replacementTextureId > 0 && renderer->materialTextureIsSrgb(replacementTextureId),
+               "sRGB project texture uses the material texture bank");
+
+        auto* texturedEntity = engine.scene.CreateEntity("prop_dynamic");
+        texturedEntity->modelIndex = mesh;
+        texturedEntity->projectMaterial = std::make_unique<ProjectMaterialBinding>();
+        texturedEntity->projectMaterial->material = texturedMaterial.id;
+        texturedEntity->projectMaterial->parameters.Set(0, glm::vec4(1.5f, 0.0f, 0.0f, 0.0f));
+        engine.Render();
+        {
+            const auto stats = renderer->GetProjectResourceStats();
+            const std::string detail = "programs=" + std::to_string(stats.projectPrograms) +
+                " pipelines=" + std::to_string(stats.projectPipelines);
+            expect(stats.projectPrograms == 4 && stats.projectPipelines == 7,
+                   "textured and untextured shaders share program caches without extra pipelines: " + detail);
+        }
+
+        write_png(relocated / "assets/textures/rejected.png", 4, 4, 180, 20, 50);
+        auto rejected = textured.textures;
+        rejected[0].path = "assets/textures/rejected.png";
+        rejected[1].path = "assets/textures/missing.png";
+        const auto beforeRejection = renderer->GetProjectResourceStats();
+        const auto rejectedTextures = renderer->UpdateProjectMaterialTextures(texturedMaterial.id, rejected);
+        const auto afterRejection = renderer->GetProjectResourceStats();
+        expect(!rejectedTextures && rejectedTextures.error.find("Texture binding 1") != std::string::npos &&
+               beforeRejection.textureBankEntries == afterRejection.textureBankEntries &&
+               beforeRejection.textureCacheEntries == afterRejection.textureCacheEntries &&
+               renderer->RegisterProjectMaterial(textured).id == texturedMaterial.id,
+               "a failing later binding preserves the material and does not consume a texture bank slot");
+
+        auto replacement = textured.textures;
+        replacement[0].path = "assets/textures/replacement.png";
+        replacement[0].role = MaterialTextureRole::Data;
+        const auto replaced = renderer->UpdateProjectMaterialTextures(texturedMaterial.id, replacement);
+        expect(replaced && replaced.id == texturedMaterial.id,
+               "project texture replacement preserves material identity: " + replaced.error);
+        expect(renderer->UpdateProjectMaterialTextures(texturedMaterial.id, replacement).id == texturedMaterial.id,
+               "unchanged project texture replacement is idempotent");
+        const auto beforeBurst = renderer->GetProjectResourceStats();
+        bool burstSucceeded = true;
+        for (int i = 0; i < 160; ++i) {
+            const auto& bindings = i % 2 ? replacement : textured.textures;
+            burstSucceeded &= renderer->UpdateProjectMaterialTextures(texturedMaterial.id, bindings).id == texturedMaterial.id;
+        }
+        const auto afterBurst = renderer->GetProjectResourceStats();
+        expect(burstSucceeded && beforeBurst.retiredProjectResources == afterBurst.retiredProjectResources &&
+               beforeBurst.textureBankEntries == afterBurst.textureBankEntries,
+               "replacing bindings repeatedly between frames reuses never-submitted sets and cached textures");
+        textured.textures = replacement;
+        engine.Render();
+        engine.Render();
+        expect(renderer->GetProjectResourceStats().retiredProjectResources == 0,
+               "replaced project descriptor sets are freed after frame fences");
+
+        fs::copy_file(fs::path(CRESCENDO_PROJECT_TEXTURE_FIXTURE),
+                      relocated / "assets/textures/project_color.ktx2", fs::copy_options::overwrite_existing);
+        auto withKtx = replacement;
+        withKtx[0].path = "assets/textures/project_color.ktx2";
+        withKtx[0].role = MaterialTextureRole::Color;
+        const auto ktxUpdated = renderer->UpdateProjectMaterialTextures(texturedMaterial.id, withKtx);
+        expect(ktxUpdated && ktxUpdated.id == texturedMaterial.id,
+               "sRGB KTX2 project texture binds through the material texture manager: " + ktxUpdated.error);
+        auto wrongKtxRole = withKtx;
+        wrongKtxRole[0].role = MaterialTextureRole::Data;
+        const auto ktxMismatch = renderer->UpdateProjectMaterialTextures(texturedMaterial.id, wrongKtxRole);
+        expect(!ktxMismatch && ktxMismatch.error.find("transfer does not match") != std::string::npos,
+               "KTX2 transfer and role mismatch is rejected: " + ktxMismatch.error);
+        textured.textures = withKtx;
+        engine.Render();
+        engine.Render();
+        expect(renderer->GetProjectResourceStats().retiredProjectResources == 0,
+               "KTX2 replacement retires the previous descriptor set");
+
+        const auto beforeReload = renderer->GetProjectResourceStats();
+        const auto reloadedShaders = renderer->ReloadProjectMaterials();
+        expect(reloadedShaders && reloadedShaders.reloaded == beforeReload.projectPrograms &&
+               reloadedShaders.failed == 0,
+               "reload rebuilds every registered project shader program: " + reloadedShaders.error);
+        const auto afterReload = renderer->GetProjectResourceStats();
+        expect(afterReload.projectPipelines == beforeReload.projectPipelines,
+               "reload keeps pipeline count bounded");
+        expect(afterReload.retiredProjectResources > 0, "reload defers old pipeline retirement");
+        bool reloadBurstSucceeded = true;
+        for (int i = 0; i < 12; ++i)
+            reloadBurstSucceeded &= static_cast<bool>(renderer->ReloadProjectMaterials());
+        expect(reloadBurstSucceeded &&
+               renderer->GetProjectResourceStats().retiredProjectResources == afterReload.retiredProjectResources,
+               "reloads without an intervening draw do not accumulate never-submitted pipelines");
+        engine.Render();
+        engine.Render();
+        expect(renderer->GetProjectResourceStats().retiredProjectResources == 0,
+               "retired project pipelines release after frame fences");
+
+        const fs::path texturedFragment = shaderDir / "project_material_textured.frag.spv";
+        const std::string workingFragment = read_text(texturedFragment);
+        write_text(texturedFragment, "broken spir-v");
+        const auto failedReload = renderer->ReloadProjectMaterials();
+        expect(failedReload.failed == 1 && failedReload.reloaded == beforeReload.projectPrograms - 1 &&
+               failedReload.error.find("project_material_textured.frag.spv") != std::string::npos,
+               "failed reload reports diagnostics and keeps other shaders: " + failedReload.error);
+        bool invalidBurstReported = true;
+        const auto afterInvalid = renderer->GetProjectResourceStats();
+        for (int i = 0; i < 8; ++i) {
+            const auto invalid = renderer->ReloadProjectMaterials();
+            invalidBurstReported &= invalid.failed == 1 && invalid.reloaded == failedReload.reloaded;
+        }
+        expect(invalidBurstReported &&
+               renderer->GetProjectResourceStats().retiredProjectResources == afterInvalid.retiredProjectResources,
+               "repeated invalid reloads preserve the working program without accumulating pipelines");
+        {
+            const auto stats = renderer->GetProjectResourceStats();
+            const bool sameMaterial = renderer->RegisterProjectMaterial(textured).id == texturedMaterial.id;
+            const std::string detail = "sameMaterial=" + std::to_string(sameMaterial) +
+                " pipelines=" + std::to_string(stats.projectPipelines) +
+                " expected=" + std::to_string(beforeReload.projectPipelines);
+            expect(sameMaterial && stats.projectPipelines == beforeReload.projectPipelines,
+                   "failed reload preserves the last working shader: " + detail);
+        }
+        engine.Render();
+        write_text(texturedFragment, workingFragment);
+        const auto recoveredReload = renderer->ReloadProjectMaterials();
+        expect(recoveredReload && recoveredReload.reloaded == beforeReload.projectPrograms &&
+               recoveredReload.failed == 0,
+               "reload recovers after restoring valid SPIR-V: " + recoveredReload.error);
+        engine.Render();
+        engine.Render();
+        expect(renderer->GetProjectResourceStats().retiredProjectResources == 0,
+               "recovered reload retires previous pipelines");
+        for (int reload = 0; reload < 3; ++reload) {
+            const auto repeated = renderer->ReloadProjectMaterials();
+            expect(repeated && repeated.failed == 0, "repeated project shader reload succeeds: " + repeated.error);
+            engine.Render();
+            engine.Render();
+        }
+        {
+            const auto stats = renderer->GetProjectResourceStats();
+            expect(stats.projectMaterials == beforeReload.projectMaterials &&
+                   stats.projectPrograms == beforeReload.projectPrograms &&
+                   stats.projectPipelines == beforeReload.projectPipelines &&
+                   stats.retiredProjectResources == 0,
+                   "repeated reloads do not accumulate materials, pipelines or pending retirements");
+        }
+
+        // Exhaust the material quota with distinct configurations, without
+        // exhausting the texture bank. A live material can still be edited.
+        const std::array<ProjectTextureConfig, 3> choices{{
+            {}, {"assets/textures/shared.png", MaterialTextureRole::Color},
+            {"assets/textures/shared.png", MaterialTextureRole::Data}
+        }};
+        std::string capacityError;
+        for (unsigned combination = 0; combination < 81; ++combination) {
+            auto candidate = textured;
+            unsigned digits = combination;
+            for (auto& slot : candidate.textures) {
+                slot = choices[digits % choices.size()];
+                digits /= choices.size();
+            }
+            const auto registered = renderer->RegisterProjectMaterial(candidate);
+            if (!registered) {
+                capacityError = registered.error;
+                break;
+            }
+        }
+        expect(capacityError.find("Project material limit reached") != std::string::npos &&
+               renderer->RegisterProjectMaterial(textured).id == texturedMaterial.id,
+               "material exhaustion is diagnosed without breaking existing registrations: " + capacityError);
+        engine.Render();
+        expect(renderer->UpdateProjectMaterialTextures(texturedMaterial.id, replacement).id == texturedMaterial.id,
+               "descriptor headroom allows replacing an in-flight binding at the material limit");
+        expect(renderer->SetMaterialTextureFiltering({TextureFilter::Linear, TextureFilter::Linear}),
+               "changing the sampler retires descriptor sets before updating active project materials");
+        engine.Render();
+
+        const auto scenePath = relocated / "scenes/main.json";
+        expect(engine.OpenProject(scenePath.string(), relocated.string()), "reload project after custom draws");
+        const auto reloaded = renderer->RegisterProjectMaterial(desc);
+        expect(reloaded && reloaded.id != additive.id, "scene reload releases the old project material IDs");
+    }
 
     Scene spawnAuthoring;
     CBaseEntity* authoredSpawn = spawnAuthoring.CreateEntity("spawn_point");

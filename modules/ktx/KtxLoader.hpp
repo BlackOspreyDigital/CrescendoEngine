@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vulkan/vulkan_core.h>
 
@@ -23,7 +24,7 @@ namespace Crescendo {
     class KtxLoader {
     public:
         static VulkanImage loadTexture(RenderingServer& renderer, const std::string& name,
-            const void* bytes, size_t size);
+            const void* bytes, size_t size, std::optional<bool> expectedSrgb = {}, std::string* error = nullptr);
         
         // NEW: Parses a .ktx file and extracts the 6 faces
         static RawCubemapData loadCubemap(const std::string& path);

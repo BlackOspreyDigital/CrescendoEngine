@@ -6,6 +6,7 @@
 #include <optional>
 #include <crescendo/Component.hpp>
 #include <crescendo/MaterialTextureSource.hpp>
+#include <crescendo/ProjectMaterial.hpp>
 #include <crescendo/Camera.hpp>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -91,6 +92,9 @@ public:
     int modelMesh = -1;      // Source glTF mesh, not a renderer handle.
     int modelPrimitive = -1;
     std::string assetPath = "";
+
+    // Runtime only. The renderer owns the material; the entity owns its parameters.
+    std::unique_ptr<ProjectMaterialBinding> projectMaterial;
 
     // [BSDF DEFAULTS]
     float roughness = 0.0f;

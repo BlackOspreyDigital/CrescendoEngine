@@ -14,6 +14,8 @@ This is the native SDK install and consumer reference. For the public preview do
 
 The Debug native renderer requests `VK_LAYER_KHRONOS_validation`; install the Vulkan validation layers to run Debug builds. See [Engineering and validation](engineering.md#native-vulkan-validation). The optional `ktx` command-line cooker is separate from linking the KTX library; see [Texture recipes](assets.md).
 
+Native hosts link SPIRV-Tools for [project graphics shader validation](project-shaders.md); install its CMake package where the SDK will be used. Source builds also need SPIRV-Headers. Only projects that build their own graphics shaders need `glslc` and `spirv-val` in the SDK consumer build.
+
 The portable x86-64 build defaults to the SSE2 CPU baseline. `CRESCENDO_ENABLE_MARCH_NATIVE=ON` enables workstation-specific code generation including Jolt's AVX2 path; do not use that option to build redistributed archives. `CRESCENDO_DISTRIBUTION_BUILD=ON` disables optional Jolt debug symbols. GNU/Clang native builds remap source and build paths in diagnostics and debug information; that is not a substitute for a publication review.
 
 ## Install from source

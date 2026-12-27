@@ -28,9 +28,10 @@ namespace Crescendo {
     }
 
     VulkanImage KtxLoader::loadTexture(RenderingServer& renderer, const std::string& name,
-        const void* bytes, size_t size) {
+        const void* bytes, size_t size, std::optional<bool> expectedSrgb, std::string* error) {
         auto fail = [&](const char* reason) -> VulkanImage {
-            std::cerr << "[KtxLoader] " << name << ": " << reason << '\n';
+            if (error) *error = reason;
+            else std::cerr << "[KtxLoader] " << name << ": " << reason << '\n';
             return {};
         };
 
@@ -58,6 +59,9 @@ namespace Crescendo {
             return fail("expected sRGB or linear transfer");
         }
         const bool srgb = transfer == KHR_DF_TRANSFER_SRGB;
+        if (expectedSrgb && *expectedSrgb != srgb)
+            return fail(*expectedSrgb ? "KTX2 transfer does not match requested sRGB role" :
+                "KTX2 transfer does not match requested linear role");
         const VkFormat bc7 = srgb ? VK_FORMAT_BC7_SRGB_BLOCK : VK_FORMAT_BC7_UNORM_BLOCK;
         const VkFormat rgba8 = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
         const auto supports = [&](VkFormat format) {

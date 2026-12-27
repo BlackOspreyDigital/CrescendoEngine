@@ -13,6 +13,7 @@
 #include "Material.hpp"
 #include "tiny_obj_loader.h"
 #include <map>
+#include <unordered_map>
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_core.h>
 #include <glm/glm.hpp>
@@ -342,6 +343,10 @@ namespace Crescendo {
         void PrepareProjectChange() override;
         void WaitForGpuIdle() override;
         void ReleaseProjectResources() override;
+        ProjectMaterialResult RegisterProjectMaterial(const ProjectMaterialDesc& desc) override;
+        ProjectShaderReloadResult ReloadProjectMaterials() override;
+        ProjectMaterialResult UpdateProjectMaterialTextures(ProjectMaterialId material,
+            const std::array<ProjectTextureConfig, ProjectMaxTextures>& textures) override;
         
         VkSampleCountFlagBits pendingMsaaSamples = VK_SAMPLE_COUNT_4_BIT;
         bool msaaNeedsRebuild = false;
@@ -366,6 +371,10 @@ namespace Crescendo {
             std::size_t meshEntries = 0;
             std::size_t externalMaterialTextureEntries = 0;
             std::size_t imguiTextureEntries = 0;
+            std::size_t projectMaterials = 0;
+            std::size_t projectPrograms = 0;
+            std::size_t projectPipelines = 0;
+            std::size_t retiredProjectResources = 0;
             bool materialSphere = false;
             bool materialTexturePreview = false;
             bool skyDefault = false;
@@ -434,7 +443,70 @@ namespace Crescendo {
         VkSwapchainKHR swapChain = VK_NULL_HANDLE;
 
         VmaAllocator allocator = nullptr;
-        
+        static constexpr int MAX_FRAMES_IN_FLIGHT = 2;
+        static constexpr uint32_t MAX_PROJECT_MATERIALS = 64;
+
+        struct ProjectShaderKey {
+            std::string vertexShader;
+            std::string fragmentShader;
+            ProjectBlend blend = ProjectBlend::Opaque;
+            ProjectCull cull = ProjectCull::Back;
+            bool depthTest = true;
+            bool depthWrite = true;
+            bool operator<(const ProjectShaderKey& other) const;
+            bool operator==(const ProjectShaderKey& other) const;
+        };
+        struct ProjectProgram {
+            ProjectShaderKey key;
+            std::vector<uint32_t> vertex;
+            std::vector<uint32_t> fragment;
+            bool usesUV = false;
+            uint32_t textureBindings = 0;
+            std::map<VkSampleCountFlagBits, VkPipeline> pipelines;
+            uint64_t lastUsedSerial = 0;
+        };
+        struct ProjectMaterial {
+            ProjectMaterialDesc desc;
+            std::array<int, ProjectMaxTextures> textureIds{};
+            VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
+            ProjectProgram* program = nullptr;
+            uint64_t descriptorLastUsedSerial = 0;
+        };
+        struct ProjectRetirement {
+            uint64_t afterSerial;
+            VkPipeline pipeline;
+            VkDescriptorSet descriptorSet;
+        };
+        std::map<ProjectShaderKey, ProjectProgram> projectPrograms;
+        std::unordered_map<ProjectMaterialId, ProjectMaterial> projectMaterials;
+        std::vector<ProjectRetirement> projectRetirements;
+        std::vector<CBaseEntity*> projectOpaqueDraws;
+        ProjectMaterialId nextProjectMaterial = 1;
+        VkPipelineLayout projectMaterialLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout projectDescriptorSetLayout = VK_NULL_HANDLE;
+        VkDescriptorPool projectDescriptorPool = VK_NULL_HANDLE;
+        std::array<uint64_t, MAX_FRAMES_IN_FLIGHT> frameSubmitSerials{};
+        uint64_t lastSubmitSerial = 0;
+        uint64_t completedSubmitSerial = 0;
+
+        VkResult createProjectPipelineVariant(const ProjectProgram& program, VkSampleCountFlagBits samples,
+            VkPipeline& pipeline);
+        std::string loadProjectShader(const std::string& path, std::vector<uint32_t>& code);
+        bool canonicalizeProjectTextures(std::array<ProjectTextureConfig, ProjectMaxTextures>& textures,
+            std::string& error);
+        bool acquireProjectTextures(const std::array<ProjectTextureConfig, ProjectMaxTextures>& textures,
+            std::array<int, ProjectMaxTextures>& ids, std::string& error);
+        void writeProjectDescriptorSet(VkDescriptorSet set, const std::array<int, ProjectMaxTextures>& ids);
+        VkDescriptorSet allocateProjectDescriptorSet(std::string& error);
+        void updateProjectMaterialDescriptors();
+        void destroyRetiredProjectResource(const ProjectRetirement& retirement);
+        void retireProjectResource(const ProjectRetirement& retirement);
+        void collectRetiredProjectResources();
+        void finishProjectSubmissions();
+        VulkanImage loadMaterialTexture(const std::string& path, MaterialTextureRole role, std::string* error);
+        // Caller has waited for device idle.
+        void destroyProjectMaterials();
+
         static constexpr size_t MAX_ENTITIES = 10000;
         static constexpr size_t MAX_FOLIAGE_INSTANCES = 16384;
         std::vector<FoliageGPUInstance> m_foliageScratchShadow;
@@ -464,7 +536,6 @@ namespace Crescendo {
         std::vector<VkSemaphore> imageAvailableSemaphores;
         std::vector<VkSemaphore> renderFinishedSemaphores;
         std::vector<VkFence> inFlightFences;
-        static constexpr int MAX_FRAMES_IN_FLIGHT = 2;
         uint32_t currentFrame = 0;
 
         // Descriptors
