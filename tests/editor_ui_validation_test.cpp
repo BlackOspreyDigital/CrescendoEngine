@@ -446,6 +446,22 @@ void test_editor_lifecycle() {
                    preview.AttachedEntityName() == "VFX Target Renamed",
                "renaming an attached entity preserves attachment and reports its live name");
 
+        preview.PreparePreview(*renderer, 0.0f, true, true);
+        expect(preview.PreviewAttachedVisible(),
+               "visible attached workspace preview owns its scene entity rendering");
+        expect(preview.SetPreviewEnabled(false), "workspace preview disables while attached");
+        preview.PreparePreview(*renderer, 0.0f, true, true);
+        expect(!preview.PreviewAttachedVisible(),
+               "disabled workspace preview yields the attached entity to scene playback");
+        expect(preview.SetPreviewEnabled(true), "workspace preview re-enables while attached");
+        preview.PreparePreview(*renderer, 0.0f, true, true);
+        expect(preview.PreviewAttachedVisible(),
+               "re-enabled workspace preview resumes ownership of its attached entity");
+        preview.PreparePreview(*renderer, 0.0f, false, true);
+        expect(!preview.PreviewAttachedVisible(),
+               "attached workspace preview does not own scene entity rendering outside Editor state");
+        preview.PreparePreview(*renderer, 0.0f, true, true);
+
         sink.sprites.clear();
         preview.PreparePreview(*renderer, 0.0f, true, true);
         preview.GatherPreviewBillboards(sink);
@@ -557,6 +573,13 @@ void test_editor_lifecycle() {
                    countNear(playbackB->origin) == 2,
                "scene playback gathers billboards for every attached entity at its origin");
 
+        SceneBillboardSource* publicSource = &playback;
+        playbackSink.sprites.clear();
+        publicSource->GatherSceneBillboards(playbackSink);
+        expect(playbackSink.sprites.size() == 4 && countNear(playbackA->origin) == 2 &&
+                   countNear(playbackB->origin) == 2,
+               "public SceneBillboardSource gathers multi-entity scene billboards");
+
         playbackA->origin = {12.0, -2.0, 3.0};
         playbackSink.sprites.clear();
         playback.GatherBillboards(playbackSink);
@@ -639,6 +662,89 @@ void test_editor_lifecycle() {
                                [](const Billboard& sprite) { return sprite.material != 0; }),
                "scene playback binds textured materials for every attached entity");
         texturedPlayback.Reset();
+
+        write_text(project / "assets/vfx/SceneTexturedMulti.vfx", R"({
+  "schema_version": 1,
+  "name": "Scene Textured Multi",
+  "duration": 2.0,
+  "looping": true,
+  "seed": 17,
+  "materials": [{
+    "id": "glow",
+    "name": "Glow",
+    "kind": "texture",
+    "texture": "assets/textures/glow.png",
+    "role": "color",
+    "emissive_intensity": 2.25
+  }],
+  "emitters": [{
+    "id": "e",
+    "name": "Stress Emitter",
+    "enabled": true,
+    "material": "glow",
+    "start_delay": 0.0,
+    "duration": 2.0,
+    "capacity": 4,
+    "atlas_frame": 0,
+    "modules": [
+      {"id": "b", "type": "burst", "time": 0.0, "count": 1},
+      {"id": "life", "type": "lifetime", "min": 1.0, "max": 1.0},
+      {"id": "size", "type": "size_over_life", "start": 0.5, "end": 0.5, "aspect": 1.0},
+      {"id": "color", "type": "color_over_life", "colors": [[1.0, 0.8, 0.4, 0.9]]}
+    ]
+  }]
+})");
+        const std::string stressPath =
+            VirtualFileSystem::Get().CanonicalProjectReference("assets/vfx/SceneTexturedMulti.vfx");
+        Scene stressScene;
+        for (int i = 0; i < 70; ++i) {
+            auto* entity = stressScene.CreateEntity("env_vfx");
+            entity->targetName = "Stress VFX " + std::to_string(i);
+            entity->origin = {static_cast<double>(i) * 0.25, 0.0, 0.0};
+            entity->vfxPath = stressPath;
+        }
+        SceneVfxPlayback stressPlayback;
+        stressPlayback.SetRenderer(renderer);
+        stressPlayback.SetScene(&stressScene);
+        stressPlayback.Advance(0.0f);
+        PreviewSink stressSink;
+        stressPlayback.GatherSceneBillboards(stressSink);
+        const BillboardMaterialId sharedMaterial = stressSink.sprites.empty() ? 0 : stressSink.sprites.front().material;
+        expect(stressPlayback.ActiveInstanceCount() == 70 && stressPlayback.LastError().empty(),
+               "scene playback supports more textured entities than billboard material slots");
+        expect(stressSink.sprites.size() == 70 && sharedMaterial != 0 &&
+                   std::all_of(stressSink.sprites.begin(), stressSink.sprites.end(),
+                               [&](const Billboard& sprite) { return sprite.material == sharedMaterial; }),
+               "scene playback shares one textured billboard material binding across equivalent entities");
+        stressPlayback.Reset();
+
+        BillboardMaterialDesc residualDesc;
+        residualDesc.texture.path =
+            VirtualFileSystem::Get().CanonicalProjectReference("assets/textures/glow.png");
+        residualDesc.texture.role = MaterialTextureRole::Color;
+        residualDesc.emissiveIntensity = 2.25f;
+        const auto residual = renderer->RegisterBillboardMaterial(residualDesc);
+        expect(static_cast<bool>(residual), "re-register stress texture material after playback reset");
+        expect(renderer->ReleaseBillboardMaterial(residual.id), "release stress texture material handle");
+        expect(!renderer->ReleaseBillboardMaterial(residual.id),
+               "scene playback reset releases every shared billboard material reference");
+
+        BillboardMaterialDesc sharedA;
+        sharedA.texture.path = residualDesc.texture.path;
+        sharedA.emissiveIntensity = 3.0f;
+        const auto sharedFirst = renderer->RegisterBillboardMaterial(sharedA);
+        const auto sharedSecond = renderer->RegisterBillboardMaterial(sharedA);
+        expect(sharedFirst && sharedSecond && sharedFirst.id == sharedSecond.id,
+               "equivalent billboard material descriptions share an active handle");
+        BillboardMaterialDesc sharedUpdate = sharedA;
+        sharedUpdate.emissiveIntensity = 3.25f;
+        const auto split = renderer->UpdateBillboardMaterial(sharedFirst.id, sharedUpdate);
+        expect(split && split.id != sharedFirst.id,
+               "updating one shared billboard material reference splits its handle");
+        expect(renderer->ReleaseBillboardMaterial(split.id), "release split billboard material handle");
+        expect(renderer->ReleaseBillboardMaterial(sharedSecond.id), "release remaining shared billboard handle");
+        expect(!renderer->ReleaseBillboardMaterial(sharedSecond.id) && !renderer->ReleaseBillboardMaterial(split.id),
+               "split shared billboard handles release independently");
     }
 
     {
