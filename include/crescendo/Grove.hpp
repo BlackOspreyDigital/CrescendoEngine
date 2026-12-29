@@ -45,6 +45,8 @@ struct Attachment {
 struct Part {
     std::string id;
     std::vector<std::string> lods; // Project glTF/GLB paths; later tiers use the last authored tier if absent.
+    // Optional per-variant LOD lists (size == TreeAsset::variants). Empty keeps the shared lods above.
+    std::vector<std::vector<std::string>> variantLods;
     std::vector<Attachment> attachments;
 };
 

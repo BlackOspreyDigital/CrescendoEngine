@@ -23,6 +23,13 @@ target_compile_definitions(crescendo_flux_asset_test PRIVATE
 add_test(NAME crescendo_flux_asset_test COMMAND crescendo_flux_asset_test)
 set_tests_properties(crescendo_flux_asset_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+add_executable(crescendo_grove_procedural_test grove_procedural_test.cpp)
+target_link_libraries(crescendo_grove_procedural_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_grove_procedural_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/deps)
+target_compile_features(crescendo_grove_procedural_test PRIVATE cxx_std_17)
+add_test(NAME crescendo_grove_procedural_test COMMAND crescendo_grove_procedural_test)
+set_tests_properties(crescendo_grove_procedural_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
 add_executable(crescendo_grove_test grove_test.cpp)
 target_link_libraries(crescendo_grove_test PRIVATE Crescendo::Core)
 target_include_directories(crescendo_grove_test PRIVATE ${CMAKE_SOURCE_DIR})
@@ -319,6 +326,26 @@ if (CRESCENDO_BUILD_GPU_TESTS)
         LABELS "gpu;integration"
         ENVIRONMENT "CRESCENDO_ENGINE_ROOT=$<TARGET_FILE_DIR:crescendo_engine_lifecycle_test>"
         SKIP_RETURN_CODE 77
+    )
+
+    add_executable(crescendo_grove_tree_editor_test
+        grove_tree_editor_test.cpp
+    )
+    target_link_libraries(crescendo_grove_tree_editor_test PRIVATE Crescendo::SpectraHost)
+    target_include_directories(crescendo_grove_tree_editor_test PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/src
+    )
+    target_compile_features(crescendo_grove_tree_editor_test PRIVATE cxx_std_17)
+    target_compile_options(crescendo_grove_tree_editor_test PRIVATE -Wall)
+    set_target_properties(crescendo_grove_tree_editor_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}"
+    )
+    add_dependencies(crescendo_grove_tree_editor_test SpectraResources)
+    add_test(NAME crescendo_grove_tree_editor_test COMMAND crescendo_grove_tree_editor_test)
+    set_tests_properties(crescendo_grove_tree_editor_test PROPERTIES
+        LABELS "unit"
+        TIMEOUT 60
     )
 
     add_executable(crescendo_editor_ui_validation_test

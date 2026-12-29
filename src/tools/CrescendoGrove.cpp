@@ -1,5 +1,6 @@
 #include <crescendo/Grove.hpp>
 #include <crescendo/GroveImpostor.hpp>
+#include <crescendo/GroveProcedural.hpp>
 #include <crescendo/VirtualFileSystem.hpp>
 #include "deps/json/json.hpp"
 #include "deps/stb/stb_image_write.h"
@@ -35,7 +36,13 @@ constexpr auto Usage = "Usage: CrescendoGrove -project <root> <species.tree> "
                        "       [--instanced-preview <project-relative .json>]\n"
                        "       [--impostor <project-relative .impostor.json> [--variant N] [--lod N]\n"
                        "        [--impostor-azimuths N] [--impostor-resolution N] [--impostor-padding N]]\n"
-                       "Preview and impostor indices are zero-based and default to 0. Existing files are never overwritten.\n";
+                       "       CrescendoGrove -project <root> --preset <pine|birch|maple|broadleaf|bush|grass>\n"
+                       "        --output <project-relative .gtree> [--texture-dir <project-relative dir>]\n"
+                       "       CrescendoGrove -project <root> --compile <project-relative .gtree>\n"
+                       "        --runtime <project-relative .tree> --baked-dir <project-relative dir>\n"
+                       "        [--impostor <project-relative .json> [--impostor-variant N] [--impostor-lod N]\n"
+                       "         [--impostor-azimuths N] [--impostor-resolution N] [--impostor-padding N]]\n"
+                       "Preview and impostor indices are zero-based and default to 0. Existing preview and preset outputs are never overwritten.\n";
 
 struct PreviewOptions {
     std::optional<std::string_view> path;
@@ -107,6 +114,113 @@ std::string PreviewPath(const VirtualFileSystem& vfs, std::string_view path, con
     if (fs::path(canonical).extension() != ".json")
         throw std::invalid_argument(std::string(flag) + " requires a project-relative .json path");
     return canonical;
+}
+
+std::string ProjectRelativePath(const VirtualFileSystem& vfs, std::string_view path, const char* flag,
+                               std::string_view extension = {}) {
+    if (path.empty() || path.front() == '/' || path.front() == '\\' || fs::path(path).has_root_path())
+        throw std::invalid_argument(std::string(flag) + " requires a project-relative path");
+    std::string error;
+    const std::string canonical = vfs.CanonicalProjectReference(path, &error);
+    if (canonical.empty()) throw std::invalid_argument(std::string("Invalid ") + flag + " path: " + error);
+    if (!extension.empty() && fs::path(canonical).extension() != extension)
+        throw std::invalid_argument(std::string(flag) + " requires a project-relative " + std::string(extension) + " path");
+    return canonical;
+}
+
+void PrintProceduralStats(const Grove::ProceduralTreeDefinition& definition) {
+    std::cout << definition.id << " (schema " << definition.schemaVersion << ", generator "
+              << definition.generatorVersion << ", groups " << definition.groups.size() << ")\n";
+    for (uint32_t v = 0; v < definition.variants; ++v) {
+        const auto generated = Grove::GenerateProceduralVariant(definition, v);
+        if (!generated) throw std::runtime_error(generated.error);
+        const auto& variant = *generated.variant;
+        for (std::size_t l = 0; l < variant.lods.size(); ++l) {
+            const auto& lod = variant.lods[l];
+            const auto& min = lod.bounds.min;
+            const auto& max = lod.bounds.max;
+            std::cout << "Variant " << v << " LOD " << l << ": triangles=" << lod.stats.triangles
+                      << " vertices=" << lod.stats.vertices << " instances=" << lod.stats.instances
+                      << " groups=" << lod.stats.groups << " depth=" << lod.stats.maxDepth
+                      << " bounds=[(" << min.x << ", " << min.y << ", " << min.z << "), ("
+                      << max.x << ", " << max.y << ", " << max.z << ")]\n";
+        }
+    }
+}
+
+int RunProceduralPreset(VirtualFileSystem& vfs, int argc, char** argv) {
+    if (argc < 5) throw std::invalid_argument("--preset requires a preset name");
+    const auto preset = Grove::ParseProceduralPreset(argv[4]);
+    if (!preset)
+        throw std::invalid_argument("Unknown procedural preset: " + std::string(argv[4]) +
+                                    " (expected pine, birch, maple, broadleaf, bush or grass)");
+    std::string output;
+    std::string textureDirectory = "assets/grove/procedural/textures";
+    for (int i = 5; i < argc; i += 2) {
+        if (i + 1 >= argc) throw std::invalid_argument("Missing value for " + std::string(argv[i]));
+        const std::string_view flag(argv[i]);
+        if (flag == "--output") output = argv[i + 1];
+        else if (flag == "--texture-dir") textureDirectory = argv[i + 1];
+        else throw std::invalid_argument("Unknown --preset option: " + std::string(flag));
+    }
+    if (output.empty()) throw std::invalid_argument("--preset requires --output <project-relative .gtree>");
+    const std::string outputPath = ProjectRelativePath(vfs, output, "--output", ".gtree");
+    if (vfs.Exists(outputPath)) throw std::runtime_error("Preset output already exists: " + outputPath);
+    const std::string texturePath = ProjectRelativePath(vfs, textureDirectory, "--texture-dir");
+    std::string textureError;
+    if (!Grove::WritePresetPlaceholderTextures(*preset, texturePath, &textureError))
+        throw std::runtime_error("Could not write placeholder textures: " + textureError);
+    const auto definition = Grove::MakeProceduralPreset(*preset, texturePath);
+    std::string validationError;
+    if (!definition.Validate(&validationError)) throw std::runtime_error(validationError);
+    if (!definition.Save(outputPath, &validationError))
+        throw std::runtime_error("Could not save procedural definition: " + validationError);
+    PrintProceduralStats(definition);
+    std::cout << "Source: " << outputPath << "\n"
+              << "Textures: " << texturePath << " (missing placeholder PNGs generated; existing files preserved)\n"
+              << "Compile with: CrescendoGrove -project <root> --compile " << outputPath
+              << " --runtime <project-relative .tree> --baked-dir <project-relative dir>\n";
+    return 0;
+}
+
+int RunProceduralCompile(VirtualFileSystem& vfs, int argc, char** argv) {
+    if (argc < 5) throw std::invalid_argument("--compile requires a project-relative .gtree path");
+    const std::string sourcePath = ProjectRelativePath(vfs, argv[4], "--compile", ".gtree");
+    Grove::ProceduralCompileOptions options;
+    for (int i = 5; i < argc; i += 2) {
+        if (i + 1 >= argc) throw std::invalid_argument("Missing value for " + std::string(argv[i]));
+        const std::string_view flag(argv[i]);
+        const std::string_view value(argv[i + 1]);
+        if (flag == "--runtime") options.runtimeTreePath = ProjectRelativePath(vfs, value, "--runtime", ".tree");
+        else if (flag == "--baked-dir") options.bakedDirectory = ProjectRelativePath(vfs, value, "--baked-dir");
+        else if (flag == "--impostor") {
+            options.impostor.enabled = true;
+            options.impostor.metadataPath = ProjectRelativePath(vfs, value, "--impostor", ".json");
+        } else if (flag == "--impostor-variant") options.impostor.variant = static_cast<uint32_t>(ParseIndex(flag, value));
+        else if (flag == "--impostor-lod") options.impostor.lod = static_cast<uint32_t>(ParseIndex(flag, value));
+        else if (flag == "--impostor-azimuths") options.impostor.azimuths = static_cast<uint32_t>(ParseIndex(flag, value));
+        else if (flag == "--impostor-resolution") options.impostor.resolution = static_cast<uint32_t>(ParseIndex(flag, value));
+        else if (flag == "--impostor-padding") options.impostor.padding = static_cast<uint32_t>(ParseIndex(flag, value));
+        else throw std::invalid_argument("Unknown --compile option: " + std::string(flag));
+    }
+    if (options.runtimeTreePath.empty())
+        throw std::invalid_argument("--compile requires --runtime <project-relative .tree>");
+    if (options.bakedDirectory.empty())
+        throw std::invalid_argument("--compile requires --baked-dir <project-relative dir>");
+    if (!options.impostor.enabled &&
+        (options.impostor.variant != 0 || options.impostor.lod != 0 || options.impostor.azimuths != 8 ||
+         options.impostor.resolution != 128 || options.impostor.padding != 2))
+        throw std::invalid_argument("--impostor-* options require --impostor");
+    const auto loaded = Grove::ProceduralTreeDefinition::Load(sourcePath);
+    if (!loaded) throw std::runtime_error(loaded.error);
+    const auto result = Grove::CompileProceduralRuntime(*loaded.definition, options);
+    for (const auto& warning : result.warnings) std::cerr << "[Grove] warning: " << warning << '\n';
+    if (!result) throw std::runtime_error(result.error);
+    for (const auto& file : result.files) std::cout << "Wrote: " << file << '\n';
+    std::cout << "Runtime: " << options.runtimeTreePath << "\n"
+              << "Baked GLBs: " << options.bakedDirectory << "\n";
+    if (options.impostor.enabled) std::cout << "Impostor: " << options.impostor.metadataPath << '\n';
+    return 0;
 }
 
 void PrintSummary(const Grove::PreparedSpecies& species) {
@@ -316,12 +430,15 @@ int main(int argc, char** argv) {
     }
 
     try {
-        const auto options = ParsePreviewOptions(argc, argv);
         auto& vfs = VirtualFileSystem::Get();
         const auto root = VirtualFileSystem::CanonicalizeProjectRoot(argv[2]);
         if (root.empty() || !fs::is_directory(root))
             throw std::invalid_argument("Project root does not exist or is not a directory: " + std::string(argv[2]));
         vfs.SetProjectRoot(root);
+        const std::string_view command(argv[3]);
+        if (command == "--preset") return RunProceduralPreset(vfs, argc, argv);
+        if (command == "--compile") return RunProceduralCompile(vfs, argc, argv);
+        const auto options = ParsePreviewOptions(argc, argv);
         const auto preview = options.path ? PreviewPath(vfs, *options.path) : std::string{};
         const auto instancedPreview = options.instancedPath
             ? PreviewPath(vfs, *options.instancedPath, "--instanced-preview") : std::string{};

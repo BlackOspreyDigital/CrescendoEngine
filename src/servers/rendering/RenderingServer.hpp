@@ -1,5 +1,6 @@
 #pragma once
 #include <crescendo/Billboard.hpp>
+#include <crescendo/GroveProcedural.hpp>
 
 #include "servers/rendering/MaterialTexturePreview.hpp"
 
@@ -47,6 +48,7 @@ namespace Crescendo {
     class CBaseEntity;
     class NativePresentation;
     struct MaterialSphereState;
+    struct GrovePreviewState;
 
 
     struct TextureResource {
@@ -410,6 +412,10 @@ namespace Crescendo {
         bool materialTextureIsSrgb(int id) const;
         int boundBaseColorTexture(const CBaseEntity& material) const;
         VkDescriptorSet requestMaterialSphere(const CBaseEntity& material, float yaw, float pitch);
+        // Native Spectra Grove tree editor preview. CPU data is copied only when contentHash changes.
+        VkDescriptorSet requestGroveTreePreview(uint64_t contentHash, const Grove::ProceduralLodData* lod,
+            const std::vector<Grove::ProceduralMaterial>* materials, float yaw, float pitch, float distance,
+            const glm::vec3& target, bool wireframe);
         struct ProjectResourceStats {
             std::size_t textureBankEntries = 0;
             std::size_t textureMapEntries = 0;
@@ -756,7 +762,10 @@ namespace Crescendo {
         std::unique_ptr<NativePresentation> presentation;
         bool presentationInitialized = false;
         std::unique_ptr<MaterialSphereState> materialSphere;
+        std::unique_ptr<GrovePreviewState> grovePreview;
         std::unique_ptr<MaterialTexturePreviewState, MaterialTexturePreviewStateDeleter> materialTexturePreview;
+        void recordGroveTreePreview(VkCommandBuffer command);
+        void destroyGrovePreview();
         void recordMaterialTexturePreviews(VkCommandBuffer command);
         void destroyMaterialTexturePreviews();
         MaterialSphereState& ensureMaterialSphere();

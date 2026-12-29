@@ -1,4 +1,5 @@
 #include "servers/interface/EditorUI.hpp"
+#include "servers/interface/GroveTreeEditor.hpp"
 #include "servers/interface/EditorTheme.hpp"
 #include "servers/interface/EditorInspectors.hpp"
 #include "servers/interface/FluxWorkspace.hpp"
@@ -304,6 +305,7 @@ namespace {
     // --- CONSTRUCTOR / DESTRUCTOR ---
     EditorUI::EditorUI(bool standaloneGame) : runtimeOnly(standaloneGame) {
         fluxWorkspace = std::make_unique<FluxWorkspace>();
+        groveTreeEditor = std::make_unique<GroveTreeEditor>();
         mCurrentGizmoOperation = ImGuizmo::TRANSLATE;
         mCurrentGizmoMode = ImGuizmo::WORLD;
         activeSynthParams = SoundSynth::GetPresetCannon();
@@ -508,6 +510,7 @@ namespace {
         pendingRetroHeight = 0;
         textureFilteringError = nullptr;
         if (fluxWorkspace) fluxWorkspace->Reset();
+        if (groveTreeEditor) groveTreeEditor->Reset();
     }
 
     void EditorUI::ReleaseProjectResources() {
@@ -996,6 +999,8 @@ namespace {
                 ImGui::MenuItem("Flux Workspace", nullptr, &showFluxWorkspace,
                                 engineState == EngineState::Editor);
                 ImGui::MenuItem("Grove Vegetation", nullptr, &showGroveVegetationWindow,
+                                engineState == EngineState::Editor);
+                ImGui::MenuItem("Grove Tree Editor", nullptr, &showGroveTreeEditorWindow,
                                 engineState == EngineState::Editor);
                 ImGui::EndMenu();
             }
@@ -2208,6 +2213,9 @@ namespace {
         }
         if (showGroveVegetationWindow && engineState == EngineState::Editor) {
             DrawGroveVegetationWindow(*scene, camera);
+        }
+        if (showGroveTreeEditorWindow && engineState == EngineState::Editor && rendererRef && groveTreeEditor) {
+            groveTreeEditor->Draw(*rendererRef, projectRoot, &showGroveTreeEditorWindow);
         }
         if (fluxWorkspace) fluxWorkspace->SetScene(scene, selectedObjectIndex);
         if (showFluxWorkspace && engineState == EngineState::Editor && fluxWorkspace) {

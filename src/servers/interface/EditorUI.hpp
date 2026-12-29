@@ -35,6 +35,7 @@ namespace Crescendo {
     class SceneManager;
     class Camera;
     class FluxWorkspace;
+    class GroveTreeEditor;
 
     void UpdateEditorCamera(Crescendo::Camera& editorCam, float deltaTime);
 
@@ -240,6 +241,8 @@ namespace Crescendo {
         bool showAudioSynthWindow = false;
         bool showFluxWorkspace = false;
         bool showGroveVegetationWindow = false;
+        bool showGroveTreeEditorWindow = false;
+        std::unique_ptr<GroveTreeEditor> groveTreeEditor;
 
         // Grove Vegetation authoring state
         char groveSpeciesPath[513]{};

@@ -1,0 +1,254 @@
+#pragma once
+
+#include <crescendo/Grove.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace Crescendo::Grove {
+
+inline constexpr uint32_t ProceduralSchemaVersion = 1;
+inline constexpr uint32_t ProceduralGeneratorVersion = 1;
+inline constexpr std::size_t MaxProceduralFileBytes = 512 * 1024;
+inline constexpr std::size_t MaxProceduralGroups = 128;
+inline constexpr std::size_t MaxProceduralMaterials = 16;
+inline constexpr std::size_t MaxProceduralCurvePoints = 32;
+inline constexpr std::size_t MaxProceduralMeshAssets = 16;
+inline constexpr uint32_t MaxProceduralDepth = 12;
+inline constexpr uint32_t MaxProceduralInstances = 8192;
+inline constexpr std::size_t MaxProceduralVertices = 500'000;
+inline constexpr std::size_t MaxProceduralIndices = 1'500'000;
+inline constexpr uint32_t MaxProceduralTriangles = 500'000;
+inline constexpr uint32_t MaxProceduralBudgetTriangles = 1'000'000;
+inline constexpr uint32_t MaxProceduralBudgetVertices = 1'000'000;
+inline constexpr uint32_t MaxProceduralCount = 1024;
+inline constexpr uint32_t MaxProceduralResolution = 32;
+inline constexpr uint32_t MaxProceduralLongitudinalResolution = 64;
+
+// Piecewise-linear editable distribution/taper curve in normalized [0, 1] space.
+// Points must have strictly increasing x, start at x=0, end at x=1, and finite y in [0, 1].
+struct DistributionCurve {
+    std::vector<glm::dvec2> points{{0.0, 0.0}, {1.0, 1.0}};
+    double Evaluate(double t) const;
+    bool Validate(std::string* error = nullptr) const;
+    static DistributionCurve Linear(double start = 0.0, double end = 1.0);
+};
+
+enum class ProceduralGroupKind {
+    Tree,
+    Trunk,
+    Branch,
+    Twig,
+    Foliage,
+    Mesh,
+    Root,
+};
+
+std::string_view ProceduralGroupKindName(ProceduralGroupKind kind);
+std::optional<ProceduralGroupKind> ParseProceduralGroupKind(std::string_view name);
+
+struct ProceduralMaterial {
+    std::string id = "bark";
+    glm::vec4 baseColor{1.0f, 1.0f, 1.0f, 1.0f};
+    std::string baseColorTexture; // Optional portable project-relative PNG/JPEG path.
+    float roughness = 0.85f;
+    float metallic = 0.0f;
+    bool doubleSided = false;
+    bool alphaMasked = false;
+    float alphaCutoff = 0.5f;
+};
+
+struct ProceduralGroup {
+    std::string id;
+    ProceduralGroupKind kind = ProceduralGroupKind::Branch;
+    std::string parent; // Empty only for the root Tree group.
+    bool enabled = true;
+    uint64_t seed = 0; // Local seed offset; combined with stable group id and tree seed.
+
+    // Stem geometry.
+    Range length{1.0, 1.0}; // Height for trunks/roots, length for branches/twigs.
+    double baseRadius = 0.08;
+    double tipRadius = 0.01;
+    double taper = 1.0; // Radius falloff exponent: radius = tip + (base - tip) * (1 - t)^taper.
+    uint32_t radialResolution = 6;
+    uint32_t longitudinalResolution = 3;
+    double curvature = 0.0;        // Lateral bow amplitude in tree units.
+    double directionalNoise = 0.0; // Smooth directional wobble amplitude.
+    double gravity = 0.0;          // World-down droop along the stem.
+
+    // Placement on the parent stem.
+    Range count{1.0, 1.0};
+    double attachStart = 0.0;
+    double attachEnd = 1.0;
+    DistributionCurve growthCurve = DistributionCurve::Linear(1.0, 1.0);
+    Range branchAngle{45.0, 75.0}; // Degrees from parent tangent.
+    Range azimuth{0.0, 360.0};     // Degrees around parent tangent.
+    Range scaleVariation{1.0, 1.0};
+    double orientationVariation = 0.0; // Degrees.
+
+    // Foliage cards.
+    double foliageDensity = 1.0;
+    double cardWidth = 1.0;
+    double cardHeight = 1.0;
+
+    // Wind response sampled along the generated stem/card.
+    double windStart = 0.0;
+    double windEnd = 1.0;
+
+    std::string material = "bark";
+
+    // Imported mesh attachments (Mesh kind).
+    std::vector<std::string> meshAssets; // Portable .gltf/.glb project paths; deterministic random choice.
+    std::string pivot = "base";          // origin | base | center | tip
+    glm::dvec3 attachmentOffset{0.0};
+    glm::dvec3 attachmentRotation{0.0};  // Euler degrees, applied after pivot selection.
+};
+
+struct ProceduralLodPolicy {
+    uint32_t count = 3;
+    std::array<double, 3> branchRetain{{1.0, 0.65, 0.35}};
+    std::array<double, 3> twigRetain{{1.0, 0.55, 0.25}};
+    std::array<double, 3> foliageRetain{{1.0, 0.60, 0.30}};
+    std::array<uint32_t, 3> minRadial{{4, 3, 3}};
+    std::array<uint32_t, 3> minLongitudinal{{2, 1, 1}};
+};
+
+struct ProceduralBudget {
+    uint32_t maxTriangles = 50'000;
+    uint32_t maxVertices = 120'000;
+    uint32_t maxGroups = 48;
+    uint32_t maxInstances = 4096;
+    uint32_t maxDepth = 10;
+};
+
+struct ProceduralTreeDefinitionResult;
+struct ProceduralTreeDefinition {
+    uint32_t schemaVersion = ProceduralSchemaVersion;
+    uint32_t generatorVersion = ProceduralGeneratorVersion;
+    std::string id;
+    std::string name;
+    uint64_t seed = 0;
+    uint32_t variants = 1;
+    float windStiffness = 1.0f;
+    bool castShadows = true;
+    std::optional<TrunkCapsule> collision;
+    std::vector<ProceduralMaterial> materials;
+    std::vector<ProceduralGroup> groups;
+    ProceduralLodPolicy lod;
+    ProceduralBudget budget;
+
+    bool Validate(std::string* error = nullptr) const;
+    std::string ToJson() const;
+    static ProceduralTreeDefinitionResult Parse(std::string_view jsonText);
+    static ProceduralTreeDefinitionResult Load(std::string_view projectPath);
+    bool Save(std::string_view projectPath, std::string* error = nullptr) const;
+};
+
+struct ProceduralTreeDefinitionResult {
+    std::optional<ProceduralTreeDefinition> definition;
+    std::string error;
+    explicit operator bool() const { return definition.has_value(); }
+};
+
+struct ProceduralMeshData {
+    std::string material;
+    std::vector<MeshVertex> vertices;
+    std::vector<uint32_t> indices;
+};
+
+struct ProceduralStats {
+    uint32_t groups = 0;
+    uint32_t instances = 0;
+    uint32_t maxDepth = 0;
+    std::size_t vertices = 0;
+    std::size_t indices = 0;
+    std::size_t triangles = 0;
+};
+
+struct ProceduralLodData {
+    Bounds bounds;
+    float maxWindWeight = 0.0f;
+    std::vector<ProceduralMeshData> meshes;
+    std::map<std::string, Bounds> groupBounds;
+    ProceduralStats stats;
+};
+
+struct ProceduralVariantData {
+    std::vector<ProceduralLodData> lods;
+    ProceduralStats stats;
+};
+
+struct ProceduralLodResult {
+    std::optional<ProceduralLodData> lod;
+    std::string error;
+    std::vector<std::string> warnings;
+    explicit operator bool() const { return lod.has_value(); }
+};
+
+struct ProceduralVariantResult {
+    std::optional<ProceduralVariantData> variant;
+    std::string error;
+    std::vector<std::string> warnings;
+    explicit operator bool() const { return variant.has_value(); }
+};
+
+// Generation is CPU-only, deterministic and independent of renderer/UI code.
+ProceduralLodResult GenerateProceduralLod(const ProceduralTreeDefinition& definition, uint32_t variant, uint32_t lod);
+ProceduralVariantResult GenerateProceduralVariant(const ProceduralTreeDefinition& definition, uint32_t variant);
+
+struct ProceduralCompileImpostorOptions {
+    bool enabled = false;
+    std::string metadataPath; // Project-relative .impostor.json; atlas uses the matching .png.
+    uint32_t variant = 0;
+    uint32_t lod = 0;
+    uint32_t azimuths = 8;
+    uint32_t resolution = 128;
+    uint32_t padding = 2;
+    float alphaCutoff = 0.5f;
+};
+
+struct ProceduralCompileOptions {
+    std::string runtimeTreePath; // Project-relative .tree runtime asset.
+    std::string bakedDirectory;  // Project-relative directory for generated GLB LOD files.
+    ProceduralCompileImpostorOptions impostor;
+};
+
+struct ProceduralCompileResult {
+    bool compiled = false;
+    std::string error;
+    std::vector<std::string> files;
+    std::vector<ProceduralStats> variantStats;
+    std::vector<std::string> warnings;
+    explicit operator bool() const { return compiled; }
+};
+
+// Compiles the source definition to a standalone .tree species + baked GLB LODs
+// compatible with TreeAsset/Prepare and the existing Grove runtime.
+ProceduralCompileResult CompileProceduralRuntime(const ProceduralTreeDefinition& definition,
+                                                 const ProceduralCompileOptions& options);
+
+enum class ProceduralPreset {
+    Pine,
+    Birch,
+    Maple,
+    Broadleaf,
+    Bush,
+    Grass,
+};
+
+std::string_view ProceduralPresetName(ProceduralPreset preset);
+std::optional<ProceduralPreset> ParseProceduralPreset(std::string_view name);
+ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset,
+                                              std::string_view textureDirectory = {});
+// Creates missing original placeholder PNG textures referenced by a preset's materials.
+// Existing files are left untouched so artist replacements are never overwritten.
+bool WritePresetPlaceholderTextures(ProceduralPreset preset, std::string_view textureDirectory,
+                                    std::string* error = nullptr);
+
+} // namespace Crescendo::Grove

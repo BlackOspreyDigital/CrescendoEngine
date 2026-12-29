@@ -1,0 +1,880 @@
+#include <crescendo/GroveProcedural.hpp>
+
+#include "IO/VirtualFileSystem.hpp"
+#include "modules/gltf/GroveModel.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <glm/gtc/constants.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <limits>
+#include <map>
+#include <set>
+#include <utility>
+
+namespace Crescendo::Grove {
+namespace {
+
+constexpr double Pi = glm::pi<double>();
+constexpr double TwoPi = glm::two_pi<double>();
+
+double Clamp01(double value) { return std::clamp(value, 0.0, 1.0); }
+
+uint64_t Mix(uint64_t key) {
+    key = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    key = (key ^ (key >> 27)) * 0x94d049bb133111ebULL;
+    return key ^ (key >> 31);
+}
+
+uint64_t Key(std::string_view id) {
+    uint64_t value = 14695981039346656037ULL;
+    for (const unsigned char c : id) value = (value ^ c) * 1099511628211ULL;
+    return Mix(value);
+}
+
+class Rng {
+public:
+    explicit Rng(uint64_t seed) : state(seed) {}
+    uint64_t Next() { return Mix(state += 0x9e3779b97f4a7c15ULL); }
+    double Unit() { return static_cast<double>(Next() >> 11) * 0x1p-53; }
+    double Range(double lo, double hi) { return lo + (hi - lo) * Unit(); }
+    uint32_t Count(uint32_t lo, uint32_t hi) {
+        if (hi <= lo) return lo;
+        return lo + static_cast<uint32_t>((Next() >> 32) % (uint64_t(hi - lo) + 1));
+    }
+private:
+    uint64_t state;
+};
+
+struct Frame {
+    glm::dvec3 p{0.0};
+    glm::dvec3 x{1.0, 0.0, 0.0};
+    glm::dvec3 y{0.0, 1.0, 0.0};
+    glm::dvec3 z{0.0, 0.0, 1.0};
+};
+
+Frame FrameFromTangent(glm::dvec3 tangent, glm::dvec3 hintX) {
+    tangent = glm::length(tangent) > 1e-12 ? glm::normalize(tangent) : glm::dvec3(0.0, 1.0, 0.0);
+    hintX -= tangent * glm::dot(hintX, tangent);
+    if (glm::length(hintX) < 1e-7) {
+        const glm::dvec3 fallback = std::abs(tangent.z) < 0.9 ? glm::dvec3(0.0, 0.0, 1.0) : glm::dvec3(1.0, 0.0, 0.0);
+        hintX = fallback - tangent * glm::dot(fallback, tangent);
+    }
+    hintX = glm::normalize(hintX);
+    const glm::dvec3 z = glm::cross(hintX, tangent);
+    return {glm::dvec3(0.0), hintX, tangent, glm::normalize(z)};
+}
+
+glm::dmat4 FrameMatrix(const Frame& frame, glm::dvec3 origin) {
+    return glm::dmat4{
+        glm::dvec4(frame.x, 0.0),
+        glm::dvec4(frame.y, 0.0),
+        glm::dvec4(frame.z, 0.0),
+        glm::dvec4(origin, 1.0),
+    };
+}
+
+glm::dvec3 XformPoint(const glm::dmat4& matrix, const glm::dvec3& point) {
+    return glm::dvec3(matrix * glm::dvec4(point, 1.0));
+}
+
+glm::dmat4 RotationDegrees(const glm::dvec3& degrees) {
+    const double x = glm::radians(degrees.x);
+    const double y = glm::radians(degrees.y);
+    const double z = glm::radians(degrees.z);
+    glm::dmat4 result(1.0);
+    result = glm::rotate(result, z, glm::dvec3(0.0, 0.0, 1.0));
+    result = glm::rotate(result, y, glm::dvec3(0.0, 1.0, 0.0));
+    result = glm::rotate(result, x, glm::dvec3(1.0, 0.0, 0.0));
+    return result;
+}
+
+struct CurveSampler {
+    std::array<double, 65> cdf{};
+    double total = 0.0;
+
+    explicit CurveSampler(const DistributionCurve& curve) {
+        cdf[0] = 0.0;
+        double previous = std::max(0.0, curve.Evaluate(0.0));
+        for (std::size_t i = 1; i < cdf.size(); ++i) {
+            const double current = std::max(0.0, curve.Evaluate(static_cast<double>(i) / 64.0));
+            cdf[i] = cdf[i - 1] + 0.5 * (previous + current);
+            previous = current;
+        }
+        total = cdf.back();
+    }
+
+    double Sample(double u) const {
+        const double target = Clamp01(u) * (total > 1e-8 ? total : 1.0);
+        if (total <= 1e-8) return Clamp01(u);
+        for (std::size_t i = 1; i < cdf.size(); ++i) {
+            if (target <= cdf[i]) {
+                const double span = cdf[i] - cdf[i - 1];
+                const double local = span > 1e-12 ? (target - cdf[i - 1]) / span : 0.0;
+                return Clamp01((static_cast<double>(i - 1) + local) / 64.0);
+            }
+        }
+        return 1.0;
+    }
+};
+
+struct StemSample {
+    Frame frame;
+    double t = 0.0;
+    double radius = 0.0;
+    double wind = 0.0;
+};
+
+struct PlacementCandidate {
+    uint32_t index = 0;
+    double t = 0.0;
+    double azimuthDeg = 0.0;
+    double angleDeg = 0.0;
+    double scale = 1.0;
+    double rollDeg = 0.0;
+    double length = 1.0;
+    double significance = 0.0;
+    uint64_t seed = 0;
+};
+
+struct LoadedMeshSource {
+    SourceModel model;
+    Bounds bounds;
+    bool boundsValid = false;
+};
+
+Bounds ExpandBounds(Bounds bounds, const glm::vec3& point) {
+    bounds.min = glm::min(bounds.min, point);
+    bounds.max = glm::max(bounds.max, point);
+    return bounds;
+}
+
+Bounds EmptyBounds() {
+    constexpr float max = std::numeric_limits<float>::max();
+    return {{max, max, max}, {-max, -max, -max}};
+}
+
+bool BoundsValid(const Bounds& bounds) {
+    return bounds.min.x <= bounds.max.x && bounds.min.y <= bounds.max.y && bounds.min.z <= bounds.max.z;
+}
+
+StemSample SampleStem(const std::vector<StemSample>& samples, double t) {
+    if (samples.empty()) return {};
+    if (samples.size() == 1) return samples.front();
+    t = Clamp01(t);
+    const double scaled = t * static_cast<double>(samples.size() - 1);
+    const std::size_t index = std::min(samples.size() - 2, static_cast<std::size_t>(std::floor(scaled)));
+    const double u = scaled - static_cast<double>(index);
+    const auto& a = samples[index];
+    const auto& b = samples[index + 1];
+    const glm::dvec3 tangent = glm::normalize(glm::mix(a.frame.y, b.frame.y, u));
+    const glm::dvec3 hintX = glm::mix(a.frame.x, b.frame.x, u);
+    Frame frame = FrameFromTangent(tangent, hintX);
+    frame.p = glm::mix(a.frame.p, b.frame.p, u);
+    return {frame, glm::mix(a.t, b.t, u), glm::mix(a.radius, b.radius, u), glm::mix(a.wind, b.wind, u)};
+}
+
+uint32_t RadialForLod(const ProceduralGroup& group, const ProceduralLodPolicy& policy, uint32_t lod) {
+    if (lod == 0) return group.radialResolution;
+    return std::max(policy.minRadial[lod], group.radialResolution > 2u * lod ? group.radialResolution - 2u * lod : 0u);
+}
+
+uint32_t LongitudinalForLod(const ProceduralGroup& group, const ProceduralLodPolicy& policy, uint32_t lod) {
+    if (lod == 0) return group.longitudinalResolution;
+    return std::max(policy.minLongitudinal[lod],
+                    group.longitudinalResolution > lod ? group.longitudinalResolution - lod : 0u);
+}
+
+class Generator {
+public:
+    Generator(const ProceduralTreeDefinition& definition, uint32_t variantIndex, uint32_t lodIndex)
+        : definition(definition), variant(variantIndex), lod(lodIndex), policy(definition.lod),
+          maxInstances(std::min(definition.budget.maxInstances, MaxProceduralInstances)),
+          maxVertices(std::min(definition.budget.maxVertices, static_cast<uint32_t>(MaxProceduralVertices))),
+          maxTriangles(std::min(definition.budget.maxTriangles, MaxProceduralTriangles)),
+          maxDepth(std::min(definition.budget.maxDepth, MaxProceduralDepth)) {
+        for (const auto& material : definition.materials) {
+            materialIndex.emplace(material.id, materialIndex.size());
+            batches.emplace_back();
+            batches.back().material = material.id;
+        }
+        std::map<std::string, const ProceduralGroup*> byId;
+        for (const auto& group : definition.groups) byId.emplace(group.id, &group);
+        for (const auto& group : definition.groups) {
+            if (group.kind != ProceduralGroupKind::Tree) children[byId.find(group.parent)->second].push_back(&group);
+        }
+        for (const auto& group : definition.groups) {
+            if (group.kind == ProceduralGroupKind::Tree) tree = &group;
+        }
+        output.bounds = EmptyBounds();
+        const uint64_t variantBase = Mix(Mix(definition.seed ^ Key(definition.id)) ^ Mix(uint64_t(variant) + 1));
+        treeSeed = variantBase;
+    }
+
+    ProceduralLodResult Run() {
+        std::string error;
+        if (!definition.Validate(&error)) return {std::nullopt, error};
+        if (variant >= definition.variants) return {std::nullopt, "variant index is out of range"};
+        if (lod >= definition.lod.count || lod >= MaxTreeLods) return {std::nullopt, "LOD index is out of range"};
+        if (!tree) return {std::nullopt, "tree group is missing"};
+        for (const auto* child : children[tree]) {
+            if (!child->enabled) continue;
+            GenerateTreeChild(*child, 1);
+            if (!failure.empty()) return {std::nullopt, failure};
+        }
+        if (!BoundsValid(output.bounds)) return {std::nullopt, "procedural generation produced no geometry"};
+        BuildFinalMeshes();
+        warnings = ComputeWarnings();
+        return {std::move(output), {}, warnings};
+    }
+
+private:
+    const ProceduralTreeDefinition& definition;
+    uint32_t variant = 0;
+    uint32_t lod = 0;
+    const ProceduralLodPolicy& policy;
+    uint32_t maxInstances = 0;
+    uint32_t maxVertices = 0;
+    uint32_t maxTriangles = 0;
+    uint32_t maxDepth = 0;
+    const ProceduralGroup* tree = nullptr;
+    uint64_t treeSeed = 0;
+    std::map<const ProceduralGroup*, std::vector<const ProceduralGroup*>> children;
+    std::map<std::string, std::size_t> materialIndex;
+    std::vector<ProceduralMeshData> batches;
+    ProceduralLodData output;
+    std::map<std::string, Bounds> groupBounds;
+    std::set<std::string> activeGroups;
+    std::map<std::string, LoadedMeshSource> meshCache;
+    std::string failure;
+    std::vector<std::string> warnings;
+    uint32_t generatedInstances = 0;
+    uint32_t generatedDepth = 0;
+
+    bool Fail(std::string message) {
+        if (failure.empty()) failure = std::move(message);
+        return false;
+    }
+
+    bool AddInstance(const std::string& groupId) {
+        if (generatedInstances >= maxInstances) {
+            return Fail("generation exceeds max_instances budget (" + std::to_string(maxInstances) + ")");
+        }
+        ++generatedInstances;
+        activeGroups.insert(groupId);
+        return true;
+    }
+
+    bool CheckGeometryDelta(std::size_t addedVertices, std::size_t addedIndices) {
+        if (output.stats.vertices + addedVertices > maxVertices)
+            return Fail("generation exceeds max_vertices budget (" + std::to_string(maxVertices) + ")");
+        if (output.stats.indices + addedIndices > MaxProceduralIndices ||
+            (output.stats.indices + addedIndices) / 3 > maxTriangles)
+            return Fail("generation exceeds max_triangles budget (" + std::to_string(maxTriangles) + ")");
+        return true;
+    }
+
+    bool AppendGeometry(const std::string& groupId, const std::string& material,
+                        std::vector<MeshVertex>& vertices, std::vector<uint32_t>& indices) {
+        if (vertices.empty() || indices.empty()) return true;
+        if (!CheckGeometryDelta(vertices.size(), indices.size())) return false;
+        const auto it = materialIndex.find(material);
+        if (it == materialIndex.end()) return Fail("unknown material '" + material + "'");
+        auto& target = batches[it->second];
+        const uint32_t base = static_cast<uint32_t>(target.vertices.size());
+        target.vertices.insert(target.vertices.end(), vertices.begin(), vertices.end());
+        target.indices.reserve(target.indices.size() + indices.size());
+        for (const uint32_t index : indices) target.indices.push_back(base + index);
+        auto boundsIt = groupBounds.emplace(groupId, EmptyBounds()).first;
+        for (const auto& vertex : vertices) {
+            output.bounds = ExpandBounds(output.bounds, vertex.position);
+            boundsIt->second = ExpandBounds(boundsIt->second, vertex.position);
+        }
+        output.stats.vertices += vertices.size();
+        output.stats.indices += indices.size();
+        output.stats.triangles = output.stats.indices / 3;
+        return true;
+    }
+
+    double RadiusAt(const ProceduralGroup& group, double length, double totalScale, double t) const {
+        const double base = group.baseRadius * totalScale;
+        const double tip = group.tipRadius * totalScale;
+        const double factor = std::pow(Clamp01(1.0 - t), std::max(0.1, group.taper));
+        return std::max(0.0, tip + (base - tip) * factor);
+    }
+
+    std::vector<StemSample> BuildStemSamples(const ProceduralGroup& group, const glm::dmat4& anchor,
+                                             uint64_t instanceSeed, double totalScale, double length) {
+        Rng rng(Mix(instanceSeed ^ 0x9b7f73c5d1a4e203ULL));
+        const uint32_t segments = LongitudinalForLod(group, policy, lod);
+        const double bendAmount = length * group.curvature * 0.35;
+        const double bendAngle = rng.Range(0.0, TwoPi);
+        const double bendX = bendAmount * std::cos(bendAngle);
+        const double bendZ = bendAmount * std::sin(bendAngle);
+        const double noiseAmount = length * group.directionalNoise * 0.12;
+        const double noiseAngle = rng.Range(0.0, TwoPi);
+        const double noiseFreq = rng.Range(1.0, 4.0);
+        const double noisePhase = rng.Range(0.0, TwoPi);
+        const glm::dvec3 anchorHint = glm::normalize(glm::dvec3(anchor[0]));
+
+        std::vector<glm::dvec3> points;
+        points.reserve(segments + 1);
+        for (uint32_t i = 0; i <= segments; ++i) {
+            const double t = static_cast<double>(i) / static_cast<double>(segments);
+            const double envelope = std::sin(Pi * t);
+            const double wobble = envelope * noiseAmount;
+            const glm::dvec3 local{
+                bendX * t * t + wobble * std::cos(noiseAngle) * std::sin(noiseFreq * Pi * t + noisePhase),
+                length * t,
+                bendZ * t * t + wobble * std::sin(noiseAngle) * std::sin(noiseFreq * Pi * t + noisePhase),
+            };
+            glm::dvec3 point = XformPoint(anchor, local);
+            point.z -= group.gravity * length * t * t;
+            point.z = std::max(0.0, point.z);
+            points.push_back(point);
+        }
+
+        std::vector<StemSample> samples;
+        samples.reserve(points.size());
+        glm::dvec3 previousHint = anchorHint;
+        for (std::size_t i = 0; i < points.size(); ++i) {
+            const glm::dvec3 previous = points[i == 0 ? 0 : i - 1];
+            const glm::dvec3 next = points[i + 1 < points.size() ? i + 1 : i];
+            const glm::dvec3 tangent = points.size() > 1 ? glm::normalize(next - previous) : glm::dvec3(0.0, 1.0, 0.0);
+            Frame frame = FrameFromTangent(tangent, previousHint);
+            frame.p = points[i];
+            previousHint = frame.x;
+            const double t = static_cast<double>(i) / static_cast<double>(segments);
+            const double radius = RadiusAt(group, length, totalScale, t);
+            const double wind = Clamp01(glm::mix(group.windStart, group.windEnd, t));
+            samples.push_back({frame, t, radius, wind});
+        }
+        return samples;
+    }
+
+    bool EmitStemMesh(const ProceduralGroup& group, const std::vector<StemSample>& samples, double length, double totalScale) {
+        const uint32_t radial = RadialForLod(group, policy, lod);
+        const uint32_t segments = static_cast<uint32_t>(samples.size() - 1);
+        if (radial < 3 || samples.size() < 2) return Fail("stem resolution is invalid");
+        std::vector<MeshVertex> vertices;
+        std::vector<uint32_t> indices;
+        vertices.reserve((segments + 1) * radial + 1);
+        indices.reserve(segments * radial * 6 + radial * 3);
+
+        for (uint32_t i = 0; i <= segments; ++i) {
+            const StemSample& sample = samples[i];
+            const double t = sample.t;
+            const double eps = 1e-4;
+            const double r0 = RadiusAt(group, length, totalScale, std::max(0.0, t - eps));
+            const double r1 = RadiusAt(group, length, totalScale, std::min(1.0, t + eps));
+            const double drds = (r1 - r0) / (2.0 * eps * std::max(length, 1e-5));
+            for (uint32_t s = 0; s < radial; ++s) {
+                const double angle = TwoPi * static_cast<double>(s) / static_cast<double>(radial);
+                const double cs = std::cos(angle);
+                const double sn = std::sin(angle);
+                const glm::dvec3 radialDir = sample.frame.x * cs + sample.frame.z * sn;
+                const glm::dvec3 around = -sample.frame.x * sn + sample.frame.z * cs;
+                const glm::dvec3 along = sample.frame.y + radialDir * drds;
+                glm::dvec3 normal = glm::cross(along, around);
+                if (glm::length(normal) < 1e-9) normal = radialDir;
+                normal = glm::normalize(normal);
+                glm::dvec3 tangent = along - normal * glm::dot(along, normal);
+                if (glm::length(tangent) < 1e-9) tangent = sample.frame.y;
+                tangent = glm::normalize(tangent);
+                MeshVertex vertex;
+                vertex.position = glm::vec3(sample.frame.p + radialDir * sample.radius);
+                vertex.position.z = std::max(0.0f, vertex.position.z);
+                vertex.normal = glm::vec3(normal);
+                vertex.color = glm::vec4(1.0f);
+                vertex.tangent = glm::vec4(glm::vec3(tangent), 1.0f);
+                vertex.uv0 = {static_cast<float>(s) / static_cast<float>(radial),
+                              static_cast<float>(t * length)};
+                vertex.windWeight = static_cast<float>(sample.wind);
+                vertices.push_back(vertex);
+            }
+        }
+        for (uint32_t i = 0; i < segments; ++i) {
+            for (uint32_t s = 0; s < radial; ++s) {
+                const uint32_t sNext = (s + 1) % radial;
+                const uint32_t a = i * radial + s;
+                const uint32_t b = i * radial + sNext;
+                const uint32_t c = (i + 1) * radial + s;
+                const uint32_t d = (i + 1) * radial + sNext;
+                indices.insert(indices.end(), {a, c, b, c, d, b});
+            }
+        }
+        // Close the tip with a small cap.
+        const StemSample& tip = samples.back();
+        const uint32_t capCenter = static_cast<uint32_t>(vertices.size());
+        MeshVertex center;
+        center.position = glm::vec3(tip.frame.p);
+        center.normal = glm::vec3(tip.frame.y);
+        center.color = glm::vec4(1.0f);
+        center.tangent = glm::vec4(glm::vec3(tip.frame.x), 1.0f);
+        center.uv0 = {0.5f, static_cast<float>(length)};
+        center.windWeight = static_cast<float>(tip.wind);
+        vertices.push_back(center);
+        const uint32_t lastRing = segments * radial;
+        for (uint32_t s = 0; s < radial; ++s) {
+            const uint32_t sNext = (s + 1) % radial;
+            indices.insert(indices.end(), {capCenter, lastRing + sNext, lastRing + s});
+        }
+        return AppendGeometry(group.id, group.material, vertices, indices);
+    }
+
+    void GenerateTreeChild(const ProceduralGroup& group, uint32_t depth) {
+        if (!failure.empty() || depth > maxDepth || depth > MaxProceduralDepth) {
+            Fail("generation exceeds max_depth budget (" + std::to_string(maxDepth) + ")");
+            return;
+        }
+        generatedDepth = std::max(generatedDepth, depth);
+        if (group.kind == ProceduralGroupKind::Trunk) {
+            Rng scaleRng(Mix(treeSeed ^ Key(group.id) ^ Mix(group.seed) ^ 0x71a4d3ULL));
+            const double scale = scaleRng.Range(group.scaleVariation.min, group.scaleVariation.max);
+            Frame trunkFrame;
+            trunkFrame.x = glm::dvec3(1.0, 0.0, 0.0);
+            trunkFrame.y = glm::dvec3(0.0, 0.0, 1.0);
+            trunkFrame.z = glm::dvec3(0.0, -1.0, 0.0);
+            const uint64_t seed = Mix(treeSeed ^ Key(group.id) ^ Mix(group.seed));
+            GenerateStem(group, FrameMatrix(trunkFrame, glm::dvec3(0.0)), seed, scale, depth);
+            return;
+        }
+        if (group.kind == ProceduralGroupKind::Root) {
+            GenerateRootGroup(group, depth);
+            return;
+        }
+        if (group.kind == ProceduralGroupKind::Mesh) {
+            Rng countRng(Mix(treeSeed ^ Key(group.id) ^ Mix(group.seed) ^ 0xc2d9ULL));
+            const uint32_t count = countRng.Count(static_cast<uint32_t>(group.count.min),
+                                                  static_cast<uint32_t>(group.count.max));
+            for (uint32_t i = 0; i < count && failure.empty(); ++i) {
+                const uint64_t seed = Mix(treeSeed ^ Key(group.id) ^ Mix(group.seed) ^ Mix(uint64_t(i) + 1));
+                Rng scaleRng(Mix(seed ^ 0x77c1d2ULL));
+                const double chosenScale = scaleRng.Range(group.scaleVariation.min, group.scaleVariation.max);
+                Frame frame;
+                frame.x = glm::dvec3(1.0, 0.0, 0.0);
+                frame.y = glm::dvec3(0.0, 1.0, 0.0);
+                frame.z = glm::dvec3(0.0, 0.0, 1.0);
+                EmitMeshAttachment(group, FrameMatrix(frame, glm::dvec3(0.0)), seed, chosenScale, true);
+            }
+            return;
+        }
+    }
+
+    void GenerateRootGroup(const ProceduralGroup& group, uint32_t depth) {
+        Rng rng(Mix(treeSeed ^ Key(group.id) ^ Mix(group.seed) ^ 0x2f93ULL));
+        const uint32_t count = rng.Count(static_cast<uint32_t>(group.count.min), static_cast<uint32_t>(group.count.max));
+        const double phase = rng.Range(0.0, TwoPi);
+        for (uint32_t i = 0; i < count && failure.empty(); ++i) {
+            const double azimuth = glm::radians(group.azimuth.min) +
+                (glm::radians(group.azimuth.max) - glm::radians(group.azimuth.min)) *
+                (static_cast<double>(i) + 0.5) / std::max(1u, count);
+            const double angle = azimuth + phase;
+            const glm::dvec3 radial(std::cos(angle), std::sin(angle), 0.0);
+            const glm::dvec3 tangent = glm::normalize(radial - glm::dvec3(0.0, 0.0, 0.16));
+            const glm::dvec3 hint = glm::cross(tangent, glm::dvec3(0.0, 0.0, 1.0));
+            Frame frame = FrameFromTangent(tangent, glm::length(hint) > 1e-6 ? hint : glm::dvec3(0.0, 1.0, 0.0));
+            frame.p = glm::dvec3(0.0);
+            Rng scaleRng(Mix(rng.Next() ^ Mix(i + 1)));
+            const double scale = scaleRng.Range(group.scaleVariation.min, group.scaleVariation.max);
+            const uint64_t seed = Mix(treeSeed ^ Key(group.id) ^ Mix(group.seed) ^ Mix(uint64_t(i) + 1));
+            GenerateStem(group, FrameMatrix(frame, glm::dvec3(0.0)), seed, scale, depth);
+        }
+    }
+
+    void GenerateStem(const ProceduralGroup& group, const glm::dmat4& anchor, uint64_t instanceSeed,
+                      double totalScale, uint32_t depth) {
+        if (!failure.empty()) return;
+        if (depth > maxDepth || depth > MaxProceduralDepth) {
+            Fail("generation exceeds max_depth budget (" + std::to_string(maxDepth) + ")");
+            return;
+        }
+        generatedDepth = std::max(generatedDepth, depth);
+        Rng lengthRng(Mix(instanceSeed ^ 0x4a9e2c3bULL));
+        const double length = lengthRng.Range(group.length.min, group.length.max) * totalScale;
+        if (!(length > 1e-5)) return;
+        if (!AddInstance(group.id)) return;
+        const auto samples = BuildStemSamples(group, anchor, instanceSeed, totalScale, length);
+        if (!EmitStemMesh(group, samples, length, totalScale)) return;
+
+        const auto childIt = children.find(&group);
+        if (childIt == children.end()) return;
+        for (const auto* child : childIt->second) {
+            if (!child->enabled || !failure.empty()) continue;
+            switch (child->kind) {
+                case ProceduralGroupKind::Branch:
+                case ProceduralGroupKind::Twig:
+                    GenerateBranchChildren(*child, samples, instanceSeed, totalScale, depth + 1);
+                    break;
+                case ProceduralGroupKind::Foliage:
+                    GenerateFoliage(*child, samples, instanceSeed, totalScale, depth + 1);
+                    break;
+                case ProceduralGroupKind::Mesh:
+                    GenerateMeshChildren(*child, samples, instanceSeed, totalScale, depth + 1);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    std::vector<PlacementCandidate> BuildCandidates(const ProceduralGroup& group, uint64_t parentSeed,
+                                                    bool multiplierDensity) {
+        std::vector<PlacementCandidate> result;
+        const uint64_t groupSeed = Mix(parentSeed ^ Key(group.id) ^ Mix(group.seed));
+        Rng layout(Mix(groupSeed ^ 0x83b7d2ULL));
+        const uint32_t baseCount = layout.Count(static_cast<uint32_t>(group.count.min),
+                                                static_cast<uint32_t>(group.count.max));
+        uint32_t count = baseCount;
+        if (multiplierDensity) {
+            const double scaled = static_cast<double>(baseCount) * group.foliageDensity;
+            count = static_cast<uint32_t>(std::clamp(std::llround(scaled), 0LL, static_cast<long long>(MaxProceduralCount)));
+        }
+        if (count == 0) return result;
+        const CurveSampler sampler(group.growthCurve);
+        Rng layout2(Mix(groupSeed ^ 0x72a1c9ULL));
+        const double azimuthSpan = group.azimuth.max - group.azimuth.min;
+        const double phaseJitter = layout2.Range(0.0, std::max(1e-6, azimuthSpan / std::max(1u, count) * 0.35));
+        for (uint32_t i = 0; i < count; ++i) {
+            Rng rng(Mix(groupSeed ^ Mix(uint64_t(i) + 1) ^ 0x5c1d9eULL));
+            PlacementCandidate candidate;
+            candidate.index = i;
+            const double u = rng.Unit();
+            candidate.t = group.attachStart + (group.attachEnd - group.attachStart) * sampler.Sample(u);
+            candidate.azimuthDeg = group.azimuth.min +
+                (static_cast<double>(i) + 0.5) / static_cast<double>(count) * azimuthSpan +
+                phaseJitter * rng.Range(-1.0, 1.0);
+            candidate.azimuthDeg = std::clamp(candidate.azimuthDeg, 0.0, 360.0);
+            candidate.angleDeg = rng.Range(group.branchAngle.min, group.branchAngle.max);
+            candidate.scale = rng.Range(group.scaleVariation.min, group.scaleVariation.max);
+            candidate.rollDeg = rng.Range(-group.orientationVariation, group.orientationVariation);
+            candidate.length = rng.Range(group.length.min, group.length.max);
+            candidate.significance = (group.baseRadius > 0.0 ? group.baseRadius : 0.0001) *
+                candidate.length * candidate.scale;
+            candidate.seed = Mix(groupSeed ^ Mix(uint64_t(i) + 1) ^ 0x1a2b3c4dULL);
+            result.push_back(candidate);
+        }
+        return result;
+    }
+
+    std::vector<PlacementCandidate> ApplyBranchRetention(const ProceduralGroup& group,
+                                                         std::vector<PlacementCandidate> candidates) {
+        if (lod == 0 || candidates.empty()) return candidates;
+        const double retain = group.kind == ProceduralGroupKind::Twig
+            ? policy.twigRetain[lod]
+            : policy.branchRetain[lod];
+        const std::size_t keep = std::min(candidates.size(),
+            static_cast<std::size_t>(std::ceil(retain * static_cast<double>(candidates.size()))));
+        if (keep == 0) return {};
+        if (keep >= candidates.size()) return candidates;
+        std::vector<std::size_t> order(candidates.size());
+        for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+        std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            if (candidates[a].significance != candidates[b].significance)
+                return candidates[a].significance > candidates[b].significance;
+            return candidates[a].index < candidates[b].index;
+        });
+        std::vector<std::size_t> selected(order.begin(), order.begin() + static_cast<std::ptrdiff_t>(keep));
+        std::sort(selected.begin(), selected.end());
+        std::vector<PlacementCandidate> kept;
+        kept.reserve(keep);
+        for (const auto index : selected) kept.push_back(candidates[index]);
+        return kept;
+    }
+
+    void GenerateBranchChildren(const ProceduralGroup& group, const std::vector<StemSample>& parentSamples,
+                                uint64_t parentSeed, double parentScale, uint32_t depth) {
+        if (!failure.empty()) return;
+        if (depth > maxDepth || depth > MaxProceduralDepth) {
+            Fail("generation exceeds max_depth budget (" + std::to_string(maxDepth) + ")");
+            return;
+        }
+        generatedDepth = std::max(generatedDepth, depth);
+        auto candidates = ApplyBranchRetention(group, BuildCandidates(group, parentSeed, false));
+        for (const auto& candidate : candidates) {
+            if (!failure.empty()) break;
+            const StemSample parent = SampleStem(parentSamples, candidate.t);
+            const double azimuth = glm::radians(candidate.azimuthDeg);
+            const double tilt = glm::radians(candidate.angleDeg);
+            const glm::dvec3 radial = parent.frame.x * std::cos(azimuth) + parent.frame.z * std::sin(azimuth);
+            const glm::dvec3 direction = glm::normalize(parent.frame.y * std::cos(tilt) + radial * std::sin(tilt));
+            glm::dvec3 hint = glm::cross(parent.frame.y, radial);
+            if (glm::length(hint) < 1e-6) hint = parent.frame.x;
+            Frame frame = FrameFromTangent(direction, hint);
+            frame.p = parent.frame.p;
+            const glm::dmat4 anchor = FrameMatrix(frame, parent.frame.p);
+            GenerateStem(group, anchor, candidate.seed, parentScale * candidate.scale, depth);
+        }
+    }
+
+    void GenerateFoliage(const ProceduralGroup& group, const std::vector<StemSample>& parentSamples,
+                         uint64_t parentSeed, double parentScale, uint32_t depth) {
+        if (!failure.empty()) return;
+        if (depth > maxDepth || depth > MaxProceduralDepth) {
+            Fail("generation exceeds max_depth budget (" + std::to_string(maxDepth) + ")");
+            return;
+        }
+        generatedDepth = std::max(generatedDepth, depth);
+        auto candidates = BuildCandidates(group, parentSeed, true);
+        if (lod > 0 && !candidates.empty()) {
+            const double retain = policy.foliageRetain[lod];
+            const std::size_t keep = std::min(candidates.size(),
+                static_cast<std::size_t>(std::ceil(retain * static_cast<double>(candidates.size()))));
+            std::vector<PlacementCandidate> kept;
+            kept.reserve(keep);
+            for (std::size_t i = 0; i < keep; ++i) {
+                const std::size_t index = keep == 1 ? candidates.size() / 2 :
+                    (i * (candidates.size() - 1)) / std::max<std::size_t>(1, keep - 1);
+                kept.push_back(candidates[index]);
+            }
+            candidates = std::move(kept);
+        }
+        if (candidates.empty()) return;
+        std::vector<MeshVertex> vertices;
+        std::vector<uint32_t> indices;
+        vertices.reserve(candidates.size() * 4);
+        indices.reserve(candidates.size() * 6);
+        for (const auto& candidate : candidates) {
+            if (!AddInstance(group.id)) return;
+            const StemSample parent = SampleStem(parentSamples, candidate.t);
+            const double azimuth = glm::radians(candidate.azimuthDeg);
+            const double scale = parentScale * candidate.scale;
+            const double width = std::max(0.001, group.cardWidth * scale);
+            const double height = std::max(0.001, group.cardHeight * scale);
+            const glm::dvec3 radial = parent.frame.x * std::cos(azimuth) + parent.frame.z * std::sin(azimuth);
+            const glm::dvec3 up = glm::normalize(parent.frame.y * 0.72 + radial * 0.55);
+            glm::dvec3 side = glm::normalize(glm::cross(radial, up));
+            if (glm::length(side) < 1e-5) side = parent.frame.x;
+            const double roll = glm::radians(candidate.rollDeg);
+            const glm::dvec3 normal = glm::normalize(glm::cross(side, up));
+            const glm::dvec3 rolledSide = side * std::cos(roll) + up * std::sin(roll);
+            const glm::dvec3 rolledUp = -side * std::sin(roll) + up * std::cos(roll);
+            const glm::dvec3 center = parent.frame.p + rolledUp * (height * 0.5) + radial * (width * 0.03);
+            const glm::dvec3 halfW = rolledSide * (width * 0.5);
+            const glm::dvec3 halfH = rolledUp * (height * 0.5);
+            glm::dvec3 corners[4] = {
+                center - halfW - halfH,
+                center + halfW - halfH,
+                center + halfW + halfH,
+                center - halfW + halfH,
+            };
+            double minZ = corners[0].z;
+            for (const auto& corner : corners) minZ = std::min(minZ, corner.z);
+            if (minZ < 0.0) {
+                for (auto& corner : corners) corner.z -= minZ;
+            }
+            const glm::vec3 normal3(normal);
+            const glm::vec3 tangent3(rolledSide);
+            const float wind = static_cast<float>(Clamp01(glm::mix(group.windStart, group.windEnd, parent.t)));
+            const auto addVertex = [&](const glm::dvec3& position, const glm::vec2& uv) {
+                MeshVertex vertex;
+                vertex.position = glm::vec3(position);
+                vertex.normal = normal3;
+                vertex.color = glm::vec4(1.0f);
+                vertex.tangent = glm::vec4(tangent3, 1.0f);
+                vertex.uv0 = uv;
+                vertex.windWeight = wind;
+                vertices.push_back(vertex);
+            };
+            addVertex(corners[0], {0.0f, 1.0f});
+            addVertex(corners[1], {1.0f, 1.0f});
+            addVertex(corners[2], {1.0f, 0.0f});
+            addVertex(corners[3], {0.0f, 0.0f});
+            const uint32_t base = static_cast<uint32_t>(vertices.size() - 4);
+            indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+        }
+        AppendGeometry(group.id, group.material, vertices, indices);
+    }
+
+    void GenerateMeshChildren(const ProceduralGroup& group, const std::vector<StemSample>& parentSamples,
+                              uint64_t parentSeed, double parentScale, uint32_t depth) {
+        if (!failure.empty()) return;
+        if (depth > maxDepth || depth > MaxProceduralDepth) {
+            Fail("generation exceeds max_depth budget (" + std::to_string(maxDepth) + ")");
+            return;
+        }
+        generatedDepth = std::max(generatedDepth, depth);
+        const auto candidates = BuildCandidates(group, parentSeed, false);
+        for (const auto& candidate : candidates) {
+            if (!failure.empty()) break;
+            const StemSample parent = SampleStem(parentSamples, candidate.t);
+            const double azimuth = glm::radians(candidate.azimuthDeg);
+            const double tilt = glm::radians(candidate.angleDeg);
+            const glm::dvec3 radial = parent.frame.x * std::cos(azimuth) + parent.frame.z * std::sin(azimuth);
+            const glm::dvec3 direction = glm::normalize(parent.frame.y * std::cos(tilt) + radial * std::sin(tilt));
+            glm::dvec3 hint = glm::cross(parent.frame.y, radial);
+            if (glm::length(hint) < 1e-6) hint = parent.frame.x;
+            Frame frame = FrameFromTangent(direction, hint);
+            frame.p = parent.frame.p;
+            EmitMeshAttachment(group, FrameMatrix(frame, parent.frame.p), candidate.seed,
+                               parentScale * candidate.scale, false, candidate.t);
+        }
+    }
+
+    const LoadedMeshSource* LoadMeshAsset(const ProceduralGroup& group, uint64_t seed) {
+        if (group.meshAssets.empty()) {
+            Fail("mesh group '" + group.id + "' has no assets");
+            return nullptr;
+        }
+        const std::string& requested = group.meshAssets[seed % group.meshAssets.size()];
+        auto& vfs = VirtualFileSystem::Get();
+        std::string error;
+        const std::string canonical = vfs.CanonicalProjectReference(requested, &error);
+        if (canonical.empty()) {
+            Fail("mesh asset '" + requested + "' could not be resolved: " + error);
+            return nullptr;
+        }
+        auto found = meshCache.find(canonical);
+        if (found != meshCache.end()) return &found->second;
+        LoadedMeshSource loaded;
+        if (!LoadSourceModel(canonical, loaded.model, error)) {
+            Fail("mesh asset '" + canonical + "': " + error);
+            return nullptr;
+        }
+        loaded.bounds = EmptyBounds();
+        for (const auto& draw : loaded.model.draws) {
+            if (draw.geometry >= loaded.model.geometry.size()) continue;
+            for (const auto& vertex : loaded.model.geometry[draw.geometry].vertices) {
+                const glm::dvec3 point = XformPoint(draw.meshToPart, glm::dvec3(vertex.position));
+                loaded.bounds = ExpandBounds(loaded.bounds, glm::vec3(point));
+            }
+        }
+        if (!BoundsValid(loaded.bounds)) {
+            Fail("mesh asset '" + canonical + "' contains no renderable geometry");
+            return nullptr;
+        }
+        loaded.boundsValid = true;
+        auto [it, inserted] = meshCache.emplace(canonical, std::move(loaded));
+        (void)inserted;
+        return &it->second;
+    }
+
+    void EmitMeshAttachment(const ProceduralGroup& group, const glm::dmat4& anchor, uint64_t seed,
+                            double scale, bool parentIsTree, double attachT = 0.0) {
+        if (!failure.empty()) return;
+        const LoadedMeshSource* loaded = LoadMeshAsset(group, seed);
+        if (!loaded) return;
+        if (!AddInstance(group.id)) return;
+        const Bounds& bounds = loaded->bounds;
+        const glm::dvec3 center = (glm::dvec3(bounds.min) + glm::dvec3(bounds.max)) * 0.5;
+        glm::dvec3 pivotShift(0.0);
+        if (group.pivot == "center") pivotShift = center;
+        else if (group.pivot == "base") {
+            pivotShift = parentIsTree ? glm::dvec3(center.x, center.y, bounds.min.z)
+                                      : glm::dvec3(center.x, bounds.min.y, center.z);
+        } else if (group.pivot == "tip") {
+            pivotShift = parentIsTree ? glm::dvec3(center.x, center.y, bounds.max.z)
+                                      : glm::dvec3(center.x, bounds.max.y, center.z);
+        }
+        glm::dmat4 attachment = anchor;
+        attachment[3] += anchor[0] * group.attachmentOffset.x + anchor[1] * group.attachmentOffset.y +
+                         anchor[2] * group.attachmentOffset.z;
+        attachment = attachment * RotationDegrees(group.attachmentRotation);
+        const glm::dmat4 localScale = glm::scale(glm::dmat4(1.0), glm::dvec3(scale, scale, scale));
+        const glm::dmat4 pivot = glm::translate(glm::dmat4(1.0), -pivotShift);
+        const glm::dmat4 baseTransform = attachment * localScale * pivot;
+        const auto materialIt = materialIndex.find(group.material);
+        if (materialIt == materialIndex.end()) {
+            Fail("unknown material '" + group.material + "' on mesh group '" + group.id + "'");
+            return;
+        }
+        bool added = false;
+        const float parentWind = static_cast<float>(Clamp01(glm::mix(group.windStart, group.windEnd, attachT)));
+        for (const auto& draw : loaded->model.draws) {
+            if (!failure.empty()) return;
+            if (draw.geometry >= loaded->model.geometry.size()) continue;
+            const auto& source = loaded->model.geometry[draw.geometry];
+            const glm::dmat4 world = baseTransform * draw.meshToPart;
+            const glm::dmat3 linear(world);
+            const glm::dmat3 normalMatrix = glm::transpose(glm::inverse(linear));
+            std::vector<MeshVertex> vertices;
+            vertices.reserve(source.vertices.size());
+            for (MeshVertex vertex : source.vertices) {
+                const glm::dvec3 position = XformPoint(world, glm::dvec3(vertex.position));
+                const glm::dvec3 normal = glm::normalize(normalMatrix * glm::dvec3(vertex.normal));
+                if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z) ||
+                    !std::isfinite(normal.x) || !std::isfinite(normal.y) || !std::isfinite(normal.z) ||
+                    !std::isfinite(vertex.windWeight)) continue;
+                vertex.position = glm::vec3(position);
+                vertex.normal = glm::vec3(normal);
+                if (vertex.tangent.w != 0.0f) {
+                    const glm::dvec3 tangent = linear * glm::dvec3(vertex.tangent);
+                    const glm::dvec3 orthogonal = tangent - normal * glm::dot(normal, tangent);
+                    const double lengthSquared = glm::dot(orthogonal, orthogonal);
+                    vertex.tangent = lengthSquared > 0.0
+                        ? glm::vec4(glm::vec3(orthogonal / std::sqrt(lengthSquared)), vertex.tangent.w)
+                        : glm::vec4(0.0f);
+                }
+                vertex.windWeight = Clamp01(std::max<double>(parentWind, vertex.windWeight));
+                vertices.push_back(vertex);
+            }
+            if (vertices.size() != source.vertices.size() || source.indices.empty()) continue;
+            std::vector<uint32_t> indices = source.indices;
+            if (!AppendGeometry(group.id, group.material, vertices, indices)) return;
+            added = true;
+        }
+        (void)added;
+    }
+
+    void BuildFinalMeshes() {
+        output.meshes.clear();
+        output.stats.vertices = 0;
+        output.stats.indices = 0;
+        output.stats.triangles = 0;
+        for (const auto& batch : batches) {
+            if (batch.vertices.empty() || batch.indices.empty()) continue;
+            output.meshes.push_back(batch);
+            output.stats.vertices += batch.vertices.size();
+            output.stats.indices += batch.indices.size();
+        }
+        output.stats.triangles = output.stats.indices / 3;
+        output.stats.groups = static_cast<uint32_t>(activeGroups.size());
+        output.stats.instances = generatedInstances;
+        output.stats.maxDepth = generatedDepth;
+        output.groupBounds.clear();
+        output.groupBounds = groupBounds;
+        output.groupBounds[tree->id] = output.bounds;
+        float maxWind = 0.0f;
+        for (const auto& mesh : output.meshes) {
+            for (const auto& vertex : mesh.vertices) maxWind = std::max(maxWind, vertex.windWeight);
+        }
+        output.maxWindWeight = maxWind;
+    }
+
+    std::vector<std::string> ComputeWarnings() const {
+        std::vector<std::string> result;
+        if (output.stats.triangles > static_cast<std::size_t>(maxTriangles) * 8 / 10)
+            result.push_back("triangle count is above 80% of the configured max_triangles budget");
+        if (output.stats.vertices > static_cast<std::size_t>(maxVertices) * 8 / 10)
+            result.push_back("vertex count is above 80% of the configured max_vertices budget");
+        if (output.stats.instances > maxInstances * 8 / 10)
+            result.push_back("instance count is above 80% of the configured max_instances budget");
+        return result;
+    }
+};
+
+} // namespace
+
+ProceduralLodResult GenerateProceduralLod(const ProceduralTreeDefinition& definition, uint32_t variant, uint32_t lod) {
+    Generator generator(definition, variant, lod);
+    return generator.Run();
+}
+
+ProceduralVariantResult GenerateProceduralVariant(const ProceduralTreeDefinition& definition, uint32_t variant) {
+    if (variant >= definition.variants) return {std::nullopt, "variant index is out of range"};
+    ProceduralVariantData result;
+    std::vector<std::string> warnings;
+    result.lods.reserve(definition.lod.count);
+    for (uint32_t lod = 0; lod < definition.lod.count; ++lod) {
+        auto generated = GenerateProceduralLod(definition, variant, lod);
+        if (!generated) return {std::nullopt, "variant " + std::to_string(variant) + " LOD " + std::to_string(lod) +
+                                                    ": " + generated.error};
+        for (const auto& warning : generated.warnings) warnings.push_back(warning);
+        result.lods.push_back(std::move(*generated.lod));
+    }
+    if (!result.lods.empty()) result.stats = result.lods.front().stats;
+    return {std::move(result), {}, warnings};
+}
+
+} // namespace Crescendo::Grove

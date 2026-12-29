@@ -80,6 +80,7 @@ struct PartPlan {
     const Part* settings;
     uint32_t index = 0;
     std::vector<const Model*> lods;
+    std::vector<std::vector<const Model*>> variantLods;
     std::vector<Rule> rules;
 };
 
@@ -123,7 +124,7 @@ void Place(const PartPlan& plan, const glm::dmat4& partToTree, uint64_t key, int
     }
 }
 
-bool BakeLod(const std::vector<PartPlacement>& instances, std::size_t tier,
+bool BakeLod(const std::vector<PartPlacement>& instances, std::size_t tier, uint32_t variant,
              const std::vector<const PartPlan*>& parts, const std::vector<Geometry>& geometry,
              Counts& total, PreparedLod& result, std::string& error) {
     struct Batch {
@@ -135,7 +136,8 @@ bool BakeLod(const std::vector<PartPlacement>& instances, std::size_t tier,
     std::map<uint32_t, std::size_t> batchIndices;
     std::vector<Batch> batches;
     for (const auto& instance : instances) {
-        const auto& lods = parts[instance.part]->lods;
+        const auto* plan = parts[instance.part];
+        const auto& lods = plan->variantLods.empty() ? plan->lods : plan->variantLods[variant];
         const auto& model = *lods[std::min(tier, lods.size() - 1)];
         for (const auto& draw : model.source.draws) {
             const uint32_t ref = model.references[draw.geometry];
@@ -209,7 +211,7 @@ PrepareResult Prepare(const TreeAsset& asset) {
     result.castShadows = asset.castShadows;
     result.collision = asset.collision;
     std::map<std::string_view, PartPlan> plan;
-    for (const auto& part : asset.parts) plan.emplace(part.id, PartPlan{&part, 0, {}, {}});
+    for (const auto& part : asset.parts) plan.emplace(part.id, PartPlan{&part, 0, {}, {}, {}});
     result.parts.reserve(plan.size());
     std::vector<const PartPlan*> parts;
     parts.reserve(plan.size());
@@ -219,25 +221,33 @@ PrepareResult Prepare(const TreeAsset& asset) {
     Counts sourceTotal;
     std::size_t tiers = 1;
     auto& vfs = VirtualFileSystem::Get();
-    for (auto& [id, part] : plan) {
-        const auto& lods = part.settings->lods;
+    const auto loadLods = [&](const std::vector<std::string>& lods, const std::string& fieldPrefix,
+                               std::vector<const Model*>& output) -> bool {
         tiers = std::max(tiers, lods.size());
-        part.lods.reserve(lods.size());
+        output.reserve(lods.size());
         for (std::size_t i = 0; i < lods.size(); ++i) {
             const auto path = vfs.CanonicalProjectReference(lods[i], &error);
-            const auto field = [&] { return "parts." + std::string(id) + ".lods[" + std::to_string(i) + "]: "; };
-            if (path.empty()) return {std::nullopt, field() + error};
+            const auto field = [&] { return fieldPrefix + "[" + std::to_string(i) + "]: "; };
+            if (path.empty()) {
+                error = field() + error;
+                return false;
+            }
             const auto [entry, inserted] = models.try_emplace(path);
             auto& model = entry->second;
             if (inserted) {
-                if (!LoadSourceModel(path, model.source, error)) return {std::nullopt, field() + error};
+                if (!LoadSourceModel(path, model.source, error)) {
+                    error = field() + error;
+                    return false;
+                }
                 if (!sourceTotal.Add(0, 0, model.source.draws.size())) {
-                    return {std::nullopt, field() + "source models exceed the preparation draw budget"};
+                    error = field() + "source models exceed the preparation draw budget";
+                    return false;
                 }
                 model.references.reserve(model.source.geometry.size());
                 for (const auto& primitive : model.source.geometry) {
                     if (!sourceTotal.Add(primitive.vertices.size(), primitive.indices.size(), 0)) {
-                        return {std::nullopt, field() + "source models exceed the preparation geometry budget"};
+                        error = field() + "source models exceed the preparation geometry budget";
+                        return false;
                     }
                     const auto index = static_cast<uint32_t>(result.sources.size());
                     const auto material = materials.emplace(std::make_pair(std::string_view(entry->first), primitive.material), index);
@@ -246,7 +256,19 @@ PrepareResult Prepare(const TreeAsset& asset) {
                     geometry.push_back({&primitive, material.first->second});
                 }
             }
-            part.lods.push_back(&model);
+            output.push_back(&model);
+        }
+        return true;
+    };
+    for (auto& [id, part] : plan) {
+        if (!loadLods(part.settings->lods, "parts." + std::string(id) + ".lods", part.lods))
+            return {std::nullopt, error};
+        part.variantLods.resize(part.settings->variantLods.size());
+        for (std::size_t v = 0; v < part.settings->variantLods.size(); ++v) {
+            if (!loadLods(part.settings->variantLods[v],
+                          "parts." + std::string(id) + ".variant_lods[" + std::to_string(v) + "]",
+                          part.variantLods[v]))
+                return {std::nullopt, error};
         }
         const auto& sockets = part.lods.front()->source.sockets;
         part.index = static_cast<uint32_t>(parts.size());
@@ -282,7 +304,7 @@ PrepareResult Prepare(const TreeAsset& asset) {
         Place(root, glm::dmat4(1.0), Mix(speciesSeed ^ Mix(uint64_t(variant) + 1)), -1, prepared.placements);
         prepared.lods.resize(tiers);
         for (std::size_t tier = 0; tier < tiers; ++tier) {
-            if (!BakeLod(prepared.placements, tier, parts, geometry, total, prepared.lods[tier], error)) {
+            if (!BakeLod(prepared.placements, tier, variant, parts, geometry, total, prepared.lods[tier], error)) {
                 return {std::nullopt, "variant " + std::to_string(variant) + ", LOD " + std::to_string(tier) + ": " + error};
             }
             float maxWindWeight = 0.0f;

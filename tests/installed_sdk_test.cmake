@@ -171,6 +171,7 @@ foreach(_required
     include/crescendo/Grove.hpp
     include/crescendo/GroveVegetation.hpp
     include/crescendo/GroveImpostor.hpp
+    include/crescendo/GroveProcedural.hpp
     bin/CrescendoGrove
     include/crescendo/vendor/vk_mem_alloc.h
     include/crescendo/third_party/imgui/imgui.h
@@ -222,6 +223,9 @@ file(GLOB _installed_shaders "${_prefix_orig}/share/crescendo/shaders/*.spv")
 if (NOT _installed_shaders)
     _fail("No installed shaders were staged")
 endif()
+foreach(_shader grove_preview.vert.spv grove_preview.frag.spv)
+    _require_path("${_prefix_orig}/share/crescendo/shaders/${_shader}")
+endforeach()
 
 foreach(_app IN ITEMS SpectraLauncher Spectra CrescendoPlayer)
     if (_app STREQUAL "SpectraLauncher")

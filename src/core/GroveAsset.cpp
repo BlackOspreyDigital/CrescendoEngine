@@ -216,7 +216,7 @@ bool ParseRule(Json& value, const std::string& path, Attachment& rule, std::stri
 }
 
 bool ParsePart(Json& value, const std::string& path, Part& part, std::string& error) {
-    if (!ReadObject(value, path, {"id", "lods"}, {"attachments"}, error) ||
+    if (!ReadObject(value, path, {"id", "lods"}, {"attachments", "variant_lods"}, error) ||
         !ReadString(value["id"], path + ".id", part.id, error)) return false;
     auto& lods = value["lods"];
     const auto lodPath = path + ".lods";
@@ -224,6 +224,21 @@ bool ParsePart(Json& value, const std::string& path, Part& part, std::string& er
     part.lods.resize(lods.size());
     for (std::size_t i = 0; i < lods.size(); ++i) {
         if (!ReadString(lods[i], IndexPath(lodPath, i), part.lods[i], error)) return false;
+    }
+    const auto variantLods = value.find("variant_lods");
+    if (variantLods != value.end()) {
+        const auto variantPath = path + ".variant_lods";
+        if (!ReadArray(*variantLods, 1, MaxTreeVariants, variantPath, error)) return false;
+        part.variantLods.resize(variantLods->size());
+        for (std::size_t v = 0; v < variantLods->size(); ++v) {
+            const auto innerPath = IndexPath(variantPath, v);
+            auto& lods = part.variantLods[v];
+            if (!ReadArray((*variantLods)[v], 1, MaxTreeLods, innerPath, error)) return false;
+            lods.resize((*variantLods)[v].size());
+            for (std::size_t i = 0; i < lods.size(); ++i) {
+                if (!ReadString((*variantLods)[v][i], IndexPath(innerPath, i), lods[i], error)) return false;
+            }
+        }
     }
     const auto attachments = value.find("attachments");
     if (attachments == value.end()) return true;
@@ -410,6 +425,18 @@ bool ValidateAsset(const TreeAsset& asset, std::string& error) {
         for (std::size_t j = 0; j < part.lods.size(); ++j) {
             if (!ValidateModelPath(part.lods[j], IndexPath(lodPath, j), error)) return false;
         }
+        if (!part.variantLods.empty()) {
+            if (part.variantLods.size() != asset.variants)
+                return Fail(error, path + ".variant_lods", "variant_lods must contain exactly one entry per variant");
+            for (std::size_t v = 0; v < part.variantLods.size(); ++v) {
+                const auto variantPath = path + ".variant_lods[" + std::to_string(v) + "]";
+                if (!ValidateSize(part.variantLods[v].size(), 1, MaxTreeLods, variantPath, error)) return false;
+                for (std::size_t j = 0; j < part.variantLods[v].size(); ++j) {
+                    if (!ValidateModelPath(part.variantLods[v][j], variantPath + "[" + std::to_string(j) + "]", error))
+                        return false;
+                }
+            }
+        }
         std::unordered_set<std::string_view> ruleIds;
         std::unordered_set<std::string_view> sockets;
         for (std::size_t j = 0; j < part.attachments.size(); ++j) {
@@ -483,8 +510,9 @@ std::string TreeAsset::ToJson() const {
     OrderedJson document = {{"schema_version", schemaVersion}, {"id", id}, {"seed", seed},
                             {"variants", variants}, {"root", root}};
     auto partArray = OrderedJson::array();
-    for (const auto* part : IdOrder(parts)) {
-        OrderedJson value = {{"id", part->id}, {"lods", part->lods}};
+        for (const auto* part : IdOrder(parts)) {
+            OrderedJson value = {{"id", part->id}, {"lods", part->lods}};
+            if (!part->variantLods.empty()) value["variant_lods"] = part->variantLods;
         if (!part->attachments.empty()) {
             auto rules = OrderedJson::array();
             for (const auto* rule : IdOrder(part->attachments)) {
@@ -537,6 +565,18 @@ TreeAssetResult TreeAsset::Load(std::string_view projectPath) {
                                       (error.empty() ? "" : ": " + error)};
             }
             lods[j] = std::move(model);
+        }
+        for (std::size_t v = 0; v < parts[i].variantLods.size(); ++v) {
+            auto& variant = parts[i].variantLods[v];
+            for (std::size_t j = 0; j < variant.size(); ++j) {
+                auto model = vfs.CanonicalProjectReference(variant[j], &error);
+                if (model.empty() || !vfs.FileSize(model)) {
+                    const auto path = IndexPath(IndexPath("parts", i) + ".variant_lods[" + std::to_string(v) + "]", j);
+                    return {std::nullopt, path + ": source model '" + variant[j] + "' could not be resolved" +
+                                          (error.empty() ? "" : ": " + error)};
+                }
+                variant[j] = std::move(model);
+            }
         }
     }
     return result;

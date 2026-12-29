@@ -71,3 +71,11 @@ Generator v1 uses fixed integer arithmetic for the seed stream and stable part/r
 ## Optional shadow casting (Phase 9)
 
 `.tree` root JSON accepts an optional boolean `"cast_shadows"` (default `true`). It is copied into `PreparedSpecies::castShadows` and participates in the prepared content hash. When false, the species is excluded from `Selection.shadow` and therefore from every Grove shadow pass while remaining visible in the color pass. The authoring writer omits the field at the default `true`, so existing `.tree` files round-trip unchanged. This is used by lightweight ground-cover species such as grass and bushes; it does not alter stock material shadow settings for ordinary scene meshes.
+
+## Optional per-variant LODs (Phase 10)
+
+A part may include optional `"variant_lods": [[...], [...]]`, a list with one LOD path list per
+runtime variant. When present it must match the root `"variants"` count and each tier list must
+be non-empty; older `.tree` files without `variant_lods` keep using the shared `"lods"` list.
+Procedural definitions (`.gtree`) compile through `CrescendoGrove --compile` into a `.tree` with
+`variant_lods`; see [Grove procedural authoring](grove-procedural-authoring.md).

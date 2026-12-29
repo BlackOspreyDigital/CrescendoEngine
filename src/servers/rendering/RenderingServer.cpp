@@ -40,6 +40,7 @@
 #include "servers/display/DisplayServer.hpp"
 #include "servers/rendering/RenderingServer.hpp"
 #include "servers/rendering/MaterialSphere.hpp"
+#include "servers/rendering/GrovePreview.hpp"
 #include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "modules/gltf/AssetLoader.hpp"
 #include "IO/ConfigManager.hpp"
@@ -6787,6 +6788,7 @@ namespace Crescendo {
         vkCmdEndRenderPass(commandBuffers[currentFrame]);
 
         recordMaterialSphere(commandBuffers[currentFrame]);
+        recordGroveTreePreview(commandBuffers[currentFrame]);
         recordMaterialTexturePreviews(commandBuffers[currentFrame]);
 
         // ---------------------------------------------------------
@@ -8003,6 +8005,7 @@ namespace Crescendo {
         if (presentation) presentation->ReleaseProjectResources();
         clearImGuiTextureCache();
         destroyMaterialSphere();
+        destroyGrovePreview();
         destroyMaterialTexturePreviews();
 
         std::vector<TextureResource> oldTextures;
@@ -8068,6 +8071,7 @@ namespace Crescendo {
             presentation->PrepareProjectChange();
             clearImGuiTextureCache();
             destroyMaterialSphere();
+            destroyGrovePreview();
             destroyMaterialTexturePreviews();
             presentation->Shutdown(device);
             presentationInitialized = false;
@@ -8269,6 +8273,7 @@ namespace Crescendo {
             }
 
 
+            destroyGrovePreview();
             destroyProjectMaterials();
 
             destroyPresentResources();

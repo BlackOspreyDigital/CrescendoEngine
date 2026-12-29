@@ -1,6 +1,7 @@
 #include "core/Engine.hpp"
 #include "IO/SceneSerializer.hpp"
 #include <crescendo/GroveImpostor.hpp>
+#include <crescendo/GroveProcedural.hpp>
 #include "deps/stb/stb_image_write.h"
 #include "servers/interface/EditorUI.hpp"
 #include "servers/rendering/RenderingServer.hpp"
@@ -235,6 +236,22 @@ int main() {
     stats = renderer->GetGroveStats();
     Expect(stats.enabled && stats.visibleInstances == 9 && engine.scene.GroveCollisionBodyCount() == 9,
            "re-enabled Grove vegetation did not restore rendering and collision");
+
+    // Native procedural tree preview: upload, re-upload with changed camera/wireframe,
+    // and release through project close while the editor would still be open.
+    const auto previewDefinition = Grove::MakeProceduralPreset(Grove::ProceduralPreset::Broadleaf);
+    const auto previewVariant = Grove::GenerateProceduralVariant(previewDefinition, 0);
+    Expect(bool(previewVariant) && !previewVariant.variant->lods.empty(),
+           "procedural preview fixture did not generate");
+    const auto& previewLod = previewVariant.variant->lods.front();
+    const auto previewDescriptor = renderer->requestGroveTreePreview(
+        1, &previewLod, &previewDefinition.materials, 0.65f, 0.22f, 12.0f, {0.0f, 0.0f, 4.0f}, false);
+    Expect(previewDescriptor != VK_NULL_HANDLE, "Grove preview did not allocate a display texture");
+    engine.Render();
+    const auto previewDescriptor2 = renderer->requestGroveTreePreview(
+        2, &previewLod, &previewDefinition.materials, 1.25f, 0.35f, 18.0f, {0.0f, 0.0f, 6.0f}, true);
+    Expect(previewDescriptor2 != VK_NULL_HANDLE, "Grove preview did not keep a display texture across frames");
+    engine.Render();
 
     engine.CloseProject();
     const auto resources = renderer->GetProjectResourceStats();
