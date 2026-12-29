@@ -96,8 +96,8 @@ The original scene checksum was re-verified after all runs:
 
 | Suite | Result |
 | --- | --- |
-| Engine Debug CTest with `VK_LAYER_KHRONOS_validation` and `VK_LAYER_VALIDATE_SYNC=1` | **23/23 passed**, 63.15 s; no validation/sync errors |
-| Engine Release CTest | **23/23 passed**, 54.49 s; no validation errors |
+| Engine Debug CTest with `VK_LAYER_KHRONOS_validation` and `VK_LAYER_VALIDATE_SYNC=1` | **23/23 passed**, 63.14 s; no validation/sync errors |
+| Engine Release CTest | **23/23 passed**, 55.29 s; no validation errors |
 | Turismo project CTest | **3/3 passed** |
 | AI benchmark gameplay fields (original vs vegetation) | Identical after removing `wall_seconds` |
 | Phase 9 engine regression additions | Road-edge bands/clustering, disabled scatter cleanup/re-enable, cast_shadows selection/hash, `.tree` cast_shadows round-trip, enabled render/collision toggle |
