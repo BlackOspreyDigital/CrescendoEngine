@@ -38,6 +38,39 @@ namespace Crescendo {
         uint8_t byte(float value) { return static_cast<uint8_t>(std::clamp(value, 0.0f, 255.0f) + 0.5f); }
     }
 
+    double materialAlphaCoverage(const uint8_t* rgba, std::size_t texels, uint8_t minAlpha) {
+        std::size_t passing = 0;
+        for (std::size_t i = 0; i < texels; ++i) passing += rgba[i * 4 + 3] >= minAlpha;
+        return static_cast<double>(passing) / texels;
+    }
+
+    void preserveMaterialAlphaCoverage(uint8_t* rgba, std::size_t texels, uint8_t minAlpha, double coverage) {
+        std::array<std::size_t, 256> histogram{};
+        for (std::size_t i = 0; i < texels; ++i) ++histogram[rgba[i * 4 + 3]];
+
+        // Select the closest achievable coverage. A scale can move a whole alpha bin
+        // across the cutoff, but cannot split a bin or turn a zero texel into a caster.
+        const double target = coverage * texels;
+        double bestError = target;
+        int threshold = 256;
+        std::size_t passing = 0;
+        for (int a = 255; a > 0; --a) {
+            passing += histogram[a];
+            const double error = std::abs(passing - target);
+            if (error < bestError || (error == bestError && std::abs(a - minAlpha) < std::abs(threshold - minAlpha))) {
+                threshold = a;
+                bestError = error;
+            }
+        }
+        if (threshold == minAlpha) return;
+
+        // Round to RGBA8; threshold is the first byte whose scaled value reaches minAlpha.
+        for (std::size_t i = 0; i < texels; ++i) {
+            auto& alpha = rgba[i * 4 + 3];
+            alpha = static_cast<uint8_t>(std::min(255, (alpha * (2 * minAlpha - 1) + threshold) / (2 * threshold)));
+        }
+    }
+
     void filterMaterialMip(const uint8_t* source, uint32_t width, uint32_t height, uint8_t* output, MaterialTextureRole role) {
         static const ColorTransfer transfer;
         const bool color = role == MaterialTextureRole::Color;

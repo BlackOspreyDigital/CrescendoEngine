@@ -24,6 +24,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <vector>
 #include "modules/image/ImageLoader.hpp"
 #include "modules/image/MaterialMipFilter.hpp"
@@ -40,6 +41,7 @@
 #include "servers/rendering/RenderingServer.hpp"
 #include "servers/rendering/MaterialSphere.hpp"
 #include "modules/voxel/VoxelPlanetComponent.hpp"
+#include "modules/gltf/AssetLoader.hpp"
 #include "IO/ConfigManager.hpp"
 #include "IO/VirtualFileSystem.hpp"
 #include "servers/rendering/IRenderer.hpp"
@@ -204,10 +206,14 @@ namespace Crescendo {
         if (!createGraphicsPipeline()) return false;
         if (!createWaterPipeline()) return false;       
         if (!createMaterialPipeline(true) || !createMaterialPipeline(false)) return false;
+        if (!createGrovePipelines()) return false;
+        if (!createGroveImpostorPipeline()) return false;
         if (!createFoliagePipelines()) return false;
         if (!createBloomPipeline()) return false;
         if (!createCompositePipeline()) return false;
         if (!createShadowPipeline()) return false;
+        if (!createGroveShadowPipelines()) return false;
+        if (!createGroveCullPipeline()) return false;
         if (!createFoliageShadowPipeline()) return false;
         if (!createSSRPipeline(false) || !createSSRPipeline(true)) return false;
         if (!createComputePipelines()) return false;
@@ -730,7 +736,7 @@ namespace Crescendo {
     }
 
     VulkanImage RenderingServer::uploadMaterialTexture(const uint8_t* pixels, uint32_t width, uint32_t height,
-        MaterialTextureRole role) {
+        MaterialTextureRole role, uint8_t minAlpha) {
         const VkFormat format = role == MaterialTextureRole::Color ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
         std::array<VkBufferImageCopy, 32> regions{};
         VkDeviceSize size = 0;
@@ -758,6 +764,15 @@ namespace Crescendo {
                 auto* next = tail.get() + (regions[i].bufferOffset - baseSize);
                 filterMaterialMip(source, extent.width, extent.height, next, role);
                 source = next;
+            }
+            // Correct the finished chain, not the input to the next downsample.
+            if (minAlpha != 0) {
+                const double coverage = materialAlphaCoverage(pixels, baseSize / 4, minAlpha);
+                for (uint32_t i = 1; i < count; ++i) {
+                    const auto& region = regions[i];
+                    preserveMaterialAlphaCoverage(tail.get() + (region.bufferOffset - baseSize),
+                        std::size_t(region.imageExtent.width) * region.imageExtent.height, minAlpha, coverage);
+                }
             }
             if (vmaCopyMemoryToAllocation(allocator, pixels, staging.allocation, 0, baseSize) != VK_SUCCESS ||
                 vmaCopyMemoryToAllocation(allocator, tail.get(), staging.allocation, baseSize, size - baseSize) != VK_SUCCESS) {
@@ -1073,10 +1088,23 @@ namespace Crescendo {
         const VkDescriptorSetLayoutBinding cloudAtlasBinding{
             11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr
         };
-        std::array<VkDescriptorSetLayoutBinding, 12> bindings = {
+        const VkDescriptorSetLayoutBinding groveColorInputBinding{
+            12, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        const VkDescriptorSetLayoutBinding groveShadowInputBinding{
+            13, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        const VkDescriptorSetLayoutBinding groveCulledOutputBinding{
+            14, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        const VkDescriptorSetLayoutBinding groveIndirectBinding{
+            15, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        std::array<VkDescriptorSetLayoutBinding, 16> bindings = {
             samplerLayoutBinding, skyLayoutBinding, ssboBinding, globalBinding,
             shadowBinding, refractionBinding, irradianceBinding, prefilterBinding, brdfBinding, depthBinding,
-            foliageBinding, cloudAtlasBinding
+            foliageBinding, cloudAtlasBinding, groveColorInputBinding, groveShadowInputBinding,
+            groveCulledOutputBinding, groveIndirectBinding
         };
 
         VkDescriptorSetLayoutCreateInfo layoutInfo{};
@@ -1163,9 +1191,9 @@ namespace Crescendo {
        poolSizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
        poolSizes[1].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT * (MAX_TEXTURES + 10) + 100);
 
-       // 3. Storage Buffers (Entity Data)
+       // 3. Storage Buffers (Entity Data, foliage and Grove GPU culling)
        poolSizes[2].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-       poolSizes[2].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT * 5);
+       poolSizes[2].descriptorCount = static_cast<uint32_t>(MAX_FRAMES_IN_FLIGHT * 12);
 
        // 4. STORAGE IMAGES (Compute Shader IBL Bakers)
        poolSizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -1304,6 +1332,31 @@ namespace Crescendo {
                 frameResources.foliageStorageBuffersMapped,
                 sizeof(FoliageGPUInstance) * MAX_FOLIAGE_INSTANCES,
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.groveInstanceBuffers,
+                frameResources.groveInstanceBuffersMapped,
+                sizeof(GroveGPUInstance) * MAX_GROVE_INSTANCES,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.groveShadowInstanceBuffers,
+                frameResources.groveShadowInstanceBuffersMapped,
+                sizeof(GroveGPUInstance) * MAX_GROVE_INSTANCES,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.groveCulledInstanceBuffers,
+                frameResources.groveCulledInstanceBuffersMapped,
+                sizeof(GroveGPUInstance) * MAX_GROVE_INSTANCES,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.groveIndirectBuffers,
+                frameResources.groveIndirectBuffersMapped,
+                sizeof(VkDrawIndexedIndirectCommand) * MAX_GROVE_INDIRECT_COMMANDS,
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.groveImpostorInstanceBuffers,
+                frameResources.groveImpostorInstanceBuffersMapped,
+                sizeof(GroveImpostorGPUInstance) * MAX_GROVE_INSTANCES,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
             !createMappedBuffers(
                 frameResources.cloudSpriteBuffers,
                 frameResources.cloudSpriteBuffersMapped,
@@ -1475,9 +1528,54 @@ namespace Crescendo {
             cloudAtlasWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             cloudAtlasWrite.pImageInfo = &cloudAtlasInfo;
 
-            std::array<VkWriteDescriptorSet, 11> writes = {
+            VkDescriptorBufferInfo groveColorInputInfo{};
+            groveColorInputInfo.buffer = frameResources.groveInstanceBuffers[i].handle;
+            groveColorInputInfo.offset = 0;
+            groveColorInputInfo.range = sizeof(GroveGPUInstance) * MAX_GROVE_INSTANCES;
+            VkWriteDescriptorSet groveColorInputWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            groveColorInputWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            groveColorInputWrite.dstBinding = 12;
+            groveColorInputWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            groveColorInputWrite.descriptorCount = 1;
+            groveColorInputWrite.pBufferInfo = &groveColorInputInfo;
+
+            VkDescriptorBufferInfo groveShadowInputInfo{};
+            groveShadowInputInfo.buffer = frameResources.groveShadowInstanceBuffers[i].handle;
+            groveShadowInputInfo.offset = 0;
+            groveShadowInputInfo.range = sizeof(GroveGPUInstance) * MAX_GROVE_INSTANCES;
+            VkWriteDescriptorSet groveShadowInputWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            groveShadowInputWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            groveShadowInputWrite.dstBinding = 13;
+            groveShadowInputWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            groveShadowInputWrite.descriptorCount = 1;
+            groveShadowInputWrite.pBufferInfo = &groveShadowInputInfo;
+
+            VkDescriptorBufferInfo groveCulledOutputInfo{};
+            groveCulledOutputInfo.buffer = frameResources.groveCulledInstanceBuffers[i].handle;
+            groveCulledOutputInfo.offset = 0;
+            groveCulledOutputInfo.range = sizeof(GroveGPUInstance) * MAX_GROVE_INSTANCES;
+            VkWriteDescriptorSet groveCulledOutputWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            groveCulledOutputWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            groveCulledOutputWrite.dstBinding = 14;
+            groveCulledOutputWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            groveCulledOutputWrite.descriptorCount = 1;
+            groveCulledOutputWrite.pBufferInfo = &groveCulledOutputInfo;
+
+            VkDescriptorBufferInfo groveIndirectInfo{};
+            groveIndirectInfo.buffer = frameResources.groveIndirectBuffers[i].handle;
+            groveIndirectInfo.offset = 0;
+            groveIndirectInfo.range = sizeof(VkDrawIndexedIndirectCommand) * MAX_GROVE_INDIRECT_COMMANDS;
+            VkWriteDescriptorSet groveIndirectWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            groveIndirectWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            groveIndirectWrite.dstBinding = 15;
+            groveIndirectWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            groveIndirectWrite.descriptorCount = 1;
+            groveIndirectWrite.pBufferInfo = &groveIndirectInfo;
+
+            std::array<VkWriteDescriptorSet, 15> writes = {
                 skyWrite, ssboWrite, globalWrite, shadowWrite, refWrite,
-                irradianceWrite, prefilterWrite, brdfWrite, depthWrite, foliageWrite, cloudAtlasWrite
+                irradianceWrite, prefilterWrite, brdfWrite, depthWrite, foliageWrite, cloudAtlasWrite,
+                groveColorInputWrite, groveShadowInputWrite, groveCulledOutputWrite, groveIndirectWrite
             };
             vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
         } // End of the frames-in-flight loop
@@ -2819,6 +2917,374 @@ namespace Crescendo {
         return true;
     }
 
+    VkVertexInputBindingDescription RenderingServer::groveInstanceBinding() {
+        return {1, sizeof(GroveGPUInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
+    }
+
+    std::array<VkVertexInputAttributeDescription, 6> RenderingServer::groveInstanceAttributes() {
+        return {{
+            {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, model) + 0},
+            {9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, model) + 16},
+            {10, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, model) + 32},
+            {11, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, model) + 48},
+            {12, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, tint)},
+            {13, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, wind)}
+        }};
+    }
+
+    bool RenderingServer::createGrovePipelines() {
+        if (grovePipeline != VK_NULL_HANDLE) return true;
+        auto vertShaderCode = ReadShaderCode("shaders/grove.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/grove.frag.spv");
+        if (vertShaderCode.empty() || fragShaderCode.empty()) {
+            std::cerr << "[Grove] Missing instanced vegetation shader\n";
+            return false;
+        }
+        VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
+        VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
+        if (vertShaderModule == VK_NULL_HANDLE || fragShaderModule == VK_NULL_HANDLE) {
+            if (vertShaderModule != VK_NULL_HANDLE) vkDestroyShaderModule(device, vertShaderModule, nullptr);
+            if (fragShaderModule != VK_NULL_HANDLE) vkDestroyShaderModule(device, fragShaderModule, nullptr);
+            return false;
+        }
+        VkPipelineShaderStageCreateInfo stages[] = {
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
+                vertShaderModule, "main", nullptr},
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
+                fragShaderModule, "main", nullptr}
+        };
+
+        const auto vertexAttributes = Vertex::getAttributeDescriptions();
+        const auto instanceAttributes = groveInstanceAttributes();
+        std::array<VkVertexInputAttributeDescription, 15> attributes{};
+        std::copy(vertexAttributes.begin(), vertexAttributes.end(), attributes.begin());
+        std::copy(instanceAttributes.begin(), instanceAttributes.end(),
+            attributes.begin() + static_cast<std::ptrdiff_t>(vertexAttributes.size()));
+        const auto vertexBinding = Vertex::getBindingDescription();
+        const auto instanceBinding = groveInstanceBinding();
+        std::array<VkVertexInputBindingDescription, 2> bindings{vertexBinding, instanceBinding};
+
+        VkPipelineVertexInputStateCreateInfo vertexInputInfo{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vertexInputInfo.vertexBindingDescriptionCount = static_cast<uint32_t>(bindings.size());
+        vertexInputInfo.pVertexBindingDescriptions = bindings.data();
+        vertexInputInfo.vertexAttributeDescriptionCount = static_cast<uint32_t>(attributes.size());
+        vertexInputInfo.pVertexAttributeDescriptions = attributes.data();
+
+        VkPipelineInputAssemblyStateCreateInfo inputAssembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        inputAssembly.primitiveRestartEnable = VK_FALSE;
+
+        VkPipelineViewportStateCreateInfo viewportState{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        viewportState.viewportCount = 1;
+        viewportState.scissorCount = 1;
+
+        VkPipelineRasterizationStateCreateInfo rasterizer{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rasterizer.depthClampEnable = VK_FALSE;
+        rasterizer.rasterizerDiscardEnable = VK_FALSE;
+        rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
+        rasterizer.lineWidth = 1.0f;
+        rasterizer.cullMode = VK_CULL_MODE_NONE;
+        rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+
+        VkPipelineMultisampleStateCreateInfo multisampling{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        multisampling.sampleShadingEnable = VK_FALSE;
+        multisampling.rasterizationSamples = msaaSamples;
+
+        VkPipelineDepthStencilStateCreateInfo depthStencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        depthStencil.depthTestEnable = VK_TRUE;
+        depthStencil.depthWriteEnable = VK_TRUE;
+        depthStencil.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+
+        VkPipelineColorBlendAttachmentState colorBlendAttachments[OPAQUE_COLOR_COUNT]{};
+        constexpr VkColorComponentFlags rgba = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+            VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        for (auto& attachment : colorBlendAttachments) {
+            attachment.colorWriteMask = rgba;
+            attachment.blendEnable = VK_FALSE;
+        }
+        VkPipelineColorBlendStateCreateInfo colorBlending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        colorBlending.logicOpEnable = VK_FALSE;
+        colorBlending.attachmentCount = OPAQUE_COLOR_COUNT;
+        colorBlending.pAttachments = colorBlendAttachments;
+
+        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
+            VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE};
+        VkPipelineDynamicStateCreateInfo dynamicState{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dynamicState.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
+        dynamicState.pDynamicStates = dynamicStates.data();
+
+        VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        pipelineInfo.stageCount = 2;
+        pipelineInfo.pStages = stages;
+        pipelineInfo.pVertexInputState = &vertexInputInfo;
+        pipelineInfo.pInputAssemblyState = &inputAssembly;
+        pipelineInfo.pViewportState = &viewportState;
+        pipelineInfo.pRasterizationState = &rasterizer;
+        pipelineInfo.pMultisampleState = &multisampling;
+        pipelineInfo.pDepthStencilState = &depthStencil;
+        pipelineInfo.pColorBlendState = &colorBlending;
+        pipelineInfo.pDynamicState = &dynamicState;
+        pipelineInfo.layout = pipelineLayout;
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo(OPAQUE_COLOR_COUNT);
+        pipelineInfo.pNext = &renderingInfo;
+
+        const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &grovePipeline);
+        vkDestroyShaderModule(device, fragShaderModule, nullptr);
+        vkDestroyShaderModule(device, vertShaderModule, nullptr);
+        if (result != VK_SUCCESS) {
+            grovePipeline = VK_NULL_HANDLE;
+            std::cerr << "[Grove] Could not create instanced vegetation pipeline (VkResult " << result << ")\n";
+            return false;
+        }
+        return true;
+    }
+
+    bool RenderingServer::createGroveImpostorPipeline() {
+        if (groveImpostorPipeline != VK_NULL_HANDLE) return true;
+        auto vertShaderCode = ReadShaderCode("shaders/grove_impostor.vert.spv");
+        auto fragShaderCode = ReadShaderCode("shaders/grove_impostor.frag.spv");
+        if (vertShaderCode.empty() || fragShaderCode.empty()) {
+            std::cerr << "[Grove] Missing impostor shader\n";
+            return false;
+        }
+        VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
+        VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
+        if (vertShaderModule == VK_NULL_HANDLE || fragShaderModule == VK_NULL_HANDLE) {
+            if (vertShaderModule != VK_NULL_HANDLE) vkDestroyShaderModule(device, vertShaderModule, nullptr);
+            if (fragShaderModule != VK_NULL_HANDLE) vkDestroyShaderModule(device, fragShaderModule, nullptr);
+            return false;
+        }
+        VkPipelineShaderStageCreateInfo stages[] = {
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
+                vertShaderModule, "main", nullptr},
+            {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT,
+                fragShaderModule, "main", nullptr}
+        };
+        const VkVertexInputBindingDescription binding{0, sizeof(GroveImpostorGPUInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
+        std::array<VkVertexInputAttributeDescription, 7> attributes{{
+            {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, model) + 0},
+            {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, model) + 16},
+            {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, model) + 32},
+            {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, model) + 48},
+            {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, atlas)},
+            {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, frame)},
+            {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, tint)}
+        }};
+        VkPipelineVertexInputStateCreateInfo vertexInputInfo{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vertexInputInfo.vertexBindingDescriptionCount = 1;
+        vertexInputInfo.pVertexBindingDescriptions = &binding;
+        vertexInputInfo.vertexAttributeDescriptionCount = static_cast<uint32_t>(attributes.size());
+        vertexInputInfo.pVertexAttributeDescriptions = attributes.data();
+        VkPipelineInputAssemblyStateCreateInfo inputAssembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        VkPipelineViewportStateCreateInfo viewportState{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        viewportState.viewportCount = 1;
+        viewportState.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rasterizer{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
+        rasterizer.lineWidth = 1.0f;
+        rasterizer.cullMode = VK_CULL_MODE_NONE;
+        rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        VkPipelineMultisampleStateCreateInfo multisampling{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        multisampling.rasterizationSamples = msaaSamples;
+        VkPipelineDepthStencilStateCreateInfo depthStencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        depthStencil.depthTestEnable = VK_TRUE;
+        depthStencil.depthWriteEnable = VK_TRUE;
+        depthStencil.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+        VkPipelineColorBlendAttachmentState colorBlendAttachments[OPAQUE_COLOR_COUNT]{};
+        constexpr VkColorComponentFlags rgba = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+            VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+        for (auto& attachment : colorBlendAttachments) {
+            attachment.colorWriteMask = rgba;
+            attachment.blendEnable = VK_FALSE;
+        }
+        VkPipelineColorBlendStateCreateInfo colorBlending{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        colorBlending.attachmentCount = OPAQUE_COLOR_COUNT;
+        colorBlending.pAttachments = colorBlendAttachments;
+        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dynamicState{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dynamicState.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
+        dynamicState.pDynamicStates = dynamicStates.data();
+        VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        pipelineInfo.stageCount = 2;
+        pipelineInfo.pStages = stages;
+        pipelineInfo.pVertexInputState = &vertexInputInfo;
+        pipelineInfo.pInputAssemblyState = &inputAssembly;
+        pipelineInfo.pViewportState = &viewportState;
+        pipelineInfo.pRasterizationState = &rasterizer;
+        pipelineInfo.pMultisampleState = &multisampling;
+        pipelineInfo.pDepthStencilState = &depthStencil;
+        pipelineInfo.pColorBlendState = &colorBlending;
+        pipelineInfo.pDynamicState = &dynamicState;
+        pipelineInfo.layout = pipelineLayout;
+        VkPipelineRenderingCreateInfo renderingInfo = makeScenePipelineRenderingInfo(OPAQUE_COLOR_COUNT);
+        pipelineInfo.pNext = &renderingInfo;
+        const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &groveImpostorPipeline);
+        vkDestroyShaderModule(device, fragShaderModule, nullptr);
+        vkDestroyShaderModule(device, vertShaderModule, nullptr);
+        if (result != VK_SUCCESS) {
+            groveImpostorPipeline = VK_NULL_HANDLE;
+            std::cerr << "[Grove] Could not create impostor pipeline (VkResult " << result << ")\n";
+            return false;
+        }
+        return true;
+    }
+
+    bool RenderingServer::createGroveCullPipeline() {
+        if (groveCullPipeline != VK_NULL_HANDLE) return true;
+        auto shaderCode = ReadShaderCode("shaders/grove_cull.comp.spv");
+        if (shaderCode.empty()) {
+            std::cerr << "[Grove] Missing GPU culling compute shader\n";
+            return false;
+        }
+        VkShaderModule shaderModule = createShaderModule(shaderCode);
+        if (shaderModule == VK_NULL_HANDLE) return false;
+
+        VkPushConstantRange pushConstant{};
+        pushConstant.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        pushConstant.offset = 0;
+        pushConstant.size = sizeof(GroveCullPushConsts);
+        if (pushConstant.size > 128) {
+            vkDestroyShaderModule(device, shaderModule, nullptr);
+            return false;
+        }
+        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layoutInfo.setLayoutCount = 1;
+        layoutInfo.pSetLayouts = &descriptorSetLayout;
+        layoutInfo.pushConstantRangeCount = 1;
+        layoutInfo.pPushConstantRanges = &pushConstant;
+        if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &groveCullPipelineLayout) != VK_SUCCESS) {
+            vkDestroyShaderModule(device, shaderModule, nullptr);
+            return false;
+        }
+
+        VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        pipelineInfo.layout = groveCullPipelineLayout;
+        pipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        pipelineInfo.stage.module = shaderModule;
+        pipelineInfo.stage.pName = "main";
+        const VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &groveCullPipeline);
+        vkDestroyShaderModule(device, shaderModule, nullptr);
+        if (result != VK_SUCCESS) {
+            std::cerr << "[Grove] Could not create GPU culling pipeline (VkResult " << result << ")\n";
+            vkDestroyPipelineLayout(device, groveCullPipelineLayout, nullptr);
+            groveCullPipelineLayout = VK_NULL_HANDLE;
+            groveCullPipeline = VK_NULL_HANDLE;
+            return false;
+        }
+        return true;
+    }
+
+    bool RenderingServer::createGroveShadowPipelines() {
+        if (groveShadowPipeline != VK_NULL_HANDLE && groveAreaShadowPipeline != VK_NULL_HANDLE &&
+            groveShadowMaskPipeline != VK_NULL_HANDLE && groveAreaShadowMaskPipeline != VK_NULL_HANDLE) return true;
+        if (shadowPipelineLayout == VK_NULL_HANDLE || shadowRenderPass == VK_NULL_HANDLE) return false;
+        auto vertShaderCode = ReadShaderCode("shaders/grove_shadow.vert.spv");
+        if (vertShaderCode.empty()) {
+            std::cerr << "[Grove] Missing instanced vegetation shadow shader\n";
+            return false;
+        }
+        VkShaderModule vertShaderModule = createShaderModule(vertShaderCode);
+        if (vertShaderModule == VK_NULL_HANDLE) return false;
+        VkPipelineShaderStageCreateInfo stages[2] = {};
+        stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
+            vertShaderModule, "main", nullptr};
+
+        const auto vertexAttributes = Vertex::getAttributeDescriptions();
+        const auto instanceAttributes = groveInstanceAttributes();
+        std::array<VkVertexInputAttributeDescription, 15> attributes{};
+        std::copy(vertexAttributes.begin(), vertexAttributes.end(), attributes.begin());
+        std::copy(instanceAttributes.begin(), instanceAttributes.end(),
+            attributes.begin() + static_cast<std::ptrdiff_t>(vertexAttributes.size()));
+        const auto vertexBinding = Vertex::getBindingDescription();
+        const auto instanceBinding = groveInstanceBinding();
+        std::array<VkVertexInputBindingDescription, 2> bindings{vertexBinding, instanceBinding};
+        VkPipelineVertexInputStateCreateInfo vertexInputInfo{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        vertexInputInfo.vertexBindingDescriptionCount = static_cast<uint32_t>(bindings.size());
+        vertexInputInfo.pVertexBindingDescriptions = bindings.data();
+        vertexInputInfo.vertexAttributeDescriptionCount = static_cast<uint32_t>(attributes.size());
+        vertexInputInfo.pVertexAttributeDescriptions = attributes.data();
+
+        VkPipelineInputAssemblyStateCreateInfo inputAssembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        inputAssembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        inputAssembly.primitiveRestartEnable = VK_FALSE;
+        VkPipelineViewportStateCreateInfo viewportState{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        viewportState.viewportCount = 1;
+        viewportState.scissorCount = 1;
+        VkPipelineRasterizationStateCreateInfo rasterizer{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        rasterizer.depthClampEnable = VK_FALSE;
+        rasterizer.rasterizerDiscardEnable = VK_FALSE;
+        rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
+        rasterizer.lineWidth = 1.0f;
+        rasterizer.cullMode = VK_CULL_MODE_NONE;
+        rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        rasterizer.depthBiasEnable = VK_TRUE;
+        rasterizer.depthBiasConstantFactor = 1.25f;
+        rasterizer.depthBiasSlopeFactor = 1.75f;
+        VkPipelineMultisampleStateCreateInfo multisampling{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        VkPipelineDepthStencilStateCreateInfo depthStencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        depthStencil.depthTestEnable = VK_TRUE;
+        depthStencil.depthWriteEnable = VK_TRUE;
+        depthStencil.depthCompareOp = VK_COMPARE_OP_GREATER_OR_EQUAL;
+        const std::array dynamicStates{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_DEPTH_BIAS};
+        VkPipelineDynamicStateCreateInfo dynamicState{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dynamicState.dynamicStateCount = static_cast<uint32_t>(dynamicStates.size());
+        dynamicState.pDynamicStates = dynamicStates.data();
+
+        VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        pipelineInfo.stageCount = 1;
+        pipelineInfo.pStages = stages;
+        pipelineInfo.pVertexInputState = &vertexInputInfo;
+        pipelineInfo.pInputAssemblyState = &inputAssembly;
+        pipelineInfo.pViewportState = &viewportState;
+        pipelineInfo.pRasterizationState = &rasterizer;
+        pipelineInfo.pMultisampleState = &multisampling;
+        pipelineInfo.pDepthStencilState = &depthStencil;
+        pipelineInfo.pColorBlendState = nullptr;
+        pipelineInfo.pDynamicState = &dynamicState;
+        pipelineInfo.layout = shadowPipelineLayout;
+        pipelineInfo.renderPass = shadowRenderPass;
+        pipelineInfo.subpass = 0;
+
+        auto createPair = [&](VkPipeline& cascade, VkPipeline& area) {
+            rasterizer.depthClampEnable = VK_TRUE;
+            if (vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &cascade) != VK_SUCCESS) return false;
+            rasterizer.depthClampEnable = VK_FALSE;
+            return vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &area) == VK_SUCCESS;
+        };
+        // Every Grove shadow tier uses the dither-aware fragment so opaque and masked LOD crossfades match.
+        bool success = false;
+        {
+            auto fragShaderCode = ReadShaderCode("shaders/grove_shadow_mask.frag.spv");
+            VkShaderModule fragShaderModule = createShaderModule(fragShaderCode);
+            if (fragShaderModule == VK_NULL_HANDLE) {
+                success = false;
+            } else {
+                stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0,
+                    VK_SHADER_STAGE_FRAGMENT_BIT, fragShaderModule, "main", nullptr};
+                pipelineInfo.stageCount = 2;
+                success = createPair(groveShadowPipeline, groveAreaShadowPipeline) &&
+                          createPair(groveShadowMaskPipeline, groveAreaShadowMaskPipeline);
+                vkDestroyShaderModule(device, fragShaderModule, nullptr);
+            }
+        }
+        vkDestroyShaderModule(device, vertShaderModule, nullptr);
+        if (!success) {
+            if (groveShadowPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveShadowPipeline, nullptr);
+            if (groveAreaShadowPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveAreaShadowPipeline, nullptr);
+            if (groveShadowMaskPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveShadowMaskPipeline, nullptr);
+            if (groveAreaShadowMaskPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveAreaShadowMaskPipeline, nullptr);
+            groveShadowPipeline = groveAreaShadowPipeline = groveShadowMaskPipeline = groveAreaShadowMaskPipeline = VK_NULL_HANDLE;
+        }
+        return success;
+    }
+
+    Grove::RenderStats RenderingServer::GetGroveStats() const {
+        return groveStats;
+    }
+
     bool RenderingServer::createWaterPipeline() {
         auto vertShaderCode = ReadShaderCode("shaders/water.vert.spv");
         auto fragShaderCode = ReadShaderCode("shaders/water.frag.spv");
@@ -3944,6 +4410,21 @@ namespace Crescendo {
             frameResources.foliageStorageBuffers,
             frameResources.foliageStorageBuffersMapped);
         destroyMappedBuffers(
+            frameResources.groveInstanceBuffers,
+            frameResources.groveInstanceBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.groveShadowInstanceBuffers,
+            frameResources.groveShadowInstanceBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.groveCulledInstanceBuffers,
+            frameResources.groveCulledInstanceBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.groveIndirectBuffers,
+            frameResources.groveIndirectBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.groveImpostorInstanceBuffers,
+            frameResources.groveImpostorInstanceBuffersMapped);
+        destroyMappedBuffers(
             frameResources.cloudSpriteBuffers,
             frameResources.cloudSpriteBuffersMapped);
         destroyMappedBuffers(
@@ -4383,8 +4864,128 @@ namespace Crescendo {
     // Render() / THE RENDER LOOP
     // --------------------------------------------------------------------
 
+    void RenderingServer::ensureGroveResources(Scene& scene) {
+        const auto speciesKey = [](const Grove::Vegetation::Species& species) {
+            std::string key = species.path + "#" + std::to_string(species.contentHash);
+            if (species.impostor) {
+                key += "#impostor:" + species.impostorMetadataPath + ":" +
+                    std::to_string(species.impostor->atlasHash);
+            }
+            return key;
+        };
+        bool needsUpload = false;
+        for (const auto& species : scene.vegetation.SpeciesList()) {
+            const std::string key = speciesKey(species);
+            if (groveSpeciesCache.find(key) == groveSpeciesCache.end()) {
+                needsUpload = true;
+                break;
+            }
+        }
+        if (!needsUpload) return;
+        {
+            // New textures/meshes and descriptor writes must not race a previous frame in flight.
+            std::lock_guard<std::mutex> lock(queueMutex);
+            if (device != VK_NULL_HANDLE && vkDeviceWaitIdle(device) != VK_SUCCESS)
+                throw std::runtime_error("Failed to wait for Vulkan before uploading Grove vegetation");
+        }
+        for (const auto& species : scene.vegetation.SpeciesList()) {
+            const std::string key = speciesKey(species);
+            if (groveSpeciesCache.find(key) != groveSpeciesCache.end()) continue;
+
+            GroveSpeciesGPU gpu;
+            gpu.key = key;
+            gpu.windStiffness = species.prepared.windStiffness;
+            gpu.materials.resize(species.prepared.sources.size());
+            for (std::size_t i = 0; i < species.prepared.sources.size(); ++i) {
+                const auto& reference = species.prepared.sources[i];
+                CBaseEntity sourceMaterial;
+                std::string materialError;
+                const bool loaded = AssetLoader::loadPrimitiveMaterial(this, reference.modelPath,
+                    reference.mesh, reference.primitive, sourceMaterial, &materialError);
+                GroveMaterialGPU material;
+                if (!loaded) {
+                    std::cerr << "[Grove] " << species.path << " source " << i << ": "
+                              << (materialError.empty() ? "material load failed" : materialError) << '\n';
+                    sourceMaterial.alphaMode = CBaseEntity::AlphaMode::Opaque;
+                    sourceMaterial.gltfOptics = true;
+                }
+                packMaterialData(material.data, sourceMaterial);
+                material.data.alphaParams.w = static_cast<float>(sourceMaterial.materialUV1);
+                material.doubleSided = sourceMaterial.doubleSided;
+                material.masked = sourceMaterial.alphaMode == CBaseEntity::AlphaMode::Mask;
+                material.supported = loaded && (sourceMaterial.alphaMode == CBaseEntity::AlphaMode::Opaque ||
+                                                sourceMaterial.alphaMode == CBaseEntity::AlphaMode::Mask);
+                if (loaded && !material.supported) {
+                    std::cerr << "[Grove] " << species.path << " source " << i
+                              << ": only Opaque and MASK materials are supported by native instancing\n";
+                }
+                gpu.materials[i] = material;
+            }
+
+            if (species.impostor) {
+                CBaseEntity impostorMaterial;
+                impostorMaterial.textureID = acquireMaterialTexture(species.impostor->atlasPath, MaterialTextureRole::Color);
+                impostorMaterial.alphaMode = CBaseEntity::AlphaMode::Mask;
+                impostorMaterial.alphaCutoff = species.impostor->alphaCutoff;
+                impostorMaterial.roughness = 1.0f;
+                impostorMaterial.metallic = 0.0f;
+                impostorMaterial.gltfOptics = true;
+                if (impostorMaterial.textureID > 0) {
+                    packMaterialData(gpu.impostorMaterial, impostorMaterial);
+                    gpu.impostorSupported = true;
+                } else {
+                    std::cerr << "[Grove] " << species.path << ": could not load impostor atlas "
+                              << species.impostor->atlasPath << '\n';
+                }
+                gpu.impostor = *species.impostor;
+            }
+
+            gpu.variants.resize(species.prepared.variants.size());
+            for (std::size_t v = 0; v < species.prepared.variants.size(); ++v) {
+                const auto& variant = species.prepared.variants[v];
+                gpu.variants[v].lods.resize(variant.lods.size());
+                for (std::size_t l = 0; l < variant.lods.size(); ++l) {
+                    const auto& lod = variant.lods[l];
+                    auto& target = gpu.variants[v].lods[l];
+                    target.boundsRadius = glm::length(glm::max(glm::abs(lod.bounds.min), glm::abs(lod.bounds.max)));
+                    target.draws.reserve(lod.meshes.size());
+                    for (const auto& preparedMesh : lod.meshes) {
+                        if (preparedMesh.vertices.size() > std::numeric_limits<uint32_t>::max() ||
+                            preparedMesh.indices.size() > std::numeric_limits<uint32_t>::max()) continue;
+                        std::vector<Vertex> vertices;
+                        vertices.reserve(preparedMesh.vertices.size());
+                        for (const auto& source : preparedMesh.vertices) {
+                            Vertex vertex{};
+                            vertex.pos = source.position;
+                            vertex.color = glm::vec3(source.color);
+                            vertex.normal = source.normal;
+                            vertex.texCoord = source.uv0;
+                            vertex.texCoord1 = source.uv1;
+                            vertex.lightmapUV = source.uv1;
+                            vertex.tangent = glm::vec3(source.tangent);
+                        vertex.bitangent = source.tangent.w != 0.0f
+                            ? glm::cross(glm::vec3(source.normal), glm::vec3(source.tangent)) * source.tangent.w
+                            : glm::vec3(0.0f);
+                        vertex.alpha = source.color.a;
+                        vertex.windWeight = source.windWeight;
+                            vertices.push_back(vertex);
+                        }
+                        MeshResource mesh = createMesh(vertices, preparedMesh.indices);
+                        mesh.name = species.path + ":" + std::to_string(v) + ":" + std::to_string(l) +
+                            ":" + std::to_string(target.draws.size());
+                        target.draws.push_back({static_cast<uint32_t>(gpu.meshes.size()),
+                            static_cast<uint32_t>(preparedMesh.materialSource)});
+                        gpu.meshes.push_back(std::move(mesh));
+                    }
+                }
+            }
+            groveSpeciesCache.emplace(key, std::move(gpu));
+        }
+    }
+
     void RenderingServer::render(Scene* scene, SceneManager*, EngineState& engineState, const ProjectFrame& projectFrame) {
         billboardStats = {};
+        groveStats = {};
         if (!scene || !mainRenderView.enabled || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return;
         RenderView& renderView = mainRenderView;
         renderView.scene = scene;
@@ -4425,6 +5026,18 @@ namespace Crescendo {
             collectRetiredProjectResources();
         }
         const uint64_t drawSerial = lastSubmitSerial + 1;
+        if (scene->vegetation.settings.streaming.enabled) {
+            std::string streamingError;
+            if (!scene->vegetation.UpdateStreaming(*scene, renderView.camera.Position, nullptr, &streamingError) &&
+                !streamingError.empty()) {
+                std::cerr << "[Grove] Streaming update failed: " << streamingError << '\n';
+            }
+        }
+        if (groveCullScene != scene) {
+            groveCullState = {};
+            groveCullScene = scene;
+        }
+        ensureGroveResources(*scene);
 
         uint32_t imageIndex;
         VkResult result = vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphores[currentFrame], VK_NULL_HANDLE, &imageIndex);
@@ -4766,6 +5379,17 @@ namespace Crescendo {
         float elapsedSec = std::chrono::duration<float>(std::chrono::steady_clock::now() - s_foliageStartClock).count();
         globalData.skyColor    = glm::vec4(zenith, elapsedSec);
         globalData.groundColor = glm::vec4(horizon, sunShadowRadius);
+        const auto& groveWind = scene->vegetation.settings.wind;
+        glm::vec2 groveWindDirection = groveWind.direction;
+        if (!std::isfinite(groveWindDirection.x) || !std::isfinite(groveWindDirection.y) ||
+            glm::length(groveWindDirection) < 1e-6f) {
+            groveWindDirection = {1.0f, 0.0f};
+        } else {
+            groveWindDirection = glm::normalize(groveWindDirection);
+        }
+        globalData.groveWind = glm::vec4(groveWindDirection, groveWind.strength, groveWind.gustStrength);
+        globalData.groveWindParams = glm::vec4(groveWind.frequency, groveWind.flutterFrequency,
+            groveWind.flutterAmplitude, groveWind.enabled ? 1.0f : 0.0f);
         globalData.pointLightParams = glm::vec4(static_cast<float>(pointLightCount), 0.0f, 0.0f, 0.0f);
         globalData.areaLightParams = glm::vec4(static_cast<float>(areaLightCount),
             static_cast<float>(SHADOW_CASCADES), shadowSettings.rectangleEdgeBlend, 0.0f);
@@ -4851,6 +5475,381 @@ namespace Crescendo {
                 cachedCloudAtlas = atlasKey;
             }
         }
+
+        struct GroveBatchKey {
+            uint32_t species = 0;
+            uint32_t variant = 0;
+            uint32_t lod = 0;
+            bool operator<(const GroveBatchKey& other) const {
+                if (species != other.species) return species < other.species;
+                if (variant != other.variant) return variant < other.variant;
+                return lod < other.lod;
+            }
+        };
+        struct GroveBatchPlan {
+            GroveBatchKey key;
+            uint32_t visibleFirst = 0;
+            uint32_t visibleCount = 0;
+            uint32_t shadowFirst = 0;
+            uint32_t shadowCount = 0;
+            float visibleRadius = 0.0f;
+            float shadowRadius = 0.0f;
+        };
+        struct GroveImpostorPlan {
+            uint32_t species = 0;
+            uint32_t materialIndex = 0;
+            uint32_t first = 0;
+            uint32_t count = 0;
+        };
+        std::vector<GroveBatchPlan> groveDrawPlans;
+        std::vector<GroveImpostorPlan> groveImpostorDrawPlans;
+        std::vector<uint32_t> groveMaterialBase;
+        std::vector<GroveSpeciesGPU*> groveSpeciesGPU;
+        bool groveGpuCulling = false;
+        bool groveGpuCullFallback = false;
+        uint32_t groveNextCommand = 0;
+        VkDrawIndexedIndirectCommand* groveIndirectMapped = nullptr;
+        if (!scene->vegetation.SpeciesList().empty()) {
+            const auto& vegetation = scene->vegetation;
+            const auto& speciesList = vegetation.SpeciesList();
+            groveSpeciesGPU.assign(speciesList.size(), nullptr);
+            for (std::size_t i = 0; i < speciesList.size(); ++i) {
+                const auto& species = speciesList[i];
+                std::string key = species.path + "#" + std::to_string(species.contentHash);
+                if (species.impostor) {
+                    key += "#impostor:" + species.impostorMetadataPath + ":" +
+                        std::to_string(species.impostor->atlasHash);
+                }
+                const auto found = groveSpeciesCache.find(key);
+                if (found != groveSpeciesCache.end()) groveSpeciesGPU[i] = &found->second;
+            }
+            groveMaterialBase.assign(speciesList.size(), std::numeric_limits<uint32_t>::max());
+
+            const glm::dmat4 cameraShift = glm::translate(glm::dmat4(1.0), -cameraWorldPos);
+            Grove::SelectionView view;
+            view.cameraPosition = cameraWorldPos;
+            view.frustum = Grove::Frustum::FromViewProjection(glm::dmat4(vp) * cameraShift);
+            for (uint32_t i = 0; i < SHADOW_CASCADES; ++i) {
+                view.shadowFrusta[i] = Grove::Frustum::FromViewProjection(
+                    glm::dmat4(globalData.lightSpaceMatrices[i]) * cameraShift);
+            }
+            view.shadowFrustumCount = SHADOW_CASCADES;
+
+            Grove::CullSettings cull = vegetation.settings.cull;
+            cull.maxVisibleInstances = std::min<uint32_t>(cull.maxVisibleInstances, MAX_GROVE_INSTANCES);
+            cull.maxShadowInstances = std::min<uint32_t>(cull.maxShadowInstances, MAX_GROVE_INSTANCES);
+            cull.shadowDistance = std::min(cull.shadowDistance, static_cast<double>(config.shadowDistance));
+            const Grove::Selection selection = vegetation.Select(view, cull, &groveCullState);
+            groveStats.enabled = true;
+            groveStats.speciesCount = static_cast<uint32_t>(speciesList.size());
+            groveStats.culling = selection.stats;
+            groveStats.windEnabled = vegetation.settings.wind.enabled;
+            groveStats.visibleCrossfade = selection.stats.visibleCrossfade;
+            groveStats.shadowCrossfade = selection.stats.shadowCrossfade;
+
+            if (!selection.visible.empty() || !selection.shadow.empty()) {
+                for (std::size_t i = 0; i < groveSpeciesGPU.size(); ++i) {
+                    auto* gpu = groveSpeciesGPU[i];
+                    if (!gpu) continue;
+                    if (entityCount + static_cast<int>(gpu->materials.size()) > static_cast<int>(MAX_ENTITIES)) {
+                        groveStats.materialOverflow = true;
+                        continue;
+                    }
+                    groveMaterialBase[i] = static_cast<uint32_t>(entityCount);
+                    for (const auto& material : gpu->materials) gpuData[entityCount++] = material.data;
+                    groveStats.materialCount += static_cast<uint32_t>(gpu->materials.size());
+                }
+
+                std::vector<std::vector<uint32_t>> impostorPlacements(speciesList.size());
+                for (const auto& ref : selection.visible) {
+                    if (!ref.impostor || ref.species >= groveSpeciesGPU.size()) continue;
+                    const auto* gpu = groveSpeciesGPU[ref.species];
+                    if (!gpu || !gpu->impostor || !gpu->impostorSupported) continue;
+                    impostorPlacements[ref.species].push_back(ref.placement);
+                }
+                std::vector<uint32_t> impostorMaterialBase(speciesList.size(), std::numeric_limits<uint32_t>::max());
+                for (std::size_t i = 0; i < impostorPlacements.size(); ++i) {
+                    if (impostorPlacements[i].empty()) continue;
+                    auto* gpu = groveSpeciesGPU[i];
+                    if (!gpu || entityCount >= static_cast<int>(MAX_ENTITIES)) {
+                        groveStats.materialOverflow = true;
+                        continue;
+                    }
+                    impostorMaterialBase[i] = static_cast<uint32_t>(entityCount);
+                    gpuData[entityCount++] = gpu->impostorMaterial;
+                    ++groveStats.materialCount;
+                }
+
+                struct GroveInstanceUpload {
+                    uint32_t placement = 0;
+                    float fade = 1.0f; // positive = normal dither, negative = complementary phase
+                    float radius = 0.0f;
+                    float stiffness = 1.0f;
+                };
+                struct GroveBatchData {
+                    std::vector<GroveInstanceUpload> visible;
+                    std::vector<GroveInstanceUpload> shadow;
+                };
+                std::map<GroveBatchKey, GroveBatchData> batches;
+                const auto addRefs = [&](const std::vector<Grove::InstanceRef>& refs, bool shadow) {
+                    for (const auto& ref : refs) {
+                        if (ref.impostor || ref.species >= groveSpeciesGPU.size()) continue;
+                        const auto* gpu = groveSpeciesGPU[ref.species];
+                        if (!gpu || groveMaterialBase[ref.species] == std::numeric_limits<uint32_t>::max() ||
+                            ref.variant >= gpu->variants.size() ||
+                            ref.lod >= gpu->variants[ref.variant].lods.size()) continue;
+                        const auto add = [&](uint32_t lod, float fade) {
+                            if (fade == 0.0f || lod >= gpu->variants[ref.variant].lods.size()) return;
+                            auto& batch = batches[{ref.species, ref.variant, lod}];
+                            const float radius = gpu->variants[ref.variant].lods[lod].boundsRadius;
+                            const float stiffness = gpu->windStiffness;
+                            if (shadow) batch.shadow.push_back({ref.placement, fade, radius, stiffness});
+                            else batch.visible.push_back({ref.placement, fade, radius, stiffness});
+                        };
+                        const bool crossfade = ref.lodBlend > 0.0f && ref.lodNext != ref.lod &&
+                            ref.lodNext < gpu->variants[ref.variant].lods.size();
+                        if (crossfade) {
+                            const float blend = std::clamp(ref.lodBlend, 0.0f, 1.0f);
+                            if (blend < 1.0f) add(ref.lod, 1.0f - blend);
+                            if (blend > 0.0f) add(ref.lodNext, -blend);
+                        } else {
+                            add(ref.lod, 1.0f);
+                        }
+                    }
+                };
+                addRefs(selection.visible, false);
+                addRefs(selection.shadow, true);
+
+                auto* visibleGPU = static_cast<GroveGPUInstance*>(
+                    frameResources.groveInstanceBuffersMapped[currentFrame]);
+                auto* shadowGPU = static_cast<GroveGPUInstance*>(
+                    frameResources.groveShadowInstanceBuffersMapped[currentFrame]);
+                uint32_t visibleCursor = 0;
+                uint32_t shadowCursor = 0;
+                const auto placementPhase = [](const Grove::Placement& placement) {
+                    uint32_t hash = 2166136261u;
+                    for (const unsigned char ch : placement.id) {
+                        hash ^= ch;
+                        hash *= 16777619u;
+                    }
+                    return placement.windPhase + (static_cast<float>(hash % 10000u) / 10000.0f) * 6.28318530718f;
+                };
+                const auto writeInstances = [&](const std::vector<GroveInstanceUpload>& uploads, GroveGPUInstance* target,
+                                                uint32_t& cursor, uint32_t& first, uint32_t& count, float& radius) {
+                    first = cursor;
+                    count = 0;
+                    radius = 0.0f;
+                    if (!target) return;
+                    for (const auto& upload : uploads) {
+                        if (upload.placement >= vegetation.Placements().size() || cursor >= MAX_GROVE_INSTANCES) continue;
+                        const auto& placement = vegetation.Placements()[upload.placement];
+                        radius = std::max(radius, upload.radius * placement.scale);
+                        const glm::dmat4 local = glm::translate(glm::dmat4(1.0), placement.position - cameraWorldPos) *
+                            glm::rotate(glm::dmat4(1.0), glm::radians(static_cast<double>(placement.yawDegrees)),
+                                        glm::dvec3(0.0, 0.0, 1.0)) *
+                            glm::scale(glm::dmat4(1.0), glm::dvec3(placement.scale));
+                        glm::vec4 tint = placement.tint;
+                        tint.a = upload.fade;
+                        target[cursor++] = {glm::mat4(local), tint,
+                            glm::vec4(placementPhase(placement), upload.stiffness, 0.0f, 0.0f)};
+                        ++count;
+                    }
+                };
+                for (const auto& [key, batch] : batches) {
+                    GroveBatchPlan plan{};
+                    plan.key = key;
+                    writeInstances(batch.visible, visibleGPU, visibleCursor, plan.visibleFirst, plan.visibleCount,
+                        plan.visibleRadius);
+                    writeInstances(batch.shadow, shadowGPU, shadowCursor, plan.shadowFirst, plan.shadowCount,
+                        plan.shadowRadius);
+                    if (plan.visibleCount == 0 && plan.shadowCount == 0) continue;
+                    groveDrawPlans.push_back(plan);
+                    groveStats.visibleInstances += plan.visibleCount;
+                    groveStats.shadowInstances += plan.shadowCount;
+                }
+                const VkDeviceSize visibleBytes = VkDeviceSize(visibleCursor) * sizeof(GroveGPUInstance);
+                const VkDeviceSize shadowBytes = VkDeviceSize(shadowCursor) * sizeof(GroveGPUInstance);
+                if (visibleBytes > 0 && vmaFlushAllocation(allocator,
+                        frameResources.groveInstanceBuffers[currentFrame].allocation, 0, visibleBytes) != VK_SUCCESS)
+                    throw std::runtime_error("Failed to flush Grove instance data");
+                if (shadowBytes > 0 && vmaFlushAllocation(allocator,
+                        frameResources.groveShadowInstanceBuffers[currentFrame].allocation, 0, shadowBytes) != VK_SUCCESS)
+                    throw std::runtime_error("Failed to flush Grove shadow instance data");
+                groveStats.uploadedVisibleBytes = static_cast<uint32_t>(visibleBytes);
+                groveStats.uploadedShadowBytes = static_cast<uint32_t>(shadowBytes);
+
+                auto* impostorGPU = static_cast<GroveImpostorGPUInstance*>(
+                    frameResources.groveImpostorInstanceBuffersMapped[currentFrame]);
+                uint32_t impostorCursor = 0;
+                for (std::size_t i = 0; i < impostorPlacements.size(); ++i) {
+                    if (impostorPlacements[i].empty() || impostorMaterialBase[i] == std::numeric_limits<uint32_t>::max()) continue;
+                    auto* gpu = groveSpeciesGPU[i];
+                    if (!gpu || !gpu->impostor || !impostorGPU) continue;
+                    const auto& metadata = *gpu->impostor;
+                    const uint32_t first = impostorCursor;
+                    for (const uint32_t index : impostorPlacements[i]) {
+                        if (index >= vegetation.Placements().size() || impostorCursor >= MAX_GROVE_INSTANCES) continue;
+                        const auto& placement = vegetation.Placements()[index];
+                        const glm::dmat4 local = glm::translate(glm::dmat4(1.0), placement.position - cameraWorldPos) *
+                            glm::rotate(glm::dmat4(1.0), glm::radians(static_cast<double>(placement.yawDegrees)),
+                                        glm::dvec3(0.0, 0.0, 1.0)) *
+                            glm::scale(glm::dmat4(1.0), glm::dvec3(placement.scale));
+                        impostorGPU[impostorCursor++] = {
+                            glm::mat4(local),
+                            glm::vec4(static_cast<float>(metadata.columns), static_cast<float>(metadata.rows),
+                                      static_cast<float>(metadata.azimuthCount), 0.0f),
+                            glm::vec4(metadata.frameCenter, metadata.frameSize),
+                            placement.tint};
+                    }
+                    const uint32_t count = impostorCursor - first;
+                    if (count > 0) {
+                        groveImpostorDrawPlans.push_back({static_cast<uint32_t>(i), impostorMaterialBase[i], first, count});
+                        groveStats.impostorInstances += count;
+                    }
+                }
+                const VkDeviceSize impostorBytes = VkDeviceSize(impostorCursor) * sizeof(GroveImpostorGPUInstance);
+                if (impostorBytes > 0 && vmaFlushAllocation(allocator,
+                        frameResources.groveImpostorInstanceBuffers[currentFrame].allocation, 0, impostorBytes) != VK_SUCCESS)
+                    throw std::runtime_error("Failed to flush Grove impostor instance data");
+                groveStats.uploadedImpostorBytes = static_cast<uint32_t>(impostorBytes);
+            }
+        }
+
+        const uint32_t groveShadowPassCount = SHADOW_CASCADES + areaShadowCount;
+        if (!groveDrawPlans.empty() && scene->vegetation.settings.cull.gpuCulling) {
+            uint64_t requiredCommands = 0;
+            for (const auto& plan : groveDrawPlans) {
+                if (plan.key.species >= groveSpeciesGPU.size()) continue;
+                const auto* gpu = groveSpeciesGPU[plan.key.species];
+                if (!gpu || plan.key.variant >= gpu->variants.size() ||
+                    plan.key.lod >= gpu->variants[plan.key.variant].lods.size()) continue;
+                const uint64_t draws = gpu->variants[plan.key.variant].lods[plan.key.lod].draws.size();
+                if (plan.visibleCount != 0) requiredCommands += draws;
+                if (plan.shadowCount != 0) requiredCommands += draws * groveShadowPassCount;
+            }
+            if (groveCullPipeline == VK_NULL_HANDLE || groveCullPipelineLayout == VK_NULL_HANDLE ||
+                frameResources.groveIndirectBuffersMapped.empty() ||
+                frameResources.groveCulledInstanceBuffersMapped.empty() ||
+                requiredCommands > MAX_GROVE_INDIRECT_COMMANDS) {
+                groveGpuCullFallback = true;
+            } else {
+                groveGpuCulling = true;
+                groveIndirectMapped = static_cast<VkDrawIndexedIndirectCommand*>(
+                    frameResources.groveIndirectBuffersMapped[currentFrame]);
+            }
+        }
+        groveStats.gpuCulling = groveGpuCulling;
+        groveStats.gpuCullFallback = groveGpuCullFallback;
+
+        const auto groveCullReadBarrier = [&]() {
+            if (!groveGpuCulling) return;
+            VkBufferMemoryBarrier barriers[2]{};
+            barriers[0].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            barriers[0].srcAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+            barriers[0].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[0].buffer = frameResources.groveCulledInstanceBuffers[currentFrame].handle;
+            barriers[0].offset = 0;
+            barriers[0].size = VK_WHOLE_SIZE;
+            barriers[1].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            barriers[1].srcAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+            barriers[1].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[1].buffer = frameResources.groveIndirectBuffers[currentFrame].handle;
+            barriers[1].offset = 0;
+            barriers[1].size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(commandBuffers[currentFrame],
+                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 2, barriers, 0, nullptr);
+        };
+        const auto groveCullBarrier = [&]() {
+            if (!groveGpuCulling) return;
+            VkBufferMemoryBarrier barriers[2]{};
+            barriers[0].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            barriers[0].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barriers[0].dstAccessMask = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+            barriers[0].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[0].buffer = frameResources.groveCulledInstanceBuffers[currentFrame].handle;
+            barriers[0].offset = 0;
+            barriers[0].size = VK_WHOLE_SIZE;
+            barriers[1].sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            barriers[1].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barriers[1].dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+            barriers[1].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barriers[1].buffer = frameResources.groveIndirectBuffers[currentFrame].handle;
+            barriers[1].offset = 0;
+            barriers[1].size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                0, 0, nullptr, 2, barriers, 0, nullptr);
+        };
+        const auto groveAllocateCommand = [&](uint32_t indexCount) -> uint32_t {
+            if (!groveGpuCulling || !groveIndirectMapped || groveNextCommand >= MAX_GROVE_INDIRECT_COMMANDS)
+                return std::numeric_limits<uint32_t>::max();
+            const uint32_t command = groveNextCommand++;
+            groveIndirectMapped[command] = {indexCount, 0, 0, 0, 0};
+            return command;
+        };
+        const auto groveCullCountBarrier = [&]() {
+            if (!groveGpuCulling) return;
+            VkBufferMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            barrier.buffer = frameResources.groveIndirectBuffers[currentFrame].handle;
+            barrier.offset = 0;
+            barrier.size = VK_WHOLE_SIZE;
+            vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
+        };
+        const auto groveRecordCull = [&](uint32_t inputKind, uint32_t inputFirst, uint32_t inputCount,
+                                         uint32_t outputFirst, uint32_t commandIndex, float radius,
+                                         const std::array<glm::dvec4, 6>& planes) {
+            if (!groveGpuCulling || !groveIndirectMapped || inputCount == 0 ||
+                commandIndex >= MAX_GROVE_INDIRECT_COMMANDS) return;
+            GroveCullPushConsts push{};
+            for (std::size_t plane = 0; plane < planes.size(); ++plane) push.planes[plane] = glm::vec4(planes[plane]);
+            push.inputOffset = inputFirst;
+            push.inputCount = inputCount;
+            push.outputOffset = outputFirst;
+            push.commandIndex = commandIndex;
+            push.indexCount = 0;
+            push.boundingRadius = radius;
+            push.inputKind = inputKind;
+            push.outputCapacity = static_cast<uint32_t>(MAX_GROVE_INSTANCES);
+            vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_COMPUTE, groveCullPipeline);
+            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_COMPUTE,
+                groveCullPipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
+            vkCmdPushConstants(commandBuffers[currentFrame], groveCullPipelineLayout,
+                VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GroveCullPushConsts), &push);
+            vkCmdDispatch(commandBuffers[currentFrame], (inputCount + 63u) / 64u, 1, 1);
+            ++groveStats.gpuCullDispatches;
+        };
+        const auto groveRecordFinalize = [&](uint32_t canonicalCommand, uint32_t firstTargetCommand,
+                                             uint32_t targetCount, uint32_t maxCount) {
+            if (!groveGpuCulling || !groveIndirectMapped || targetCount == 0 ||
+                canonicalCommand >= MAX_GROVE_INDIRECT_COMMANDS ||
+                firstTargetCommand + targetCount > MAX_GROVE_INDIRECT_COMMANDS) return;
+            GroveCullPushConsts push{};
+            push.inputOffset = canonicalCommand;
+            push.inputCount = targetCount;
+            push.outputOffset = firstTargetCommand;
+            push.inputKind = 2u;
+            push.outputCapacity = maxCount;
+            vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_COMPUTE, groveCullPipeline);
+            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_COMPUTE,
+                groveCullPipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
+            vkCmdPushConstants(commandBuffers[currentFrame], groveCullPipelineLayout,
+                VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GroveCullPushConsts), &push);
+            vkCmdDispatch(commandBuffers[currentFrame], 1, 1, 1);
+            ++groveStats.gpuCullFinalizeDispatches;
+        };
 
         struct FoliageBatchDrawPlan {
             size_t batchIdx = 0;
@@ -4955,6 +5954,12 @@ namespace Crescendo {
         // =========================================================
         // PASS 0: DIRECTIONAL CASCADES AND OPTED-IN RECTANGULAR LIGHTS
         // =========================================================
+        struct PendingCullFinalize {
+            uint32_t canonicalCommand = 0;
+            uint32_t firstTargetCommand = 0;
+            uint32_t targetCount = 0;
+            uint32_t maxCount = 0;
+        };
         const uint32_t shadowPassCount = SHADOW_CASCADES + areaShadowCount;
         for (uint32_t i = 0; i < shadowPassCount; i++) {
             const bool isArea = i >= SHADOW_CASCADES;
@@ -4971,6 +5976,58 @@ namespace Crescendo {
             clearDepth.depthStencil = {0.0f};
             shadowPassInfo.clearValueCount = 1;
             shadowPassInfo.pClearValues = &clearDepth;
+
+            std::vector<std::vector<uint32_t>> shadowCommands;
+            if (groveGpuCulling && !groveDrawPlans.empty()) {
+                groveCullReadBarrier();
+                shadowCommands.resize(groveDrawPlans.size());
+                const auto cullPlanes = Grove::Frustum::FromViewProjection(glm::dmat4(lightMatrix)).planes;
+                bool anyDispatch = false;
+                std::vector<PendingCullFinalize> pendingFinalizes;
+                for (std::size_t planIndex = 0; planIndex < groveDrawPlans.size(); ++planIndex) {
+                    const auto& plan = groveDrawPlans[planIndex];
+                    if (plan.shadowCount == 0 || plan.key.species >= groveSpeciesGPU.size()) continue;
+                    const auto* gpu = groveSpeciesGPU[plan.key.species];
+                    const uint32_t materialBase = groveMaterialBase[plan.key.species];
+                    if (!gpu || materialBase == std::numeric_limits<uint32_t>::max() ||
+                        plan.key.variant >= gpu->variants.size() ||
+                        plan.key.lod >= gpu->variants[plan.key.variant].lods.size()) continue;
+                    const auto& draws = gpu->variants[plan.key.variant].lods[plan.key.lod].draws;
+                    uint32_t firstCommand = std::numeric_limits<uint32_t>::max();
+                    uint32_t drawCommands = 0;
+                    for (const auto& draw : draws) {
+                        if (draw.meshIndex >= gpu->meshes.size() || draw.materialIndex >= gpu->materials.size()) continue;
+                        const auto& material = gpu->materials[draw.materialIndex];
+                        if (!material.supported) continue;
+                        const auto& mesh = gpu->meshes[draw.meshIndex];
+                        if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) continue;
+                        const VkPipeline pipeline = material.masked
+                            ? (isArea ? groveAreaShadowMaskPipeline : groveShadowMaskPipeline)
+                            : (isArea ? groveAreaShadowPipeline : groveShadowPipeline);
+                        if (pipeline == VK_NULL_HANDLE) continue;
+                        const uint32_t command = groveAllocateCommand(mesh.indexCount);
+                        shadowCommands[planIndex].push_back(command);
+                        if (command != std::numeric_limits<uint32_t>::max()) {
+                            if (firstCommand == std::numeric_limits<uint32_t>::max()) firstCommand = command;
+                            ++drawCommands;
+                        }
+                    }
+                    if (firstCommand != std::numeric_limits<uint32_t>::max() && drawCommands > 0) {
+                        groveRecordCull(1u, plan.shadowFirst, plan.shadowCount, plan.shadowFirst,
+                            firstCommand, plan.shadowRadius, cullPlanes);
+                        pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands, plan.shadowCount});
+                        anyDispatch = true;
+                    }
+                }
+                if (!pendingFinalizes.empty()) {
+                    groveCullCountBarrier();
+                    for (const auto& pending : pendingFinalizes) {
+                        groveRecordFinalize(pending.canonicalCommand, pending.firstTargetCommand,
+                            pending.targetCount, pending.maxCount);
+                    }
+                }
+                if (anyDispatch) groveCullBarrier();
+            }
 
             vkCmdBeginRenderPass(commandBuffers[currentFrame], &shadowPassInfo, VK_SUBPASS_CONTENTS_INLINE);
 
@@ -5009,6 +6066,62 @@ namespace Crescendo {
                 vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
             }
 
+            if (!groveDrawPlans.empty()) {
+                VkPipeline boundGroveShadow = VK_NULL_HANDLE;
+                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    shadowPipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
+                for (std::size_t planIndex = 0; planIndex < groveDrawPlans.size(); ++planIndex) {
+                    const auto& plan = groveDrawPlans[planIndex];
+                    if (plan.shadowCount == 0 || plan.key.species >= groveSpeciesGPU.size()) continue;
+                    const auto* gpu = groveSpeciesGPU[plan.key.species];
+                    const uint32_t materialBase = groveMaterialBase[plan.key.species];
+                    if (!gpu || materialBase == std::numeric_limits<uint32_t>::max() ||
+                        plan.key.variant >= gpu->variants.size() ||
+                        plan.key.lod >= gpu->variants[plan.key.variant].lods.size()) continue;
+                    const auto& draws = gpu->variants[plan.key.variant].lods[plan.key.lod].draws;
+                    std::size_t drawCursor = 0;
+                    for (const auto& draw : draws) {
+                        if (draw.meshIndex >= gpu->meshes.size() || draw.materialIndex >= gpu->materials.size()) continue;
+                        const auto& material = gpu->materials[draw.materialIndex];
+                        if (!material.supported) continue;
+                        const auto& mesh = gpu->meshes[draw.meshIndex];
+                        if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) continue;
+                        const VkPipeline pipeline = material.masked
+                            ? (isArea ? groveAreaShadowMaskPipeline : groveShadowMaskPipeline)
+                            : (isArea ? groveAreaShadowPipeline : groveShadowPipeline);
+                        if (pipeline == VK_NULL_HANDLE) continue;
+                        if (pipeline != boundGroveShadow) {
+                            vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+                            boundGroveShadow = pipeline;
+                        }
+                        uint32_t command = std::numeric_limits<uint32_t>::max();
+                        if (groveGpuCulling && planIndex < shadowCommands.size() && drawCursor < shadowCommands[planIndex].size())
+                            command = shadowCommands[planIndex][drawCursor];
+                        ++drawCursor;
+                        const bool indirect = groveGpuCulling && command != std::numeric_limits<uint32_t>::max();
+                        VkBuffer buffers[] = {mesh.vertexBuffer.handle,
+                            indirect ? frameResources.groveCulledInstanceBuffers[currentFrame].handle
+                                     : frameResources.groveShadowInstanceBuffers[currentFrame].handle};
+                        VkDeviceSize offsets[] = {0, VkDeviceSize(plan.shadowFirst) * sizeof(GroveGPUInstance)};
+                        vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 2, buffers, offsets);
+                        vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
+                        const ShadowPushConsts push{lightMatrix, materialBase + draw.materialIndex};
+                        vkCmdPushConstants(commandBuffers[currentFrame], shadowPipelineLayout,
+                            VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPushConsts), &push);
+                        if (indirect) {
+                            vkCmdDrawIndexedIndirect(commandBuffers[currentFrame],
+                                frameResources.groveIndirectBuffers[currentFrame].handle,
+                                VkDeviceSize(command) * sizeof(VkDrawIndexedIndirectCommand), 1,
+                                sizeof(VkDrawIndexedIndirectCommand));
+                            ++groveStats.gpuCullDraws;
+                        } else {
+                            vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, plan.shadowCount, 0, 0, 0);
+                        }
+                        ++groveStats.shadowDraws;
+                    }
+                }
+            }
+
             // 2. Draw instanced foliage (with wind + alpha cutout).
             const VkPipeline instancedShadow = isArea ? areaFoliageShadowPipeline : foliageShadowPipeline;
             if (!foliageDrawPlans.empty() && instancedShadow != VK_NULL_HANDLE) {
@@ -5043,6 +6156,54 @@ namespace Crescendo {
             }
 
             vkCmdEndRenderPass(commandBuffers[currentFrame]);
+        }
+
+        std::vector<std::vector<uint32_t>> groveColorCommands;
+        if (groveGpuCulling && !groveDrawPlans.empty()) {
+            groveCullReadBarrier();
+            groveColorCommands.resize(groveDrawPlans.size());
+            const auto cullPlanes = Grove::Frustum::FromViewProjection(glm::dmat4(vp)).planes;
+            bool anyDispatch = false;
+            std::vector<PendingCullFinalize> pendingFinalizes;
+            for (std::size_t planIndex = 0; planIndex < groveDrawPlans.size(); ++planIndex) {
+                const auto& plan = groveDrawPlans[planIndex];
+                if (plan.visibleCount == 0 || plan.key.species >= groveSpeciesGPU.size()) continue;
+                const auto* gpu = groveSpeciesGPU[plan.key.species];
+                const uint32_t materialBase = groveMaterialBase[plan.key.species];
+                if (!gpu || materialBase == std::numeric_limits<uint32_t>::max() ||
+                    plan.key.variant >= gpu->variants.size() ||
+                    plan.key.lod >= gpu->variants[plan.key.variant].lods.size()) continue;
+                const auto& draws = gpu->variants[plan.key.variant].lods[plan.key.lod].draws;
+                uint32_t firstCommand = std::numeric_limits<uint32_t>::max();
+                uint32_t drawCommands = 0;
+                for (const auto& draw : draws) {
+                    if (draw.meshIndex >= gpu->meshes.size() || draw.materialIndex >= gpu->materials.size()) continue;
+                    const auto& material = gpu->materials[draw.materialIndex];
+                    if (!material.supported) continue;
+                    const auto& mesh = gpu->meshes[draw.meshIndex];
+                    if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) continue;
+                    const uint32_t command = groveAllocateCommand(mesh.indexCount);
+                    groveColorCommands[planIndex].push_back(command);
+                    if (command != std::numeric_limits<uint32_t>::max()) {
+                        if (firstCommand == std::numeric_limits<uint32_t>::max()) firstCommand = command;
+                        ++drawCommands;
+                    }
+                }
+                if (firstCommand != std::numeric_limits<uint32_t>::max() && drawCommands > 0) {
+                    groveRecordCull(0u, plan.visibleFirst, plan.visibleCount, plan.visibleFirst,
+                        firstCommand, plan.visibleRadius, cullPlanes);
+                    pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands, plan.visibleCount});
+                    anyDispatch = true;
+                }
+            }
+            if (!pendingFinalizes.empty()) {
+                groveCullCountBarrier();
+                for (const auto& pending : pendingFinalizes) {
+                    groveRecordFinalize(pending.canonicalCommand, pending.firstTargetCommand,
+                        pending.targetCount, pending.maxCount);
+                }
+            }
+            if (anyDispatch) groveCullBarrier();
         }
 
         // =========================================================
@@ -5134,6 +6295,85 @@ namespace Crescendo {
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
             for (auto* ent : opaqueList) drawEntity(ent);
+
+            if (!lightingDebug && !groveDrawPlans.empty() && grovePipeline != VK_NULL_HANDLE) {
+                VkPipeline boundGrove = VK_NULL_HANDLE;
+                for (std::size_t planIndex = 0; planIndex < groveDrawPlans.size(); ++planIndex) {
+                    const auto& plan = groveDrawPlans[planIndex];
+                    if (plan.visibleCount == 0 || plan.key.species >= groveSpeciesGPU.size()) continue;
+                    const auto* gpu = groveSpeciesGPU[plan.key.species];
+                    const uint32_t materialBase = groveMaterialBase[plan.key.species];
+                    if (!gpu || materialBase == std::numeric_limits<uint32_t>::max() ||
+                        plan.key.variant >= gpu->variants.size() ||
+                        plan.key.lod >= gpu->variants[plan.key.variant].lods.size()) continue;
+                    const auto& draws = gpu->variants[plan.key.variant].lods[plan.key.lod].draws;
+                    std::size_t drawCursor = 0;
+                    for (const auto& draw : draws) {
+                        if (draw.meshIndex >= gpu->meshes.size() || draw.materialIndex >= gpu->materials.size()) continue;
+                        const auto& material = gpu->materials[draw.materialIndex];
+                        if (!material.supported) continue;
+                        const auto& mesh = gpu->meshes[draw.meshIndex];
+                        if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) continue;
+                        if (grovePipeline != boundGrove) {
+                            vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, grovePipeline);
+                            vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
+                            boundGrove = grovePipeline;
+                        }
+                        vkCmdSetCullMode(commandBuffers[currentFrame],
+                            material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+                        vkCmdSetFrontFace(commandBuffers[currentFrame], VK_FRONT_FACE_COUNTER_CLOCKWISE);
+                        uint32_t command = std::numeric_limits<uint32_t>::max();
+                        if (groveGpuCulling && planIndex < groveColorCommands.size() &&
+                            drawCursor < groveColorCommands[planIndex].size())
+                            command = groveColorCommands[planIndex][drawCursor];
+                        ++drawCursor;
+                        const bool indirect = groveGpuCulling && command != std::numeric_limits<uint32_t>::max();
+                        VkBuffer buffers[] = {mesh.vertexBuffer.handle,
+                            indirect ? frameResources.groveCulledInstanceBuffers[currentFrame].handle
+                                     : frameResources.groveInstanceBuffers[currentFrame].handle};
+                        VkDeviceSize offsets[] = {0, VkDeviceSize(plan.visibleFirst) * sizeof(GroveGPUInstance)};
+                        vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 2, buffers, offsets);
+                        vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
+                        const PushConsts push{materialBase + draw.materialIndex};
+                        vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout,
+                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConsts), &push);
+                        if (indirect) {
+                            vkCmdDrawIndexedIndirect(commandBuffers[currentFrame],
+                                frameResources.groveIndirectBuffers[currentFrame].handle,
+                                VkDeviceSize(command) * sizeof(VkDrawIndexedIndirectCommand), 1,
+                                sizeof(VkDrawIndexedIndirectCommand));
+                            ++groveStats.gpuCullDraws;
+                        } else {
+                            vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, plan.visibleCount, 0, 0, 0);
+                        }
+                        ++groveStats.visibleDraws;
+                    }
+                }
+            }
+
+            if (!lightingDebug && !groveImpostorDrawPlans.empty() && groveImpostorPipeline != VK_NULL_HANDLE) {
+                VkPipeline boundImpostor = VK_NULL_HANDLE;
+                for (const auto& plan : groveImpostorDrawPlans) {
+                    if (plan.count == 0 || plan.species >= groveSpeciesGPU.size()) continue;
+                    const auto* gpu = groveSpeciesGPU[plan.species];
+                    if (!gpu || !gpu->impostor) continue;
+                    if (groveImpostorPipeline != boundImpostor) {
+                        vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, groveImpostorPipeline);
+                        vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
+                        boundImpostor = groveImpostorPipeline;
+                    }
+                    VkBuffer buffer = frameResources.groveImpostorInstanceBuffers[currentFrame].handle;
+                    const VkDeviceSize offset = VkDeviceSize(plan.first) * sizeof(GroveImpostorGPUInstance);
+                    vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, &buffer, &offset);
+                    const PushConsts push{plan.materialIndex};
+                    vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout,
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConsts), &push);
+                    vkCmdDraw(commandBuffers[currentFrame], 6, plan.count, 0, 0);
+                    ++groveStats.impostorDraws;
+                }
+            }
 
             // -----------------------------------------------------------------
             // 1B. DRAW INSTANCED FOLIAGE (LOD0 + LOD1, Double-Sided & Culled)
@@ -5567,6 +6807,11 @@ namespace Crescendo {
         // ---------------------------------------------------------
         // COMMAND BUFFER SUBMISSION & PRESENTATION
         // ---------------------------------------------------------
+        if (groveGpuCulling && groveNextCommand > 0 &&
+            vmaFlushAllocation(allocator, frameResources.groveIndirectBuffers[currentFrame].allocation, 0,
+                VkDeviceSize(groveNextCommand) * sizeof(VkDrawIndexedIndirectCommand)) != VK_SUCCESS) {
+            throw std::runtime_error("Failed to flush Grove indirect commands");
+        }
         if (vkEndCommandBuffer(commandBuffers[currentFrame]) != VK_SUCCESS) {
             throw std::runtime_error("failed to record command buffer!");
         }
@@ -6733,6 +7978,8 @@ namespace Crescendo {
         for (const auto& [key, program] : projectPrograms)
             stats.projectPipelines += program.pipelines.size();
         stats.retiredProjectResources = projectRetirements.size();
+        stats.groveSpecies = groveSpeciesCache.size();
+        for (const auto& [key, species] : groveSpeciesCache) stats.groveMeshes += species.meshes.size();
         stats.materialSphere = materialSphere != nullptr;
         stats.materialTexturePreview = materialTexturePreview != nullptr;
         stats.skyDefault = skyIsDefault;
@@ -6759,6 +8006,10 @@ namespace Crescendo {
         textureBank.resize(MAX_TEXTURES);
         textureMap.clear();
         cache.textures.clear();
+        groveSpeciesCache.clear();
+        groveCullState = {};
+        groveCullScene = nullptr;
+        groveStats = {};
         cache.meshes.clear();
         cache.externalMaterialTextures.clear();
         meshMap.clear();
@@ -6962,6 +8213,8 @@ namespace Crescendo {
         if (opaquePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, opaquePipeline, nullptr);opaquePipeline = VK_NULL_HANDLE; }
         if (foliagePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, foliagePipeline, nullptr); foliagePipeline = VK_NULL_HANDLE; }
         if (foliageCulledPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, foliageCulledPipeline, nullptr); foliageCulledPipeline = VK_NULL_HANDLE; }
+        if (grovePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, grovePipeline, nullptr); grovePipeline = VK_NULL_HANDLE; }
+        if (groveImpostorPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, groveImpostorPipeline, nullptr); groveImpostorPipeline = VK_NULL_HANDLE; }
         if (transparentPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, transparentPipeline, nullptr); transparentPipeline = VK_NULL_HANDLE; }
         if (waterPipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, waterPipeline, nullptr); waterPipeline = VK_NULL_HANDLE; }
         if (outlinePipeline != VK_NULL_HANDLE) { vkDestroyPipeline(device, outlinePipeline, nullptr); outlinePipeline = VK_NULL_HANDLE; }
@@ -6973,6 +8226,8 @@ namespace Crescendo {
         if (!createSSRPipeline(true)) throw std::runtime_error("Failed to rebuild the MSAA SSR resolve pipeline");
         if (!createGraphicsPipeline()) throw std::runtime_error("Failed to rebuild the MSAA scene pipelines");
         createMaterialPipeline(false);
+        createGrovePipelines();
+        createGroveImpostorPipeline();
         createFoliagePipelines();
         createMaterialPipeline(true);
         createWaterPipeline();
@@ -7000,9 +8255,13 @@ namespace Crescendo {
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
                 vkDeviceWaitIdle(device);
-                meshes.clear();
-                freeProceduralMeshSlots.clear();
-                freeProceduralMeshCount = 0;
+            meshes.clear();
+            freeProceduralMeshSlots.clear();
+            freeProceduralMeshCount = 0;
+            groveSpeciesCache.clear();
+            groveCullState = {};
+            groveCullScene = nullptr;
+            groveStats = {};
             }
 
 
@@ -7031,6 +8290,13 @@ namespace Crescendo {
             if (graphicsPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, graphicsPipeline, nullptr);
             if (transparentPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, transparentPipeline, nullptr);
             if (opaquePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, opaquePipeline, nullptr);
+            if (grovePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, grovePipeline, nullptr);
+            if (groveImpostorPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveImpostorPipeline, nullptr);
+            if (groveShadowPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveShadowPipeline, nullptr);
+            if (groveAreaShadowPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveAreaShadowPipeline, nullptr);
+            if (groveShadowMaskPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveShadowMaskPipeline, nullptr);
+            if (groveAreaShadowMaskPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveAreaShadowMaskPipeline, nullptr);
+            if (groveCullPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveCullPipeline, nullptr);
             if (foliagePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, foliagePipeline, nullptr);
             if (foliageCulledPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, foliageCulledPipeline, nullptr);
             if (foliageShadowPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, foliageShadowPipeline, nullptr);
@@ -7052,6 +8318,7 @@ namespace Crescendo {
             if (foliageShadowPipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, foliageShadowPipelineLayout, nullptr);
             if (ssrPipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, ssrPipelineLayout, nullptr);
             if (computePipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device, computePipelineLayout, nullptr); computePipelineLayout = VK_NULL_HANDLE; }
+            if (groveCullPipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device, groveCullPipelineLayout, nullptr); groveCullPipelineLayout = VK_NULL_HANDLE; }
             if (postProcessLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, postProcessLayout, nullptr);
             if (ssrDescriptorLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, ssrDescriptorLayout, nullptr);
             if (projectDescriptorSetLayout != VK_NULL_HANDLE) {

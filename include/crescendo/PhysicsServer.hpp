@@ -27,6 +27,7 @@
 #include <Jolt/Physics/Body/BodyActivationListener.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h> 
 #include <Jolt/Physics/Collision/Shape/OffsetCenterOfMassShape.h>
+#include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 
@@ -174,6 +175,31 @@ public:
         // Must remove from the active simulation BEFORE destroying the memory
         bodyInterface->RemoveBody(id);
         bodyInterface->DestroyBody(id);
+    }
+
+    // Static trunk capsule. The caller owns the returned untracked body handle.
+    uint32_t CreateStaticCapsuleBody(glm::dvec3 center, float halfHeight, float radius,
+                                     const glm::quat& rotation, float friction = 0.0f) {
+        if (!bodyInterface || !std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z) ||
+            !std::isfinite(halfHeight) || halfHeight < 0.0f || !std::isfinite(radius) || radius <= 0.0f) {
+            return 0;
+        }
+        JPH::CapsuleShapeSettings capsuleSettings(halfHeight, radius);
+        auto shapeResult = capsuleSettings.Create();
+        if (shapeResult.HasError()) {
+            std::cerr << "[Physics] Failed to create capsule shape: " << shapeResult.GetError() << '\n';
+            return 0;
+        }
+        JPH::BodyCreationSettings bodySettings(
+            shapeResult.Get(),
+            JPH::RVec3(center.x, center.y, center.z),
+            JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w),
+            JPH::EMotionType::Static,
+            Layers::NON_MOVING);
+        bodySettings.mFriction = friction;
+        bodySettings.mRestitution = 0.0f;
+        const JPH::BodyID id = bodyInterface->CreateAndAddBody(bodySettings, JPH::EActivation::DontActivate);
+        return id.IsInvalid() ? 0 : id.GetIndexAndSequenceNumber();
     }
 
     BodyInterface* bodyInterface = nullptr;

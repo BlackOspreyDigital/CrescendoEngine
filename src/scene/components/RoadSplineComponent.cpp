@@ -345,6 +345,13 @@ namespace {
 RoadSplineComponent::RoadSplineComponent(IRenderer& renderer, Scene& scene) : renderer(renderer), scene(scene) {}
 
 RoadSplineComponent::~RoadSplineComponent() {
+    if (!scene.vegetation.ScatterRecipes().empty() && samples.size() >= 2) {
+        std::vector<glm::dvec2> centerline;
+        centerline.reserve(samples.size());
+        for (const auto& sample : samples) centerline.emplace_back(sample.center.x, sample.center.y);
+        scene.vegetation.MarkScatterRoadDirty(centerline, settings.closedLoop,
+            static_cast<double>(settings.width) * 0.5, settings.turnBarrierOffset);
+    }
     if (body) scene.physics->DestroyCollider(*body);
     if (owner->modelIndex >= 0) renderer.setProceduralMesh(owner->modelIndex, {}, {});
 }
@@ -434,8 +441,29 @@ const char* RoadSplineComponent::Commit(RoadSplineSettings next) {
     }
     if (modelChanged) lightModel = std::move(nextModel);
     if (fixturesChanged) lightFixtures = std::move(nextFixtures);
+    const bool hasScatterRecipes = !scene.vegetation.ScatterRecipes().empty();
+    std::vector<glm::dvec2> oldCenterline;
+    std::vector<glm::dvec2> newCenterline;
+    if (hasScatterRecipes) {
+        oldCenterline.reserve(samples.size());
+        for (const auto& sample : samples) oldCenterline.emplace_back(sample.center.x, sample.center.y);
+        newCenterline.reserve(nextSamples.size());
+        for (const auto& sample : nextSamples) newCenterline.emplace_back(sample.center.x, sample.center.y);
+    }
+    const bool oldClosedLoop = settings.closedLoop;
+    const double oldHalfWidth = static_cast<double>(settings.width) * 0.5;
+    const double oldBarrierOffset = settings.turnBarrierOffset;
     settings = std::move(next);
     samples = std::move(nextSamples);
+    if (hasScatterRecipes) {
+        if (oldCenterline.size() >= 2) {
+            scene.vegetation.MarkScatterRoadDirty(oldCenterline, oldClosedLoop, oldHalfWidth, oldBarrierOffset);
+        }
+        if (newCenterline.size() >= 2) {
+            scene.vegetation.MarkScatterRoadDirty(newCenterline, settings.closedLoop,
+                static_cast<double>(settings.width) * 0.5, settings.turnBarrierOffset);
+        }
+    }
     return nullptr;
 }
 

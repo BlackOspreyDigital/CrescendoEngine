@@ -21,6 +21,14 @@ layout(location = 5) in vec3 fragBitangent;
 layout(location = 6) in flat int inEntityIndex;
 layout(location = 7) in vec2 fragTexCoord1;
 layout(location = 8) in float fragAlpha;
+#ifdef MATERIAL_GROVE
+layout(location = 9) in float fragFade;
+#include "grove_dither.glsl"
+#endif
+#ifdef MATERIAL_GROVE_IMPOSTOR
+layout(location = 10) in vec2 fragImpostorTexCoordB;
+layout(location = 11) in float fragImpostorBlend;
+#endif
 
 layout(location = 0) out vec4 outColor;
 layout(binding = 0) uniform sampler2D texSampler[MATERIAL_TEXTURE_COUNT];
@@ -577,6 +585,15 @@ void main() {
 #endif
     vec2 colorUV = (uv1Mask & 1) != 0 ? fragTexCoord1 : fragTexCoord;
     vec4 texel = texID > 0 ? texture(texSampler[texID], colorUV) : vec4(1.0);
+#ifdef MATERIAL_GROVE_IMPOSTOR
+    // Angular atlas blending: sample both adjacent views and select stochastically
+    // with the same screen-space dither pattern used by LOD crossfades, preserving
+    // binary alpha coverage in the opaque/MASK pass.
+    vec4 impostorTexelB = texID > 0 ? texture(texSampler[texID], fragImpostorTexCoordB) : vec4(1.0);
+    if (texID > 0 && fragImpostorBlend > groveDitherThreshold(gl_FragCoord.xy)) {
+        texel = impostorTexelB;
+    }
+#endif
     vec2 normalUV = (uv1Mask & 8) != 0 ? fragTexCoord1 : fragTexCoord;
     int normalTexID = int(ent.volumeColor.a);
     float normalStrength = ent.pbrParams.w;
@@ -602,6 +619,14 @@ void main() {
         }
     }
 
+#ifdef MATERIAL_GROVE
+    const float groveFade = clamp(abs(fragFade), 0.0, 1.0);
+    if (groveFade < 0.9999) {
+        float dither = groveDitherThreshold(gl_FragCoord.xy);
+        if (fragFade < 0.0) dither = 1.0 - dither;
+        if (groveFade <= dither) discard;
+    }
+#endif
     int alphaMode = int(ent.alphaParams.y);
     float coverage = 1.0;
     if (alphaMode == ALPHA_MASK) {

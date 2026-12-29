@@ -478,6 +478,23 @@ namespace {
         ResetEditHistory();
         historyScene = nullptr;
         treeAssetPath[0] = '\0';
+        groveSpeciesPath[0] = '\0';
+        grovePlacementId[0] = '\0';
+        grovePlacementSpecies = 0;
+        grovePlacementVariant = 0;
+        grovePlacementYaw = 0.0f;
+        grovePlacementScale = 1.0f;
+        grovePlacementWindPhase = 0.0f;
+        groveSelectedManualId.clear();
+        groveManualEditPosition = glm::dvec3(0.0);
+        groveManualEditYaw = 0.0f;
+        groveManualEditScale = 1.0f;
+        groveManualEditWindPhase = 0.0f;
+        groveSelectedRecipe = -1;
+        groveRecipeDraft = {};
+        groveRecipeId[0] = '\0';
+        groveStatus.clear();
+        groveStatusError = false;
         activeTagPath.clear();
         activeTagData.clear();
         materialPresetPreviews.clear();
@@ -525,6 +542,12 @@ namespace {
         terrainHistoryTargets.clear();
         gradeTarget = nullptr;
         selectedObjectIndex = -1;
+        grovePlacementSpecies = 0;
+        grovePlacementVariant = 0;
+        grovePlacementWindPhase = 0.0f;
+        groveSelectedRecipe = -1;
+        groveRecipeDraft = {};
+        groveRecipeId[0] = '\0';
     }
 
     void EditorUI::ApplyEditHistory(EditorCommandHistory::Direction direction) {
@@ -971,6 +994,8 @@ namespace {
                 ImGui::MenuItem("Console", nullptr, &showConsole);
                 ImGui::MenuItem("Audio Synthesizer", nullptr, &showAudioSynthWindow);
                 ImGui::MenuItem("Flux Workspace", nullptr, &showFluxWorkspace,
+                                engineState == EngineState::Editor);
+                ImGui::MenuItem("Grove Vegetation", nullptr, &showGroveVegetationWindow,
                                 engineState == EngineState::Editor);
                 ImGui::EndMenu();
             }
@@ -2181,6 +2206,9 @@ namespace {
         if (showAudioSynthWindow) {
             DrawAudioSynthesizerWindow();
         }
+        if (showGroveVegetationWindow && engineState == EngineState::Editor) {
+            DrawGroveVegetationWindow(*scene, camera);
+        }
         if (fluxWorkspace) fluxWorkspace->SetScene(scene, selectedObjectIndex);
         if (showFluxWorkspace && engineState == EngineState::Editor && fluxWorkspace) {
             fluxWorkspace->Draw(&showFluxWorkspace);
@@ -2250,7 +2278,641 @@ namespace {
 
         ImGui::Render(); 
     } // Closes EditorUI::Prepare()
-    
+
+    bool EditorUI::RaycastGroveTerrain(Scene& scene, const Camera& camera, glm::dvec3& hit) const {
+        if (!scene.physics || !scene.physics->physicsSystem) return false;
+        glm::dvec3 direction = glm::dvec3(camera.Front);
+        const double length = glm::length(direction);
+        if (!(length > 1e-9) || !std::isfinite(length)) return false;
+        direction /= length;
+        const glm::dvec3 displacement = direction * 100000.0;
+        bool found = false;
+        double nearest = 0.0;
+        glm::dvec3 nearestHit{0.0};
+        for (CBaseEntity* entity : scene.entities) {
+            if (!entity) continue;
+            auto* terrain = entity->GetComponent<TerrainComponent>();
+            if (!terrain || terrain->Data().heights.empty()) continue;
+            const auto sample = terrain->RayHit(camera.Position, displacement);
+            if (!sample) continue;
+            const double distance = glm::length(*sample - camera.Position);
+            if (!found || distance < nearest) {
+                found = true;
+                nearest = distance;
+                nearestHit = *sample;
+            }
+        }
+        if (!found) return false;
+        hit = nearestHit;
+        return true;
+    }
+
+    void EditorUI::RecordGrovePlacementAdded(const Grove::Placement& placement) {
+        if (!historyScene) return;
+        editHistory.RecordApplied(&historyScene->vegetation,
+            [this, placement](EditorCommandHistory::Direction direction) {
+                Scene* scene = historyScene;
+                if (!scene) return false;
+                std::string error;
+                const bool applied = direction == EditorCommandHistory::Direction::Undo
+                    ? scene->vegetation.RemovePlacement(placement.id, &error)
+                    : scene->vegetation.AddPlacement(placement, &error);
+                if (!applied) {
+                    groveStatus = error.empty() ? "Could not change Grove placement." : error;
+                    groveStatusError = true;
+                    return false;
+                }
+                scene->SyncGroveCollision();
+                return true;
+            });
+    }
+
+    void EditorUI::RecordGrovePlacementUpdated(const Grove::Placement& before, const Grove::Placement& after) {
+        if (!historyScene) return;
+        editHistory.RecordApplied(&historyScene->vegetation,
+            [this, before, after](EditorCommandHistory::Direction direction) {
+                Scene* scene = historyScene;
+                if (!scene) return false;
+                std::string error;
+                const Grove::Placement& target = direction == EditorCommandHistory::Direction::Undo ? before : after;
+                if (!scene->vegetation.UpdatePlacement(target, &error)) {
+                    groveStatus = error.empty() ? "Could not update Grove placement." : error;
+                    groveStatusError = true;
+                    return false;
+                }
+                scene->SyncGroveCollision();
+                return true;
+            });
+    }
+
+    void EditorUI::RecordGrovePlacementRemoved(const Grove::Placement& placement) {
+        if (!historyScene) return;
+        editHistory.RecordApplied(&historyScene->vegetation,
+            [this, placement](EditorCommandHistory::Direction direction) {
+                Scene* scene = historyScene;
+                if (!scene) return false;
+                std::string error;
+                const bool applied = direction == EditorCommandHistory::Direction::Undo
+                    ? scene->vegetation.AddPlacement(placement, &error)
+                    : scene->vegetation.RemovePlacement(placement.id, &error);
+                if (!applied) {
+                    groveStatus = error.empty() ? "Could not change Grove placement." : error;
+                    groveStatusError = true;
+                    return false;
+                }
+                scene->SyncGroveCollision();
+                return true;
+            });
+    }
+
+    void EditorUI::ResetGroveRecipeDraft(const Scene& scene) {
+        groveRecipeDraft = {};
+        groveSelectedRecipe = -1;
+        groveRecipeId[0] = '\0';
+        const auto& species = scene.vegetation.SpeciesList();
+        if (!species.empty()) groveRecipeDraft.species = species.front().path;
+    }
+
+    void EditorUI::DrawGroveVegetationWindow(Scene& scene, Camera& camera) {
+        const EditorThemePalette& palette = EditorThemeSystem::GetPalette();
+        ImGui::SetNextWindowSize(ImVec2(480.0f, 760.0f), ImGuiCond_FirstUseEver);
+        if (!ImGui::Begin("Grove Vegetation", &showGroveVegetationWindow)) {
+            ImGui::End();
+            return;
+        }
+
+        auto& vegetation = scene.vegetation;
+        const auto& speciesList = vegetation.SpeciesList();
+        const auto setStatus = [this](std::string message, bool error) {
+            groveStatus = std::move(message);
+            groveStatusError = error;
+        };
+
+        if (!groveStatus.empty()) {
+            ImGui::PushStyleColor(ImGuiCol_Text, groveStatusError ? palette.warning : palette.success);
+            ImGui::TextWrapped("%s", groveStatus.c_str());
+            ImGui::PopStyleColor();
+            ImGui::Spacing();
+        }
+
+        if (speciesList.empty()) {
+            grovePlacementSpecies = 0;
+            grovePlacementVariant = 0;
+        } else {
+            grovePlacementSpecies = std::clamp(grovePlacementSpecies, 0, static_cast<int>(speciesList.size()) - 1);
+        }
+
+        // --- SPECIES ---
+        if (ImGui::CollapsingHeader("Species", ImGuiTreeNodeFlags_DefaultOpen)) {
+            ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - 92.0f));
+            ImGui::InputTextWithHint("##GroveSpeciesPath", "assets/species/oak.tree", groveSpeciesPath,
+                                     IM_ARRAYSIZE(groveSpeciesPath));
+            ImGui::SameLine();
+            if (ImGui::Button("Load .tree")) {
+                const std::size_t before = speciesList.size();
+                std::string error;
+                if (vegetation.LoadSpecies(groveSpeciesPath, &error)) {
+                    const auto& updated = vegetation.SpeciesList();
+                    if (updated.size() > before) {
+                        grovePlacementSpecies = static_cast<int>(updated.size()) - 1;
+                        grovePlacementVariant = 0;
+                        setStatus("Loaded species '" + updated.back().path + "'.", false);
+                    } else {
+                        setStatus("Species loaded.", false);
+                    }
+                    if (groveRecipeDraft.species.empty() && !updated.empty())
+                        groveRecipeDraft.species = updated.front().path;
+                } else {
+                    setStatus(error.empty() ? "Could not load species." : error, true);
+                }
+            }
+            ImGui::SetItemTooltip("Load a .tree species from a project-relative or project:// path.");
+            if (speciesList.empty()) {
+                ImGui::TextDisabled("No species loaded.");
+            } else {
+                for (const auto& species : speciesList) {
+                    ImGui::BulletText("%s  (%zu variants)", species.path.c_str(), species.prepared.variants.size());
+                }
+            }
+        }
+
+        // --- MANUAL PLACEMENTS ---
+        if (ImGui::CollapsingHeader("Manual Placements", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (speciesList.empty()) {
+                ImGui::TextDisabled("Load a .tree species before placing trees.");
+            } else {
+                const auto& selectedSpecies = speciesList[static_cast<std::size_t>(grovePlacementSpecies)];
+                if (ImGui::BeginCombo("Species", selectedSpecies.path.c_str())) {
+                    for (int i = 0; i < static_cast<int>(speciesList.size()); ++i) {
+                        const bool selected = i == grovePlacementSpecies;
+                        if (ImGui::Selectable(speciesList[static_cast<std::size_t>(i)].path.c_str(), selected)) {
+                            grovePlacementSpecies = i;
+                            grovePlacementVariant = 0;
+                        }
+                        if (selected) ImGui::SetItemDefaultFocus();
+                    }
+                    ImGui::EndCombo();
+                }
+                const int variantCount = static_cast<int>(selectedSpecies.prepared.variants.size());
+                if (variantCount > 0) {
+                    grovePlacementVariant = std::clamp(grovePlacementVariant, 0, variantCount - 1);
+                    ImGui::InputInt("Variant", &grovePlacementVariant, 1, 1);
+                    grovePlacementVariant = std::clamp(grovePlacementVariant, 0, variantCount - 1);
+                }
+                ImGui::InputTextWithHint("ID", "manual_tree_01", grovePlacementId, IM_ARRAYSIZE(grovePlacementId));
+                ImGui::InputFloat("Yaw (deg)", &grovePlacementYaw, 1.0f, 15.0f, "%.1f");
+                ImGui::InputFloat("Scale", &grovePlacementScale, 0.05f, 0.25f, "%.2f");
+                ImGui::InputFloat("Wind Phase (rad)", &grovePlacementWindPhase, 0.1f, 1.0f, "%.2f");
+
+                if (ImGui::Button("Place at Terrain (Camera Ray)")) {
+                    glm::dvec3 hit;
+                    if (!RaycastGroveTerrain(scene, camera, hit)) {
+                        setStatus("Camera ray did not hit any terrain.", true);
+                    } else {
+                        Grove::Placement placement;
+                        placement.id = grovePlacementId;
+                        placement.species = selectedSpecies.path;
+                        placement.variant = static_cast<uint32_t>(std::max(0, grovePlacementVariant));
+                        placement.position = hit;
+                        placement.yawDegrees = grovePlacementYaw;
+                        placement.scale = grovePlacementScale;
+                        placement.windPhase = grovePlacementWindPhase;
+                        placement.tint = glm::vec4(1.0f);
+                        std::string error;
+                        if (vegetation.AddPlacement(placement, &error)) {
+                            RecordGrovePlacementAdded(placement);
+                            scene.SyncGroveCollision();
+                            setStatus("Placed '" + placement.id + "' at terrain hit.", false);
+                        } else {
+                            setStatus(error.empty() ? "Could not place tree." : error, true);
+                        }
+                    }
+                }
+                ImGui::SetItemTooltip("Casts a ray from the editor camera through the viewport centre to the nearest terrain hit.");
+            }
+
+            ImGui::Separator();
+            ImGui::TextDisabled("Manual placement list");
+            std::string pendingRemoveId;
+            int manualIndex = 0;
+            for (const auto& placement : vegetation.Placements()) {
+                if (!placement.owner.empty()) continue;
+                ImGui::PushID(manualIndex++);
+                char entryLabel[512];
+                std::snprintf(entryLabel, sizeof(entryLabel), "%s  (%s, variant %u)  [%.1f, %.1f, %.1f]",
+                              placement.id.c_str(), placement.species.c_str(), placement.variant,
+                              placement.position.x, placement.position.y, placement.position.z);
+                if (ImGui::Selectable(entryLabel, groveSelectedManualId == placement.id)) {
+                    groveSelectedManualId = placement.id;
+                    groveManualEditPosition = placement.position;
+                    groveManualEditYaw = placement.yawDegrees;
+                    groveManualEditScale = placement.scale;
+                    groveManualEditWindPhase = placement.windPhase;
+                }
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Remove")) pendingRemoveId = placement.id;
+                ImGui::PopID();
+            }
+            if (manualIndex == 0) ImGui::TextDisabled("No manual placements.");
+            if (pendingRemoveId.empty() && !groveSelectedManualId.empty()) {
+                if (const auto* selected = vegetation.FindPlacement(groveSelectedManualId)) {
+                    ImGui::Separator();
+                    ImGui::TextColored(palette.secondaryText, "Editing '%s'", selected->id.c_str());
+                    float position[3] = {static_cast<float>(groveManualEditPosition.x),
+                                         static_cast<float>(groveManualEditPosition.y),
+                                         static_cast<float>(groveManualEditPosition.z)};
+                    if (ImGui::DragFloat3("Edit Position", position, 0.1f)) {
+                        groveManualEditPosition = glm::dvec3(position[0], position[1], position[2]);
+                    }
+                    ImGui::InputFloat("Edit Yaw (deg)", &groveManualEditYaw, 1.0f, 15.0f, "%.1f");
+                    ImGui::InputFloat("Edit Scale", &groveManualEditScale, 0.05f, 0.25f, "%.2f");
+                    ImGui::InputFloat("Edit Wind Phase", &groveManualEditWindPhase, 0.1f, 1.0f, "%.2f");
+                    if (ImGui::Button("Apply Manual Edit")) {
+                        Grove::Placement before = *selected;
+                        Grove::Placement after = before;
+                        after.position = groveManualEditPosition;
+                        after.yawDegrees = groveManualEditYaw;
+                        after.scale = groveManualEditScale;
+                        after.windPhase = groveManualEditWindPhase;
+                        std::string error;
+                        if (vegetation.UpdatePlacement(after, &error)) {
+                            RecordGrovePlacementUpdated(before, after);
+                            scene.SyncGroveCollision();
+                            setStatus("Updated manual placement '" + after.id + "'.", false);
+                        } else {
+                            setStatus(error.empty() ? "Could not update placement." : error, true);
+                        }
+                    }
+                } else {
+                    groveSelectedManualId.clear();
+                }
+            }
+            if (!pendingRemoveId.empty()) {
+                Grove::Placement removed;
+                if (const auto* found = vegetation.FindPlacement(pendingRemoveId)) removed = *found;
+                std::string error;
+                if (vegetation.RemovePlacement(pendingRemoveId, &error)) {
+                    if (groveSelectedManualId == pendingRemoveId) groveSelectedManualId.clear();
+                    RecordGrovePlacementRemoved(removed);
+                    scene.SyncGroveCollision();
+                    setStatus("Removed manual placement '" + pendingRemoveId + "'.", false);
+                } else {
+                    setStatus(error.empty() ? "Could not remove placement." : error, true);
+                }
+            }
+        }
+
+        // --- SCATTER RECIPES ---
+        if (ImGui::CollapsingHeader("Scatter Recipes", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const auto& recipes = vegetation.ScatterRecipes();
+            if (groveSelectedRecipe >= static_cast<int>(recipes.size())) groveSelectedRecipe = -1;
+            if (groveRecipeDraft.species.empty() && !speciesList.empty())
+                groveRecipeDraft.species = speciesList.front().path;
+
+            const bool dirty = vegetation.HasDirtyScatter();
+            if (dirty)
+                ImGui::TextColored(palette.warning, "Scatter state: DIRTY");
+            else
+                ImGui::TextColored(palette.success, "Scatter state: clean");
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%zu recipes)", recipes.size());
+
+            for (int i = 0; i < static_cast<int>(recipes.size()); ++i) {
+                const auto& recipe = recipes[static_cast<std::size_t>(i)];
+                char label[768];
+                std::snprintf(label, sizeof(label), "%s  [%s, %.1f/ha, %s]", recipe.id.c_str(),
+                              recipe.species.c_str(), recipe.densityPerHectare,
+                              recipe.enabled ? "enabled" : "disabled");
+                ImGui::PushID(i);
+                if (ImGui::Selectable(label, groveSelectedRecipe == i)) {
+                    groveSelectedRecipe = i;
+                    groveRecipeDraft = recipe;
+                    std::snprintf(groveRecipeId, sizeof(groveRecipeId), "%s", recipe.id.c_str());
+                }
+                ImGui::PopID();
+            }
+            if (recipes.empty()) ImGui::TextDisabled("No scatter recipes.");
+
+            if (ImGui::Button("New Recipe")) ResetGroveRecipeDraft(scene);
+            ImGui::SameLine();
+            if (ImGui::Button("Add Recipe")) {
+                Grove::ScatterRecipe recipe = groveRecipeDraft;
+                recipe.id = groveRecipeId;
+                std::string error;
+                if (vegetation.AddScatterRecipe(recipe, &error)) {
+                    groveSelectedRecipe = static_cast<int>(vegetation.ScatterRecipes().size()) - 1;
+                    groveRecipeDraft = vegetation.ScatterRecipes().back();
+                    scene.SyncGroveCollision();
+                    setStatus("Added scatter recipe '" + groveRecipeDraft.id + "'.", false);
+                } else {
+                    setStatus(error.empty() ? "Could not add scatter recipe." : error, true);
+                }
+            }
+            const bool hasSelection = groveSelectedRecipe >= 0 &&
+                groveSelectedRecipe < static_cast<int>(recipes.size());
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!hasSelection);
+            if (ImGui::Button("Update Recipe")) {
+                Grove::ScatterRecipe recipe = groveRecipeDraft;
+                recipe.id = groveRecipeId;
+                std::string error;
+                if (vegetation.UpdateScatterRecipe(static_cast<std::size_t>(groveSelectedRecipe), recipe, &error)) {
+                    groveRecipeDraft = vegetation.ScatterRecipes()[static_cast<std::size_t>(groveSelectedRecipe)];
+                    std::snprintf(groveRecipeId, sizeof(groveRecipeId), "%s", groveRecipeDraft.id.c_str());
+                    scene.SyncGroveCollision();
+                    setStatus("Updated scatter recipe '" + groveRecipeDraft.id + "'.", false);
+                } else {
+                    setStatus(error.empty() ? "Could not update scatter recipe." : error, true);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Remove Recipe")) {
+                const std::string removedId = recipes[static_cast<std::size_t>(groveSelectedRecipe)].id;
+                std::string error;
+                if (vegetation.RemoveScatterRecipe(static_cast<std::size_t>(groveSelectedRecipe), &error)) {
+                    ResetGroveRecipeDraft(scene);
+                    scene.SyncGroveCollision();
+                    setStatus("Removed scatter recipe '" + removedId + "'.", false);
+                } else {
+                    setStatus(error.empty() ? "Could not remove scatter recipe." : error, true);
+                }
+            }
+            ImGui::EndDisabled();
+
+            ImGui::Separator();
+            const bool editingRecipe = groveSelectedRecipe >= 0 &&
+                groveSelectedRecipe < static_cast<int>(vegetation.ScatterRecipes().size());
+            if (editingRecipe)
+                ImGui::TextColored(palette.secondaryText, "Editing '%s'",
+                                   vegetation.ScatterRecipes()[static_cast<std::size_t>(groveSelectedRecipe)].id.c_str());
+            else
+                ImGui::TextDisabled("New recipe draft");
+
+            ImGui::InputText("Recipe ID", groveRecipeId, IM_ARRAYSIZE(groveRecipeId));
+            const char* speciesPreview = groveRecipeDraft.species.empty()
+                ? "(select species)" : groveRecipeDraft.species.c_str();
+            if (ImGui::BeginCombo("Recipe Species", speciesPreview)) {
+                for (const auto& species : speciesList) {
+                    const bool selected = species.path == groveRecipeDraft.species;
+                    if (ImGui::Selectable(species.path.c_str(), selected))
+                        groveRecipeDraft.species = species.path;
+                    if (selected) ImGui::SetItemDefaultFocus();
+                }
+                if (speciesList.empty()) ImGui::TextDisabled("No species loaded.");
+                ImGui::EndCombo();
+            }
+
+            const uint64_t seedStep = 1;
+            const uint64_t seedFastStep = 100;
+            ImGui::InputScalar("Seed", ImGuiDataType_U64, &groveRecipeDraft.seed, &seedStep, &seedFastStep);
+            ImGui::InputDouble("Density (/ha)", &groveRecipeDraft.densityPerHectare, 1.0, 10.0, "%.2f");
+            ImGui::InputDouble("Cell Size (m)", &groveRecipeDraft.cellSize, 1.0, 8.0, "%.2f");
+            ImGui::InputDouble("Min Spacing (m)", &groveRecipeDraft.minSpacing, 0.25, 1.0, "%.2f");
+            ImGui::InputDouble("Max Slope (deg)", &groveRecipeDraft.maxSlopeDegrees, 1.0, 5.0, "%.1f");
+            ImGui::InputDouble("Min Height (m)", &groveRecipeDraft.minHeight, 1.0, 10.0, "%.1f");
+            ImGui::InputDouble("Max Height (m)", &groveRecipeDraft.maxHeight, 1.0, 10.0, "%.1f");
+            ImGui::InputDouble("Road Shoulder (m)", &groveRecipeDraft.roadShoulder, 0.25, 1.0, "%.2f");
+            ImGui::InputDouble("Road Safety Setback (m)", &groveRecipeDraft.roadSafetySetback, 0.25, 1.0, "%.2f");
+            ImGui::InputDouble("Tree Radius (m)", &groveRecipeDraft.treeRadius, 0.1, 0.5, "%.2f");
+            ImGui::InputDouble("Scale Min", &groveRecipeDraft.scaleMin, 0.05, 0.1, "%.2f");
+            ImGui::InputDouble("Scale Max", &groveRecipeDraft.scaleMax, 0.05, 0.1, "%.2f");
+            ImGui::Checkbox("Include Road Barriers", &groveRecipeDraft.includeRoadBarriers);
+            ImGui::SameLine();
+            ImGui::Checkbox("Enabled", &groveRecipeDraft.enabled);
+
+            ImGui::Separator();
+            ImGui::TextDisabled("Circle Exclusions");
+            if (ImGui::Button("Add Circle Exclusion")) {
+                Grove::ScatterExclusion exclusion;
+                exclusion.shape = Grove::ScatterExclusion::Shape::Circle;
+                exclusion.center = glm::dvec2(0.0, 0.0);
+                exclusion.radius = 10.0;
+                exclusion.margin = 0.0;
+                groveRecipeDraft.exclusions.push_back(exclusion);
+            }
+            int pendingExclusion = -1;
+            int circleIndex = 0;
+            for (int i = 0; i < static_cast<int>(groveRecipeDraft.exclusions.size()); ++i) {
+                auto& exclusion = groveRecipeDraft.exclusions[static_cast<std::size_t>(i)];
+                ImGui::PushID(i);
+                if (exclusion.shape == Grove::ScatterExclusion::Shape::Circle) {
+                    ++circleIndex;
+                    ImGui::Separator();
+                    ImGui::Text("Circle Exclusion %d", circleIndex);
+                    ImGui::InputDouble("Center X", &exclusion.center.x, 1.0, 10.0, "%.2f");
+                    ImGui::InputDouble("Center Y", &exclusion.center.y, 1.0, 10.0, "%.2f");
+                    ImGui::InputDouble("Radius (m)", &exclusion.radius, 1.0, 10.0, "%.2f");
+                    ImGui::InputDouble("Margin (m)", &exclusion.margin, 0.5, 5.0, "%.2f");
+                    if (ImGui::SmallButton("Remove Exclusion")) pendingExclusion = i;
+                } else {
+                    ImGui::TextDisabled("Polygon exclusion (%zu points)", exclusion.points.size());
+                    if (ImGui::SmallButton("Remove Polygon")) pendingExclusion = i;
+                }
+                ImGui::PopID();
+            }
+            if (pendingExclusion >= 0 &&
+                pendingExclusion < static_cast<int>(groveRecipeDraft.exclusions.size())) {
+                groveRecipeDraft.exclusions.erase(
+                    groveRecipeDraft.exclusions.begin() + pendingExclusion);
+            }
+
+            ImGui::Separator();
+            if (ImGui::Button("Rebuild Dirty")) {
+                Grove::ScatterStats stats;
+                std::string error;
+                if (vegetation.RebuildScatter(scene, false, &stats, &error)) {
+                    scene.SyncGroveCollision();
+                    setStatus("Rebuilt dirty scatter cells (" + std::to_string(stats.placed) + " placed).", false);
+                } else {
+                    setStatus(error.empty() ? "Could not rebuild scatter." : error, true);
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Rebuild All")) {
+                Grove::ScatterStats stats;
+                std::string error;
+                if (vegetation.RebuildScatter(scene, true, &stats, &error)) {
+                    scene.SyncGroveCollision();
+                    setStatus("Rebuilt all scatter cells (" + std::to_string(stats.placed) + " placed).", false);
+                } else {
+                    setStatus(error.empty() ? "Could not rebuild scatter." : error, true);
+                }
+            }
+        }
+
+        // --- WIND & LOD CROSSFADE ---
+        if (ImGui::CollapsingHeader("Wind & LOD Crossfade", ImGuiTreeNodeFlags_DefaultOpen)) {
+            Grove::WindSettings wind = vegetation.settings.wind;
+            bool windChanged = false;
+            windChanged |= ImGui::Checkbox("Enable Wind", &wind.enabled);
+            glm::vec2 windDirection = wind.direction;
+            if (ImGui::InputFloat2("Wind Direction", glm::value_ptr(windDirection), "%.2f")) {
+                wind.direction = windDirection;
+                windChanged = true;
+            }
+            windChanged |= ImGui::InputFloat("Steady Bend (rad)", &wind.strength, 0.005f, 0.02f, "%.3f");
+            windChanged |= ImGui::InputFloat("Gust Bend (rad)", &wind.gustStrength, 0.005f, 0.02f, "%.3f");
+            windChanged |= ImGui::InputFloat("Gust Frequency (Hz)", &wind.frequency, 0.05f, 0.2f, "%.2f");
+            windChanged |= ImGui::InputFloat("Flutter Frequency (Hz)", &wind.flutterFrequency, 0.1f, 0.5f, "%.2f");
+            windChanged |= ImGui::InputFloat("Flutter Amplitude (m)", &wind.flutterAmplitude, 0.01f, 0.05f, "%.3f");
+            if (windChanged) {
+                std::string error;
+                if (vegetation.SetWindSettings(wind, &error)) {
+                    setStatus("Updated Grove wind settings.", false);
+                } else {
+                    setStatus(error.empty() ? "Invalid Grove wind settings." : error, true);
+                }
+            }
+            double crossfade = vegetation.settings.cull.crossfadeMeters;
+            if (ImGui::InputDouble("LOD Crossfade Width (m)", &crossfade, 0.5, 2.0, "%.2f")) {
+                vegetation.settings.cull.crossfadeMeters = std::clamp(crossfade, 0.0, 10000.0);
+            }
+            ImGui::Checkbox("Screen-Space LOD Scaling", &vegetation.settings.cull.screenSpaceLod);
+            if (vegetation.settings.cull.screenSpaceLod) {
+                double reference = vegetation.settings.cull.screenSpaceReferenceHeight;
+                if (ImGui::InputDouble("Reference Canopy Height (m)", &reference, 0.5, 2.0, "%.2f")) {
+                    vegetation.settings.cull.screenSpaceReferenceHeight = std::clamp(reference, 0.1, 1000.0);
+                }
+            }
+            ImGui::TextDisabled("Crossfade uses complementary screen-space dither on both tiers and shadows.");
+        }
+
+        // --- IMPOSTORS & FOREST STREAMING ---
+        if (ImGui::CollapsingHeader("Impostors & Forest Streaming", ImGuiTreeNodeFlags_DefaultOpen)) {
+            double impostorDistance = vegetation.settings.impostorDistance;
+            if (ImGui::InputDouble("Impostor Distance (m)", &impostorDistance, 1.0, 10.0, "%.1f")) {
+                vegetation.settings.impostorDistance = std::clamp(impostorDistance, 0.0, 1000000.0);
+            }
+            double impostorHysteresis = vegetation.settings.cull.impostorHysteresisMeters;
+            if (ImGui::InputDouble("Impostor Hysteresis (m)", &impostorHysteresis, 0.5, 2.0, "%.1f")) {
+                vegetation.settings.cull.impostorHysteresisMeters = std::clamp(impostorHysteresis, 0.0, 10000.0);
+            }
+            ImGui::TextDisabled("%s", vegetation.settings.impostorDistance > 0.0
+                ? "Species with a matching .impostor.json sidecar use discrete-azimuth billboards beyond this distance (shadowless)."
+                : "Impostor distance 0 keeps geometric LOD tiers only. Generate sidecars with CrescendoGrove --impostor.");
+            bool streamingEnabled = vegetation.settings.streaming.enabled;
+            if (ImGui::Checkbox("Enable Scatter Cell Streaming", &streamingEnabled)) {
+                vegetation.settings.streaming.enabled = streamingEnabled;
+                if (streamingEnabled) {
+                    std::string error;
+                    if (!vegetation.UpdateStreaming(scene, camera.Position, nullptr, &error))
+                        setStatus(error.empty() ? "Could not stream scatter cells." : error, true);
+                } else if (!vegetation.RebuildScatter(scene, true, nullptr, nullptr)) {
+                    setStatus("Could not rebuild full scatter after disabling streaming.", true);
+                }
+                scene.SyncGroveCollision();
+            }
+            if (vegetation.settings.streaming.enabled) {
+                auto& streaming = vegetation.settings.streaming;
+                ImGui::Checkbox("Async Worker Rebuild", &streaming.async);
+                ImGui::SetItemTooltip("Prepares scatter candidates on a worker thread and publishes them at the next safe frame.");
+                ImGui::InputDouble("Predictive Lookahead (s)", &streaming.predictiveSeconds, 0.1, 0.5, "%.2f");
+                streaming.predictiveSeconds = std::clamp(streaming.predictiveSeconds, 0.0, 10.0);
+                ImGui::InputDouble("Load Radius (m)", &streaming.loadRadius, 5.0, 25.0, "%.1f");
+                ImGui::InputDouble("Unload Radius (m)", &streaming.unloadRadius, 5.0, 25.0, "%.1f");
+                if (streaming.unloadRadius < streaming.loadRadius) streaming.unloadRadius = streaming.loadRadius;
+                int residentCells = static_cast<int>(streaming.maxResidentCells);
+                int residentInstances = static_cast<int>(streaming.maxResidentInstances);
+                if (ImGui::InputInt("Max Resident Cells", &residentCells, 1, 8))
+                    streaming.maxResidentCells = static_cast<uint32_t>(std::clamp(residentCells, 1, 1000000));
+                if (ImGui::InputInt("Max Resident Instances", &residentInstances, 64, 512))
+                    streaming.maxResidentInstances = static_cast<uint32_t>(std::clamp(residentInstances, 1, 1000000));
+                if (ImGui::Button("Update Streaming Around Camera")) {
+                    std::string error;
+                    if (vegetation.UpdateStreaming(scene, camera.Position, nullptr, &error)) {
+                        scene.SyncGroveCollision();
+                        setStatus("Updated streamed scatter cells.", false);
+                    } else {
+                        setStatus(error.empty() ? "Streaming update failed." : error, true);
+                    }
+                }
+                const auto& stream = vegetation.LastStreamingStats();
+                ImGui::BulletText("Streamed: %u cells, %u instances | loaded %u, unloaded %u, skipped %u",
+                                  stream.residentCells, stream.residentInstances, stream.loadedThisUpdate,
+                                  stream.unloadedThisUpdate, stream.skippedBudget);
+                ImGui::BulletText("Mode: %s | pending jobs %u | dirty cells %u",
+                                  stream.async ? "async" : "sync", stream.pendingJobs, stream.pendingDirtyCells);
+            }
+        }
+
+        // --- GPU CULLING & FOREST OVERVIEW ---
+        if (ImGui::CollapsingHeader("GPU Culling & Forest Overview", ImGuiTreeNodeFlags_DefaultOpen)) {
+            bool gpuCulling = vegetation.settings.cull.gpuCulling;
+            if (ImGui::Checkbox("GPU-Driven Instance Culling", &gpuCulling)) {
+                vegetation.settings.cull.gpuCulling = gpuCulling;
+            }
+            ImGui::SetItemTooltip("Compute shader compacts per-batch instances and writes indirect draw counts for color and shadow passes.");
+            const auto& layers = vegetation.ScatterLayers();
+            if (layers.empty()) {
+                ImGui::TextDisabled("No scatter cells yet. Rebuild scatter to populate forest residency.");
+            } else {
+                ImGui::TextColored(palette.secondaryText, "Forest cells");
+                for (const auto& [id, layer] : layers) {
+                    uint32_t total = 0, resident = 0, dirty = 0;
+                    for (const auto& [key, cell] : layer.cells) {
+                        ++total;
+                        resident += cell.resident ? 1u : 0u;
+                        dirty += (cell.dirty || cell.acceptedValid) ? 1u : 0u;
+                    }
+                    ImGui::BulletText("%s: %u cells, %u resident, %u dirty",
+                                      id.c_str(), total, resident, dirty);
+                }
+            }
+            const auto& render = rendererRef ? rendererRef->GetGroveStats() : Grove::RenderStats{};
+            ImGui::BulletText("GPU culling: %s%s | dispatches %u (%u finalize) | indirect draws %u",
+                              render.gpuCulling ? "active" : "inactive",
+                              render.gpuCullFallback ? " (fallback)" : "",
+                              render.gpuCullDispatches, render.gpuCullFinalizeDispatches, render.gpuCullDraws);
+        }
+
+        // --- COLLISION & STATS ---
+        if (ImGui::CollapsingHeader("Collision & Stats", ImGuiTreeNodeFlags_DefaultOpen)) {
+            if (ImGui::Checkbox("Enable Grove Collision", &vegetation.settings.enableCollision))
+                scene.SyncGroveCollision();
+            ImGui::TextDisabled("Collision bodies: %zu", scene.GroveCollisionBodyCount());
+
+            ImGui::Separator();
+            const auto& scatter = vegetation.LastScatterStats();
+            ImGui::TextColored(palette.secondaryText, "Scatter Stats");
+            ImGui::BulletText("Cells: %u considered, %u rebuilt | Disabled recipes skipped: %u",
+                              scatter.cellsConsidered, scatter.cellsRebuilt, scatter.skippedDisabled);
+            ImGui::BulletText("Candidates: %u | Placed: %u", scatter.candidates, scatter.placed);
+            ImGui::BulletText("Rejected: terrain %u, height %u, slope %u, road %u, exclusion %u, spacing %u",
+                              scatter.rejectedTerrain, scatter.rejectedHeight, scatter.rejectedSlope,
+                              scatter.rejectedRoad, scatter.rejectedExclusion, scatter.rejectedSpacing);
+
+            ImGui::Separator();
+            const Grove::RenderStats render = rendererRef ? rendererRef->GetGroveStats() : Grove::RenderStats{};
+            ImGui::TextColored(palette.secondaryText, "Renderer Stats");
+            ImGui::BulletText("Enabled: %s | Species: %u | Materials: %u%s",
+                              render.enabled ? "yes" : "no", render.speciesCount, render.materialCount,
+                              render.materialOverflow ? " | MATERIAL OVERFLOW" : "");
+            ImGui::BulletText("Visible: %u (%u draws) | Shadow: %u (%u draws)",
+                              render.visibleInstances, render.visibleDraws,
+                              render.shadowInstances, render.shadowDraws);
+            ImGui::BulletText("Uploaded bytes: visible %u, shadow %u",
+                              render.uploadedVisibleBytes, render.uploadedShadowBytes);
+            ImGui::BulletText("GPU culling: %s%s | dispatches %u (%u finalize) | indirect draws %u",
+                              render.gpuCulling ? "active" : "inactive",
+                              render.gpuCullFallback ? " (fallback)" : "",
+                              render.gpuCullDispatches, render.gpuCullFinalizeDispatches, render.gpuCullDraws);
+            ImGui::BulletText("Wind: %s | Crossfade visible %u, shadow %u",
+                              render.windEnabled ? "enabled" : "disabled",
+                              render.visibleCrossfade, render.shadowCrossfade);
+            ImGui::BulletText("Impostors: %u instances, %u draws, %u bytes | Cull impostors %u",
+                              render.impostorInstances, render.impostorDraws, render.uploadedImpostorBytes,
+                              render.culling.visibleImpostors);
+            ImGui::BulletText("Culling: %u placements, %u cells (%u tested), %u candidates",
+                              render.culling.placements, render.culling.cellsTotal,
+                              render.culling.cellsTested, render.culling.candidates);
+            ImGui::BulletText("Cull visibility: %u visible, %u shadow, %u visible dropped, %u shadow dropped",
+                              render.culling.visible, render.culling.shadow,
+                              render.culling.droppedVisible, render.culling.droppedShadow);
+        }
+
+        ImGui::End();
+    }
+
     void EditorUI::Render(VkCommandBuffer cmd) {
         ImDrawData* draw_data = ImGui::GetDrawData();
         if (draw_data) {

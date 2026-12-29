@@ -21,6 +21,7 @@
 #include "servers/interface/EditorTheme.hpp"
 #include "servers/interface/EditorCommandHistory.hpp"
 #include "servers/rendering/NativePresentation.hpp"
+#include <crescendo/GroveVegetation.hpp>
 
 namespace Crescendo {
     
@@ -162,6 +163,12 @@ namespace Crescendo {
         void DrawTerrainInspector(TerrainComponent& terrain, Camera& camera);
         void DrawFlatGroundConversion(CBaseEntity& entity, Scene& scene);
         void AddLandscapeTerrain(Scene& scene, const Camera& camera);
+        void DrawGroveVegetationWindow(Scene& scene, Camera& camera);
+        bool RaycastGroveTerrain(Scene& scene, const Camera& camera, glm::dvec3& hit) const;
+        void RecordGrovePlacementAdded(const Grove::Placement& placement);
+        void RecordGrovePlacementRemoved(const Grove::Placement& placement);
+        void RecordGrovePlacementUpdated(const Grove::Placement& before, const Grove::Placement& after);
+        void ResetGroveRecipeDraft(const Scene& scene);
 
         ImGuiTextFilter hierarchyFilter;
         EditorCommandHistory editHistory;
@@ -232,6 +239,26 @@ namespace Crescendo {
         bool showSelectionOutline = true;
         bool showAudioSynthWindow = false;
         bool showFluxWorkspace = false;
+        bool showGroveVegetationWindow = false;
+
+        // Grove Vegetation authoring state
+        char groveSpeciesPath[513]{};
+        char grovePlacementId[Grove::MaxPlacementIdLength + 1]{};
+        int grovePlacementSpecies = 0;
+        int grovePlacementVariant = 0;
+        float grovePlacementYaw = 0.0f;
+        float grovePlacementScale = 1.0f;
+        float grovePlacementWindPhase = 0.0f;
+        std::string groveSelectedManualId;
+        glm::dvec3 groveManualEditPosition{0.0};
+        float groveManualEditYaw = 0.0f;
+        float groveManualEditScale = 1.0f;
+        float groveManualEditWindPhase = 0.0f;
+        std::string groveStatus;
+        bool groveStatusError = false;
+        int groveSelectedRecipe = -1;
+        Grove::ScatterRecipe groveRecipeDraft;
+        char groveRecipeId[65]{};
         std::unique_ptr<FluxWorkspace> fluxWorkspace;
         bool showWorkspaceProjectConfirm = false;
         ProjectRequest pendingWorkspaceProjectRequest;

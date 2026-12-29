@@ -5,6 +5,7 @@
 #include <crescendo/Vertex.hpp>
 #include <crescendo/ProjectMaterial.hpp>
 #include <crescendo/Billboard.hpp>
+#include <crescendo/GroveVegetation.hpp>
 #include <string>
 
 namespace Crescendo {
@@ -25,6 +26,7 @@ namespace Crescendo {
         virtual void shutdown() = 0;
         virtual void render(Scene* scene, SceneManager* sceneManager, EngineState& engineState, const ProjectFrame& projectFrame) = 0;
         virtual Camera* GetMainCamera() = 0; // Unified camera getter 
+        virtual Grove::RenderStats GetGroveStats() const { return {}; }
         virtual void SetTagEditorConfig(bool isTagEditor, const std::string& projectRoot) {}
         virtual void SetProjectConfig(const std::string& projectRoot) {}
         // Called on the render thread before scene teardown so editor-side

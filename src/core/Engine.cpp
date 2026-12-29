@@ -166,6 +166,7 @@ namespace Crescendo {
             CloseProject();
             return false;
         }
+        scene.SyncGroveCollision(&physicsServer);
         if (projectFactory) project = projectFactory(scene);
         return true;
     }
@@ -253,6 +254,21 @@ namespace Crescendo {
         }
         Camera* cam = renderer ? renderer->GetMainCamera() : nullptr;
         if (!cam) return;
+        const glm::dvec3 cameraPosition(cam->GetPosition());
+        glm::dvec3 groveVelocity(0.0);
+        if (hasLastGroveCameraPosition && frameDelta > 1e-4f) {
+            groveVelocity = (cameraPosition - lastGroveCameraPosition) / static_cast<double>(frameDelta);
+        }
+        lastGroveCameraPosition = cameraPosition;
+        hasLastGroveCameraPosition = true;
+        if (scene.vegetation.settings.streaming.enabled) {
+            std::string streamingError;
+            if (!scene.vegetation.UpdateStreaming(scene, cameraPosition, groveVelocity, nullptr, &streamingError) &&
+                !streamingError.empty()) {
+                std::cerr << "[Grove] Streaming update failed: " << streamingError << '\n';
+            }
+        }
+        scene.SyncGroveCollision(&physicsServer);
 
         if (currentState == EngineState::Editor && playActive) {
             const bool ownsSimulation = playPolicy.ownsSimulation;
@@ -329,6 +345,7 @@ namespace Crescendo {
                 return;
             }
 
+            scene.SyncGroveCollision(&physicsServer);
             physicsServer.Update(dt, scene.entities);
 
             NetworkingServer* activeServer = nullptr;

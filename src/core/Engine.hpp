@@ -67,6 +67,8 @@ namespace Crescendo {
         bool playActive = false;
         size_t playModeStartEntityCount = 0;
         std::chrono::steady_clock::time_point m_lastUpdate = std::chrono::steady_clock::now();
+        glm::dvec3 lastGroveCameraPosition{0.0};
+        bool hasLastGroveCameraPosition = false;
         ProjectSessionFactory projectFactory;
         DisplayServer::EventSink eventSink;
         Flux::Runtime flux;

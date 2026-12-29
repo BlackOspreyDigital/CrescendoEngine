@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <crescendo/BaseEntity.hpp>
 #include <crescendo/FoliageTypes.hpp>
+#include <crescendo/GroveVegetation.hpp>
 
 namespace Crescendo {
 
@@ -71,6 +72,7 @@ namespace Crescendo {
         std::vector<CBaseEntity*> entities;
         PhysicsServer* physics = nullptr;
         std::vector<FoliageBatch> foliageBatches;
+        Grove::Vegetation vegetation;
         EnvironmentSettings environment; 
         std::string name = "Untitled Scene"; 
 
@@ -106,6 +108,10 @@ namespace Crescendo {
         }
 
         void DeleteEntity(int index);
+        // Static trunk collision bodies are untracked by entityBodyMap and owned by the scene.
+        void SyncGroveCollision(PhysicsServer* physicsServer = nullptr);
+        void ClearGroveCollision();
+        std::size_t GroveCollisionBodyCount() const;
 
         void Clear(bool keepSky = false) {
             CBaseEntity* sky = nullptr;
@@ -127,7 +133,15 @@ namespace Crescendo {
                 entities.push_back(sky);
             }
             foliageBatches.clear();
+            ClearGroveCollision();
+            vegetation.Clear();
             RefreshCaches(); // Clear caches to prevent dangling pointers
         }
+
+    private:
+        std::vector<uint32_t> groveCollisionBodies;
+        PhysicsServer* groveCollisionPhysics = nullptr;
+        uint64_t groveCollisionRevision = 0;
+        bool groveCollisionEnabled = false;
     };
 }

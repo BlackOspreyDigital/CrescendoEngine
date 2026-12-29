@@ -139,6 +139,10 @@ const char* TerrainComponent::Commit(Heightfield next, const std::vector<Terrain
     }
     if (!hasGrass && !hasDirt) next.surfaceWeights.clear();
 
+    const bool hadField = !field.heights.empty() && field.size.x > 0.0 && field.size.y > 0.0;
+    const glm::dvec2 oldMin(colliderOrigin.x, colliderOrigin.y);
+    const glm::dvec2 oldMax = oldMin + field.size;
+
     auto& physics = *scene.physics;
     auto& bodies = physics.entityBodyMap;
     const bool geometryChanged = meshSlot < 0 || colliderOrigin != owner->origin || field.size != next.size ||
@@ -210,6 +214,11 @@ const char* TerrainComponent::Commit(Heightfield next, const std::vector<Terrain
     owner->angles = glm::vec3(0.0f);
     owner->scale = glm::vec3(1.0f);
     field = std::move(next);
+    if (!scene.vegetation.ScatterRecipes().empty()) {
+        if (hadField) scene.vegetation.MarkScatterDirtyBounds(oldMin, oldMax);
+        const glm::dvec2 newMin(owner->origin.x, owner->origin.y);
+        scene.vegetation.MarkScatterDirtyBounds(newMin, newMin + field.size);
+    }
     return nullptr;
 }
 

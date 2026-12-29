@@ -56,6 +56,8 @@ layout(set = 0, binding = 3) uniform GlobalUniforms {
     vec4 cloudAtmosphere; // X wind phase, cloud type (-1 when inactive), twilight, daylight
     vec4 cloudDeck; // Y wind phase, size, amount, relative height
     uvec4 lightingDiagnostics; // x = lighting debug view
+    vec4 groveWind; // xy = world wind direction, z = steady bend radians, w = gust bend radians
+    vec4 groveWindParams; // x = gust frequency, y = flutter frequency, z = flutter amplitude, w = enabled
 } global;
 
 vec3 volumeLocalOffset(vec3 delta, vec4 q) {

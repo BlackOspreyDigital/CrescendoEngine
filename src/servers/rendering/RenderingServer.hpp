@@ -105,6 +105,16 @@ namespace Crescendo {
         std::vector<void*> entityStorageBuffersMapped;
         std::vector<VulkanBuffer> foliageStorageBuffers;
         std::vector<void*> foliageStorageBuffersMapped;
+        std::vector<VulkanBuffer> groveInstanceBuffers;
+        std::vector<void*> groveInstanceBuffersMapped;
+        std::vector<VulkanBuffer> groveShadowInstanceBuffers;
+        std::vector<void*> groveShadowInstanceBuffersMapped;
+        std::vector<VulkanBuffer> groveCulledInstanceBuffers;
+        std::vector<void*> groveCulledInstanceBuffersMapped;
+        std::vector<VulkanBuffer> groveIndirectBuffers;
+        std::vector<void*> groveIndirectBuffersMapped;
+        std::vector<VulkanBuffer> groveImpostorInstanceBuffers;
+        std::vector<void*> groveImpostorInstanceBuffersMapped;
         std::vector<VulkanBuffer> cloudSpriteBuffers;
         std::vector<void*> cloudSpriteBuffersMapped;
         std::vector<VulkanBuffer> billboardBuffers;
@@ -147,6 +157,34 @@ namespace Crescendo {
         glm::vec4 volumeTextures;                // transmission ID, thickness ID, optics flags, occlusion ID
         glm::vec4 emissive;                      // rgb = imported emissive radiance, w = texture ID
     };
+
+    struct GroveGPUInstance {
+        glm::mat4 model{1.0f};
+        glm::vec4 tint{1.0f}; // rgb tint, a = signed LOD fade weight (negative = inverted dither phase)
+        glm::vec4 wind{0.0f}; // x = instance wind phase in radians
+    };
+    static_assert(sizeof(GroveGPUInstance) == 96);
+
+    struct GroveImpostorGPUInstance {
+        glm::mat4 model{1.0f};
+        glm::vec4 atlas{1.0f, 1.0f, 1.0f, 0.0f}; // columns, rows, view count
+        glm::vec4 frame{0.0f};                    // local frame center xyz, frame size w
+        glm::vec4 tint{1.0f};
+    };
+    static_assert(sizeof(GroveImpostorGPUInstance) == 112);
+
+    struct GroveCullPushConsts {
+        glm::vec4 planes[6];
+        uint32_t inputOffset = 0;
+        uint32_t inputCount = 0;
+        uint32_t outputOffset = 0;
+        uint32_t commandIndex = 0;
+        uint32_t indexCount = 0;
+        float boundingRadius = 0.0f;
+        uint32_t inputKind = 0;
+        uint32_t outputCapacity = 0;
+    };
+    static_assert(sizeof(GroveCullPushConsts) == 128);
 
     struct FoliageGPUInstance {
         glm::vec4 posAndYaw;     // xyz = camera-relative render pos, w = yaw radians
@@ -248,6 +286,8 @@ namespace Crescendo {
         glm::vec4 cloudAtmosphere; // Distant sheet X phase, preset (-1 off), twilight, daylight
         glm::vec4 cloudDeck; // Distant sheet Y phase, size, amount, relative height
         glm::uvec4 lightingDiagnostics; // x = LightingDebugView
+        glm::vec4 groveWind; // xy = world wind direction, z = steady bend radians, w = gust bend radians
+        glm::vec4 groveWindParams; // x = gust frequency, y = flutter frequency, z = flutter amplitude, w = enabled
     };
 
     struct PushConsts {
@@ -307,6 +347,7 @@ namespace Crescendo {
 
     public:
         const BillboardStats& GetBillboardStats() const { return billboardStats; }
+        Grove::RenderStats GetGroveStats() const override;
         RenderingServer();
         explicit RenderingServer(std::unique_ptr<NativePresentation> presentation);
         ~RenderingServer();
@@ -382,6 +423,8 @@ namespace Crescendo {
             std::size_t projectPrograms = 0;
             std::size_t projectPipelines = 0;
             std::size_t retiredProjectResources = 0;
+            std::size_t groveSpecies = 0;
+            std::size_t groveMeshes = 0;
             bool materialSphere = false;
             bool materialTexturePreview = false;
             bool skyDefault = false;
@@ -401,7 +444,8 @@ namespace Crescendo {
         TextureResource generateCubemapFromHDR(const std::string& hdrPath);
         
         VulkanImage UploadTexture(void* pixels, int width, int height, VkFormat format);
-        VulkanImage uploadMaterialTexture(const uint8_t* pixels, uint32_t width, uint32_t height, MaterialTextureRole role);
+        VulkanImage uploadMaterialTexture(const uint8_t* pixels, uint32_t width, uint32_t height,
+            MaterialTextureRole role, uint8_t minAlpha = 0);
         
         VkCommandBuffer beginSingleTimeCommands();
         void endSingleTimeCommands(VkCommandBuffer commandBuffer);
@@ -516,6 +560,47 @@ namespace Crescendo {
 
         static constexpr size_t MAX_ENTITIES = 10000;
         static constexpr size_t MAX_FOLIAGE_INSTANCES = 16384;
+        static constexpr size_t MAX_GROVE_INSTANCES = Grove::MaxGroveInstances;
+        static constexpr size_t MAX_GROVE_INDIRECT_COMMANDS = 8192;
+
+        struct GroveMaterialGPU {
+            EntityData data{};
+            bool doubleSided = false;
+            bool masked = false;
+            bool supported = false;
+        };
+        struct GroveDrawGPU {
+            uint32_t meshIndex = 0;
+            uint32_t materialIndex = 0;
+        };
+        struct GroveLodGPU {
+            std::vector<GroveDrawGPU> draws;
+            float boundsRadius = 0.0f;
+        };
+        struct GroveVariantGPU {
+            std::vector<GroveLodGPU> lods;
+        };
+        struct GroveSpeciesGPU {
+            std::string key;
+            std::vector<GroveMaterialGPU> materials;
+            std::vector<MeshResource> meshes;
+            std::vector<GroveVariantGPU> variants;
+            std::optional<Grove::ImpostorMetadata> impostor;
+            EntityData impostorMaterial{};
+            bool impostorSupported = false;
+            float windStiffness = 1.0f;
+        };
+        std::map<std::string, GroveSpeciesGPU> groveSpeciesCache;
+        Grove::CullState groveCullState;
+        const Scene* groveCullScene = nullptr;
+        Grove::RenderStats groveStats{};
+        void ensureGroveResources(Scene& scene);
+        bool createGrovePipelines();
+        bool createGroveImpostorPipeline();
+        bool createGroveShadowPipelines();
+        bool createGroveCullPipeline();
+        static std::array<VkVertexInputAttributeDescription, 6> groveInstanceAttributes();
+        static VkVertexInputBindingDescription groveInstanceBinding();
         std::vector<FoliageGPUInstance> m_foliageScratchShadow;
         std::vector<FoliageGPUInstance> m_foliageScratchLOD0;
         std::vector<FoliageGPUInstance> m_foliageScratchLOD1;
@@ -585,6 +670,14 @@ namespace Crescendo {
             const BillboardMaterialDesc& desc);
         VkPipeline cloudAtlasPipeline = VK_NULL_HANDLE;
         VkPipeline waterPipeline = VK_NULL_HANDLE;
+        VkPipeline grovePipeline = VK_NULL_HANDLE;
+        VkPipeline groveImpostorPipeline = VK_NULL_HANDLE;
+        VkPipeline groveShadowPipeline = VK_NULL_HANDLE;
+        VkPipeline groveAreaShadowPipeline = VK_NULL_HANDLE;
+        VkPipeline groveShadowMaskPipeline = VK_NULL_HANDLE;
+        VkPipeline groveAreaShadowMaskPipeline = VK_NULL_HANDLE;
+        VkPipeline groveCullPipeline = VK_NULL_HANDLE;
+        VkPipelineLayout groveCullPipelineLayout = VK_NULL_HANDLE;
         VkPipeline foliagePipeline = VK_NULL_HANDLE;
         VkPipeline foliageCulledPipeline = VK_NULL_HANDLE;
         VkPipeline foliageShadowPipeline = VK_NULL_HANDLE;

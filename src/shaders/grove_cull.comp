@@ -1,0 +1,71 @@
+#version 450
+
+layout(local_size_x = 64) in;
+
+struct GroveGPUInstance {
+    mat4 model;
+    vec4 tint;
+    vec4 wind;
+};
+
+layout(std430, set = 0, binding = 12) readonly buffer ColorInput {
+    GroveGPUInstance colorInput[];
+};
+
+layout(std430, set = 0, binding = 13) readonly buffer ShadowInput {
+    GroveGPUInstance shadowInput[];
+};
+
+layout(std430, set = 0, binding = 14) writeonly buffer CulledOutput {
+    GroveGPUInstance culled[];
+};
+
+layout(std430, set = 0, binding = 15) buffer IndirectCommands {
+    uint commands[];
+};
+
+layout(push_constant) uniform Push {
+    vec4 planes[6];
+    uint inputOffset;
+    uint inputCount;
+    uint outputOffset;
+    uint commandIndex;
+    uint indexCount;
+    float boundingRadius;
+    uint inputKind;
+    uint outputCapacity;
+} pc;
+
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    // inputKind 2: copy the compacted count from the canonical draw command to
+    // every draw in the same batch so multi-material batches share one cull pass.
+    if (pc.inputKind == 2u) {
+        if (index != 0u) return;
+        const uint count = min(commands[pc.inputOffset * 5u + 1u], pc.outputCapacity);
+        for (uint i = 0u; i < pc.inputCount; ++i) {
+            commands[(pc.outputOffset + i) * 5u + 1u] = count;
+        }
+        return;
+    }
+    if (index >= pc.inputCount) return;
+
+    const GroveGPUInstance instance = pc.inputKind == 0u
+        ? colorInput[pc.inputOffset + index]
+        : shadowInput[pc.inputOffset + index];
+    const vec3 center = instance.model[3].xyz;
+    const float radius = max(pc.boundingRadius, 0.0f);
+    bool visible = true;
+    for (int plane = 0; plane < 6; ++plane) {
+        if (dot(pc.planes[plane].xyz, center) + pc.planes[plane].w < -radius) {
+            visible = false;
+            break;
+        }
+    }
+    if (!visible) return;
+
+    const uint destination = atomicAdd(commands[pc.commandIndex * 5u + 1u], 1u);
+    if (destination < pc.inputCount && pc.outputOffset + destination < pc.outputCapacity) {
+        culled[pc.outputOffset + destination] = instance;
+    }
+}

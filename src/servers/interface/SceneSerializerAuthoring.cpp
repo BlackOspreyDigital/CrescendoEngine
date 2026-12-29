@@ -1,6 +1,7 @@
 #include "IO/SceneSerializer.hpp"
 #include "IO/MaterialLibrary.hpp"
 #include "IO/VirtualFileSystem.hpp"
+#include "IO/GroveSceneSerializer.hpp"
 #include "scene/components/RoadSplineComponent.hpp"
 #include "scene/components/TerrainComponent.hpp"
 #include "deps/json/json.hpp"
@@ -72,6 +73,13 @@ namespace Crescendo {
             {"Enabled", env.enableTimeOfDay},
             {"Hours", env.timeOfDayHours}
         };
+        std::string vegetationError;
+        const auto vegetationJson = GroveSceneSerializer::Serialize(m_Scene->vegetation, &vegetationError);
+        if (!vegetationError.empty()) {
+            std::cerr << "[Serializer] " << vegetationError << '\n';
+            return false;
+        }
+        if (!vegetationJson.is_null()) outData["Vegetation"] = vegetationJson;
 
         std::unordered_map<const CBaseEntity*, size_t> recordIndices;
         size_t recordIndex = 0;

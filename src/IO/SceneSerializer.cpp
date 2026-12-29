@@ -7,6 +7,7 @@
 #include "scene/components/RoadSplineComponent.hpp"
 #include "scene/components/TerrainComponent.hpp"
 #include "IO/MaterialLibrary.hpp"
+#include "IO/GroveSceneSerializer.hpp"
 #include "IO/VirtualFileSystem.hpp"
 #include "servers/physics/PhysicsServer.hpp"
 #include <crescendo/FluxAsset.hpp>
@@ -227,6 +228,7 @@ namespace Crescendo {
             }
         }
 
+        if (!GroveSceneSerializer::Validate(inData, canonicalRoot, error)) return false;
         if (error) error->clear();
         return true;
     }
@@ -309,6 +311,11 @@ namespace Crescendo {
         std::unordered_map<std::string, std::vector<CBaseEntity *>> assets;
         size_t missingSources = 0;
         bool restored = true;
+        std::string vegetationError;
+        if (!GroveSceneSerializer::Load(inData, m_Scene->vegetation, &vegetationError)) {
+            std::cerr << "[Serializer] Vegetation: " << vegetationError << '\n';
+            restored = false;
+        }
 
         // Create the saved entities and set their absolute transforms before baking colliders.
         for (size_t i = 0; i < records.size(); ++i) {
@@ -580,7 +587,15 @@ namespace Crescendo {
             std::cerr << "[Serializer] Landscape seams: " << error << '\n';
             restored = false;
         }
+        if (!m_Scene->vegetation.ScatterRecipes().empty()) {
+            std::string scatterError;
+            if (!m_Scene->vegetation.RebuildScatter(*m_Scene, true, nullptr, &scatterError)) {
+                std::cerr << "[Serializer] Vegetation scatter: " << scatterError << '\n';
+                restored = false;
+            }
+        }
         m_Scene->RefreshCaches();
+        if (m_Scene->physics) m_Scene->SyncGroveCollision();
         if (missingSources) {
             std::cerr << "[Serializer] " << missingSources
                       << " meshes only have legacy renderer IDs; reimport their source assets and save again.\n";
