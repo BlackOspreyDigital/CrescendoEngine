@@ -10,6 +10,7 @@ The optional `Vegetation` object now accepts `Collision` and `Scatter`:
 {
   "Vegetation": {
     "SchemaVersion": 1,
+    "Enabled": true,
     "Collision": true,
     "Species": ["assets/oak.tree"],
     "Placements": [
@@ -37,6 +38,10 @@ The optional `Vegetation` object now accepts `Collision` and `Scatter`:
         "RoadShoulder": 2.0,
         "RoadSafetySetback": 1.0,
         "TreeRadius": 0.75,
+        "MinRoadEdgeDistance": 0.0,
+        "MaxRoadEdgeDistance": 0.0,
+        "DensityVariation": 0.0,
+        "ClusterScale": 96.0,
         "ScaleMin": 0.85,
         "ScaleMax": 1.15,
         "IncludeRoadBarriers": true,
@@ -52,10 +57,13 @@ The optional `Vegetation` object now accepts `Collision` and `Scatter`:
 ```
 
 - `Collision` defaults to `true`. It controls whether static trunk capsules are created for placements whose species contains a `collision` recipe.
+- `Enabled` defaults to `true`. Setting it to `false` hides Grove rendering, clears generated scatter placements and removes Grove collision bodies while keeping species, manual placements and recipes loaded for authoring; the Spectra Grove window exposes the same toggle for direct scene comparison. Generated placements are rebuilt when re-enabled.
 - `Placements` contains manual placements only when saved. Generated scatter placements have a non-empty `Placement::owner` and are recreated from `Scatter` recipes on load.
 - `Scatter` recipes are validated before project load and again by `Grove::ValidateScatterRecipe`. `DensityPerHectare` is trees per 10,000 m²; `CellSize` is the stable scatter cell edge; `MinSpacing` is center-to-center in world XY.
 - `MaxSlopeDegrees` is compared against the committed terrain normal computed from `TerrainComponent::HeightAt`. Height bounds are world Z.
 - Road exclusion uses the committed road-spline samples, the paved half width, and `RoadShoulder + RoadSafetySetback + TreeRadius`. When `IncludeRoadBarriers` is true and the road has barriers, `turnBarrierOffset` is added too. Imported tracks without a road spline need explicit circle or polygon exclusion shapes; the engine does not infer track semantics.
+- `MinRoadEdgeDistance` and `MaxRoadEdgeDistance` define an optional band measured from the paved road edge (`centerline distance - half width`), not from the centerline. `MaxRoadEdgeDistance: 0` means no upper bound; `0/0` disables band filtering. If a scene has no committed road spline, the band is not applied. Existing `RoadShoulder`/`RoadSafetySetback`/`TreeRadius` clearances and explicit barriers still apply.
+- `DensityVariation` in `[0, 1]` scales per-cell candidate density with deterministic smooth value noise sampled at `ClusterScale` meters, producing coherent patches without changing the recipe seed stream. `0` keeps uniform per-cell density.
 - Polygon points are a closed world-XY ring. A candidate inside the ring or within `Margin` of an edge is excluded. Circle exclusions exclude within `Radius + Margin`.
 - Recipe IDs and manual placement IDs are unique and limited to ASCII letters, digits, `_` and `-`. Scatter recipe IDs are limited to 64 characters so deterministic generated placement IDs stay within the 128-character placement limit.
 
@@ -63,7 +71,7 @@ The optional `Vegetation` object now accepts `Collision` and `Scatter`:
 
 Each scatter recipe owns a stable map of `(cellX, cellY)` cells. Candidate generation depends only on the recipe seed/ID, cell coordinates, committed terrain, committed road splines and authored exclusions; it never depends on calls to a global random generator or on entity/update order.
 
-1. A cell's expected count is `DensityPerHectare * CellSize² / 10000`. The fractional remainder uses a deterministic per-cell hash decision, so density remains stable even below one tree per cell. Each candidate position, variant, yaw and scale comes from separate deterministic hashes of `(seed, recipe ID, cellX, cellY, candidate index, stream)`.
+1. A cell's expected count is `DensityPerHectare * CellSize² / 10000`, optionally multiplied by coherent density variation in `[1 - DensityVariation, 1 + DensityVariation]`. The fractional remainder uses a deterministic per-cell hash decision, so density remains stable even below one tree per cell. Each candidate position, variant, yaw and scale comes from separate deterministic hashes of `(seed, recipe ID, cellX, cellY, candidate index, stream)`.
 2. Candidates must have committed terrain at their XY (height and slope come from `TerrainComponent::HeightAt`), pass height/slope limits, stay outside road corridors, and stay outside every exclusion shape.
 3. Spacing is resolved symmetrically across cell seams. Each surviving candidate has a rank `(cellX, cellY, candidateIndex)`. A candidate is rejected when any lower-ranked candidate from its own cell or a neighboring cell within the spacing radius is closer than `MinSpacing`. The result does not depend on rebuild order, and neighboring cells are included so spacing remains valid at cell boundaries.
 4. Manual placements are checked against recipe spacing and are never deleted or transformed by a rebuild. Manual additions, removals and updates dirty only nearby scatter cells.

@@ -67,3 +67,7 @@ Generator v1 uses fixed integer arithmetic for the seed stream and stable part/r
 ## Optional wind stiffness (Phase 7)
 
 `.tree` root JSON accepts an optional `"wind_stiffness"` number in `[0.25, 2.0]` (default `1.0`). It is copied into `PreparedSpecies::windStiffness`, participates in the prepared content hash, and scales procedural wind deformation inversely in both color and shadow vertex shaders: higher values bend less. The authoring writer omits the field at the default `1.0`, so existing `.tree` files round-trip unchanged. Bounds expansion divides by stiffness.
+
+## Optional shadow casting (Phase 9)
+
+`.tree` root JSON accepts an optional boolean `"cast_shadows"` (default `true`). It is copied into `PreparedSpecies::castShadows` and participates in the prepared content hash. When false, the species is excluded from `Selection.shadow` and therefore from every Grove shadow pass while remaining visible in the color pass. The authoring writer omits the field at the default `true`, so existing `.tree` files round-trip unchanged. This is used by lightweight ground-cover species such as grass and bushes; it does not alter stock material shadow settings for ordinary scene meshes.
