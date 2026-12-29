@@ -326,6 +326,7 @@ if (NOT EMSCRIPTEN)
         src/servers/interface/EditorInspectors.cpp
         src/servers/interface/EditorTheme.cpp
         src/servers/interface/EditorUI.cpp
+        src/servers/interface/GraphCanvas.cpp
         src/servers/interface/GroveTreeEditor.cpp
         src/servers/interface/FluxWorkspace.cpp
         src/servers/interface/MaterialLibraryAuthoring.cpp
