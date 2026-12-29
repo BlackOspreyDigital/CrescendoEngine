@@ -1000,7 +1000,7 @@ namespace {
                                 engineState == EngineState::Editor);
                 ImGui::MenuItem("Grove Vegetation", nullptr, &showGroveVegetationWindow,
                                 engineState == EngineState::Editor);
-                ImGui::MenuItem("Grove Tree Editor", nullptr, &showGroveTreeEditorWindow,
+                ImGui::MenuItem("Grove Studio", nullptr, &showGroveTreeEditorWindow,
                                 engineState == EngineState::Editor);
                 ImGui::EndMenu();
             }

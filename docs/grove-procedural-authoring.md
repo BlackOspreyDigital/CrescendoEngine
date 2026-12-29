@@ -115,5 +115,30 @@ Keep imported meshes project-relative and within Grove's existing material restr
   and `assets/grove/procedural/`), including the `species_gallery.json` and `distant_forest.json`
   showcase scenes; none live in the reusable engine core.
 
-See [Grove tree assets](grove-tree-assets.md) for the runtime `.tree` format and
-[Phase 10 validation](grove-phase10-validation.md) for evidence and limitations.
+## Phase 11: Grove Studio and visual node authoring
+
+Phase 11 extends the editor into **Spectra -> Window -> Grove Studio**, a dedicated visual
+authoring workspace built on the same `ProceduralTreeDefinition` / `ProceduralGroup` model.
+
+- Every generation group is a node in a reusable graph canvas
+  (`src/servers/interface/GraphCanvas.{hpp,cpp}`): draggable nodes, multi-selection, pan/zoom,
+  grid, curved links, hierarchical auto layout, context menus, enable/disable, inline display
+  names, port-to-port reparenting with validation feedback, keyboard shortcuts and undo/redo.
+- The hierarchy view remains available as a synchronized **Hierarchy** tab.
+- Graph positions, display names, graph view and preview presentation are persisted in
+  `<definition>.gtree.editor.json`; workspace splitters/panel visibility live in
+  `grove-studio.json` at the project root. Phase 10 `.gtree` files load unchanged.
+- The preview supports dynamic panel sizing (bounded and debounced during splitter drags),
+  orbit/pan/zoom, frame tree/selected, shaded/wireframe/shaded+wire modes, ground grid and 1 m
+  reference scale, adjustable background/lighting, variant/LOD selection, wind preview and
+  selected-group highlighting using CPU-only generation provenance.
+- The right side exposes grouped collapsible property sections (General, Distribution, Geometry,
+  Growth, Variation, Materials, Wind, LOD, Optimization) with units/tooltips/reset controls,
+  material editing and live budget/statistics diagnostics.
+- **Maximize Preview**, **Panels** visibility, **Reset Layout** and resizable splitters are
+  provided for authoring at compact desktop resolutions.
+
+See [Grove tree assets](grove-tree-assets.md) for the runtime `.tree` format,
+[Phase 10 validation](grove-phase10-validation.md) for the original authoring baseline and
+[Phase 11 validation](grove-phase11-validation.md) for the workspace architecture, controls,
+workflow, screenshots and test evidence.

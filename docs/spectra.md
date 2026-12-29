@@ -47,15 +47,19 @@ Use **Material Library… → Save as New** to write a named project preset. **A
 
 ## Author procedural Grove trees
 
-Open **Window → Grove Tree Editor** with a project open. The editor keeps an editable `.gtree` definition separate from the compiled runtime `.tree` and GLB files.
+Open **Window → Grove Studio** with a project open. The workspace contains the species/preset
+browser, dynamic 3D preview, visual node graph (with synchronized Hierarchy tab), property
+inspector, material controls and live statistics/diagnostics. The editor keeps an editable
+`.gtree` definition separate from the compiled runtime `.tree` and GLB files; see
+[Grove Phase 11 validation](grove-phase11-validation.md) for controls and screenshots.
 
-1. Choose **New Tree** or select a preset and press **New from Preset**, then pick a child group with **Add Child**. Trunk, branch, twig, foliage, root, and imported-mesh groups are available where the hierarchy permits; use **Duplicate**, **Remove**, **Move Up**, and **Move Down** to restructure the tree.
-2. Select a group to edit its seed, stem or card geometry, curvature, distribution curve, wind weights, material, or mesh assets in the inspector. The tree root controls variant count, wind stiffness, shadow casting, collision capsule, LOD counts and retention, and geometry/instance/depth budgets.
-3. Use **Preview Variant** and **Preview LOD** to inspect generated tiers. Drag in the **3D Preview** to orbit; Shift/right/middle-drag to pan; wheel to zoom; double-click or **Frame Selected** to frame the tree. **Wireframe** switches preview shading without changing the definition. Stats below the preview report triangles, vertices, instances, groups, depth, bounds, and generation time.
-4. Press **Randomize Seed** or edit **Seed** to vary generation. Use **Undo/Redo** (**Ctrl+Z** / **Ctrl+Y** while the window is focused) for definition edits. Set **Definition Path** and use **Load**, **Save**, or **Save As** for `.gtree` files; editing the definition does not update compiled runtime assets until you compile.
-5. In **Compile Runtime Species**, set the runtime `.tree` path and baked GLB directory, optionally enable **Bake Impostor Atlas**, then press **Compile Runtime**. The compiled outputs are project-relative files; reference them from scene vegetation placements after compilation.
+1. Choose **New Tree** or select a preset in the species browser/toolbar and press **Load Preset**. Add groups with the node/empty-canvas context menus, graph **Add Child**, or the species browser **Add Child** buttons. Drag nodes, pan/zoom the graph, drag input/output ports to reparent, and use the synchronized **Hierarchy** tab for tree operations.
+2. Select a node to edit grouped collapsible properties (General, Distribution, Geometry, Growth, Variation, Materials, Wind, LOD, Optimization). The tree root controls variant count, wind stiffness, shadow casting, collision capsule, LOD policy and geometry/instance/depth budgets.
+3. Use the preview strip to switch Shading (Shaded, Wireframe, Shaded + Wire), Grid, Wind, Highlight, frame Tree/Sel, open **Settings** (background/light/camera reset), and select Variant/LOD. Left-drag orbits; Shift/right/middle-drag pans; wheel zooms; double-click or `F` frames the selected group. Live statistics below report triangles/budget, vertices, branch/foliage counts, materials, dimensions, generation time, validation warnings and per-group contribution.
+4. Press **Randomize Seed** or edit Seed to vary generation. Use **Undo/Redo** (**Ctrl+Z** / **Ctrl+Y**) for definition and node-layout edits. Save/Load `.gtree` files from the species browser Definition section; graph positions/display names persist in the `.gtree.editor.json` sidecar and workspace layout in `grove-studio.json`. Editing does not update compiled runtime assets until you compile.
+5. In **Compile Runtime...**, set the runtime `.tree` path and baked GLB directory, optionally enable **Bake Impostor Atlas**, then press **Compile Runtime**. **Panels**, **Maximize Preview / Restore Layout**, resizable splitters and **Reset Layout** manage the workspace.
 
-The `.gtree` format, presets, deterministic generation, imported-mesh attachments, and CLI workflows are documented in [Grove procedural tree authoring](grove-procedural-authoring.md). See [Grove Phase 10 validation](grove-phase10-validation.md) for the validation record.
+The `.gtree` format, presets, deterministic generation, imported-mesh attachments, and CLI workflows are documented in [Grove procedural tree authoring](grove-procedural-authoring.md). See [Grove Phase 11 validation](grove-phase11-validation.md) for the current workspace, controls, workflow screenshots and validation record; [Phase 10 validation](grove-phase10-validation.md) documents the original baseline.
 
 ## Audition and export procedural audio
 
