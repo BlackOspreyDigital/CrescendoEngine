@@ -105,6 +105,8 @@ Do not run independent CMake invocations concurrently against the same build dir
 
 For native CPU effects, use `<crescendo/Flux.hpp>` from `Crescendo::Core`. The [Flux guide](flux.md) covers standalone use and the Engine-owned project session integration. Versioned authoring data and the renderer/material binding workflow use `<crescendo/FluxAsset.hpp>`, documented in the [`.vfx` asset guide](vfx-assets.md).
 
+For native vegetation preparation, use `<crescendo/Grove.hpp>` from `Crescendo::Core` or the installed `CrescendoGrove` tool. The [`.tree` guide](grove-tree-assets.md) covers validation, deterministic preparation, and preview scene export. For scene placements, cells, culling and LOD selection, use `<crescendo/GroveVegetation.hpp>` and the [Grove vegetation rendering guide](grove-vegetation.md).
+
 ## Current validation scope
 
 Native Linux x86-64 single-config Debug and Release passed the unit, GPU, and installed SDK suites, including external consumer builds and relocation. Ninja Multi-Config Debug and Release passed both native GPU tests. Vulkan validation was enabled for Debug. Manual integration testing reported clean audio playback, successful gameplay loading, and asset importing.

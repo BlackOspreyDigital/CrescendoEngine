@@ -168,6 +168,10 @@ foreach(_required
     include/crescendo/ProjectSession.hpp
     include/crescendo/Billboard.hpp
     include/crescendo/AssetLoader.hpp
+    include/crescendo/Grove.hpp
+    include/crescendo/GroveVegetation.hpp
+    include/crescendo/GroveImpostor.hpp
+    bin/CrescendoGrove
     include/crescendo/vendor/vk_mem_alloc.h
     include/crescendo/third_party/imgui/imgui.h
     include/Jolt/Jolt.h
@@ -488,6 +492,7 @@ _build_flux_blank("installed" "${_prefix_orig}")
 
 # 5. Relocate the installed SDK prefix and rebuild the consumer against it.
 _run_checked("copy installed prefix" "${CMAKE_COMMAND}" -E copy_directory "${_prefix_orig}" "${_prefix_relocated}")
+_run_checked("relocated Grove authoring tool" "${_prefix_relocated}/bin/CrescendoGrove" --help)
 _build_consumer("relocated installed consumer" "${_consumer_build_relocated}" "${_prefix_relocated}")
 _verify_consumer_outputs("relocated installed consumer" "${_consumer_build_relocated}" "${_prefix_relocated}")
 _build_flux_blank("relocated" "${_prefix_relocated}")

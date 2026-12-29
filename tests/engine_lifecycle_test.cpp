@@ -414,6 +414,24 @@ int main() {
     int modelA = -1;
     const uint32_t countA = find_model_index_count(*renderer, engine.scene, &modelA);
     expect(modelA >= 0 && countA > 0, "project A model acquired");
+    {
+        // All materials use the same PNG. Equal effective thresholds share mips even
+        // across model paths, while opaque color and a higher threshold do not.
+        const auto maskedTexture = [&](const char* name, const char* alpha, float factor) {
+            const std::string path = std::string("assets/models/") + name + ".gltf";
+            write_gltf(A / path, "meshes/mask.bin", "../textures/shared.png", 1,
+                       R"([{"mesh":0}])", false, alpha, factor);
+            const auto textures = AssetLoader::loadMaterialTextures(renderer, {path, 0, 0});
+            return textures ? (*textures)[0] : 0;
+        };
+        const auto opaque = AssetLoader::loadMaterialTextures(renderer, {"assets/models/shared.gltf", 0, 0});
+        const int mask = maskedTexture("mask", R"(,"alphaMode":"MASK","alphaCutoff":0.5)", 1.0f);
+        const int sameMask = maskedTexture("same-mask", R"(,"alphaMode":"MASK","alphaCutoff":0.25)", 0.5f);
+        const int stricterMask = maskedTexture("stricter-mask", R"(,"alphaMode":"MASK","alphaCutoff":0.5)", 0.75f);
+        expect(opaque && (*opaque)[0] > 0 && mask > 0 && mask == sameMask && mask != (*opaque)[0] &&
+                   stricterMask > 0 && stricterMask != mask && stricterMask != (*opaque)[0],
+               "shared glTF PNG caches MASK mip variants by effective cutoff and keeps opaque color separate");
+    }
     const size_t entitiesBeforeSidecar = engine.scene.entities.size();
     AssetLoader::loadModel(renderer, "assets/models/sub/sidecar.gltf", &engine.scene);
     const bool importedHierarchy = engine.scene.entities.size() == entitiesBeforeSidecar + 4;

@@ -9,6 +9,13 @@ Crescendo is a native-first C++17 game engine and world-authoring SDK. These pag
 | [Rendering](rendering.md) | Native Vulkan frame pipeline, shading and lighting, GPU lifetimes, and WebGPU limits. |
 | [Spectra editor](spectra.md) | Scene authoring, terrain and roads, materials, lighting, project settings, and play-testing. |
 | [Asset pipeline](assets.md) | Importing, material textures, tag authoring, texture cooking, and PAKs. |
+| [Grove vegetation](grove.md) | Blender foliage authoring, native renderer capability audit, and Grove implementation phases. |
+| [Grove vegetation rendering](grove-vegetation.md) | Scene placements, spatial cells, culling, LOD hysteresis and native instanced rendering. |
+| [Grove scatter and collisions](grove-scatter.md) | Deterministic terrain/road scatter, exclusions, static trunk collision and Spectra authoring. |
+| [Grove wind and LOD crossfades](grove-wind-lod.md) | Authored wind weights, world wind/gust deformation, conservative wind bounds and dither LOD transitions. |
+| [Grove impostors and streaming](grove-impostors-streaming.md) | Offline azimuth impostor atlases and camera-driven resident scatter-cell streaming. |
+| [Grove forest editor and GPU culling](grove-forest-editor.md) | GPU-driven instance culling, async scatter workers, expanded Spectra forest editing and Turismo validation. |
+| [Grove Phase 8 validation](grove-phase8-validation.md) | Coalesced GPU cull dispatches, selection caching, impostor angular blending, 1k–100k parity benchmarks and screenshots. |
 | [Runtime and project integration](runtime.md) | Project manifests, launch modes, external C++ sessions, lifecycle, and VFS namespaces. |
 | [SDK distribution and CMake](SDK_DISTRIBUTION.md) | Dependencies, install layout, CMake exports, host builds, and runtime resource staging. |
 | [Engineering and validation](engineering.md) | Capability and evidence inventory, regression commands, and current gaps. |

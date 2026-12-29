@@ -23,6 +23,40 @@ target_compile_definitions(crescendo_flux_asset_test PRIVATE
 add_test(NAME crescendo_flux_asset_test COMMAND crescendo_flux_asset_test)
 set_tests_properties(crescendo_flux_asset_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+add_executable(crescendo_grove_test grove_test.cpp)
+target_link_libraries(crescendo_grove_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_grove_test PRIVATE ${CMAKE_SOURCE_DIR})
+add_test(NAME crescendo_grove_test COMMAND crescendo_grove_test)
+set_tests_properties(crescendo_grove_test PROPERTIES LABELS "unit")
+
+add_executable(crescendo_grove_vegetation_test grove_vegetation_test.cpp)
+target_link_libraries(crescendo_grove_vegetation_test PRIVATE Crescendo::Core)
+target_compile_features(crescendo_grove_vegetation_test PRIVATE cxx_std_17)
+add_test(NAME crescendo_grove_vegetation_test COMMAND crescendo_grove_vegetation_test)
+set_tests_properties(crescendo_grove_vegetation_test PROPERTIES LABELS "unit")
+
+add_executable(crescendo_grove_scatter_test grove_scatter_test.cpp)
+target_link_libraries(crescendo_grove_scatter_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_grove_scatter_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_grove_scatter_test PRIVATE cxx_std_17)
+add_test(NAME crescendo_grove_scatter_test COMMAND crescendo_grove_scatter_test)
+set_tests_properties(crescendo_grove_scatter_test PROPERTIES LABELS "unit")
+
+add_executable(crescendo_grove_collision_test grove_collision_test.cpp)
+target_link_libraries(crescendo_grove_collision_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_grove_collision_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_grove_collision_test PRIVATE cxx_std_17)
+add_test(NAME crescendo_grove_collision_test COMMAND crescendo_grove_collision_test)
+set_tests_properties(crescendo_grove_collision_test PROPERTIES LABELS "unit")
+
+add_test(NAME crescendo_grove_preview_test
+    COMMAND "${CMAKE_COMMAND}"
+        "-DFIXTURE=$<TARGET_FILE:crescendo_grove_test>"
+        "-DGROVE=$<TARGET_FILE:CrescendoGrove>"
+        "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/grove_preview_test.cmake")
+set_tests_properties(crescendo_grove_preview_test PROPERTIES LABELS "integration" TIMEOUT 30)
+
 add_executable(crescendo_flux_workspace_test flux_workspace_test.cpp)
 target_link_libraries(crescendo_flux_workspace_test PRIVATE Crescendo::SpectraHost)
 target_include_directories(crescendo_flux_workspace_test PRIVATE
@@ -53,6 +87,14 @@ target_compile_options(crescendo_vfs_resource_test PRIVATE -Wall)
 set_tests_properties(crescendo_vfs_resource_test PROPERTIES
     LABELS "unit"
 )
+
+add_executable(crescendo_material_mip_filter_test
+    material_mip_filter_test.cpp
+    ${CMAKE_SOURCE_DIR}/modules/image/MaterialMipFilter.cpp)
+target_include_directories(crescendo_material_mip_filter_test PRIVATE
+    ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src)
+add_test(NAME crescendo_material_mip_filter_test COMMAND crescendo_material_mip_filter_test)
+set_tests_properties(crescendo_material_mip_filter_test PROPERTIES LABELS "unit")
 
 # stb_image decode/overflow regression coverage (display-independent).
 add_executable(crescendo_stb_image_security_test
@@ -207,6 +249,47 @@ set_tests_properties(crescendo_installed_sdk_test PROPERTIES
 
 # Display/Vulkan-dependent integration tests are opt-in.
 if (CRESCENDO_BUILD_GPU_TESTS)
+    find_program(PYTHON3_EXECUTABLE python3 REQUIRED)
+    set(_grove_render_fixture "${CMAKE_CURRENT_BINARY_DIR}/grove_render_fixture")
+    add_custom_command(
+        OUTPUT "${_grove_render_fixture}/scene.json"
+        COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/grove_vegetation_host/generate_project.py"
+                "${_grove_render_fixture}"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/grove_vegetation_host/generate_project.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/grove_foliage_host/generate_project.py"
+        VERBATIM)
+    add_custom_target(crescendo_grove_render_fixture ALL DEPENDS "${_grove_render_fixture}/scene.json")
+
+    add_executable(crescendo_grove_render_test grove_render_test.cpp)
+    target_link_libraries(crescendo_grove_render_test PRIVATE Crescendo::SpectraHost)
+    target_include_directories(crescendo_grove_render_test PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/src)
+    target_compile_features(crescendo_grove_render_test PRIVATE cxx_std_17)
+    target_compile_options(crescendo_grove_render_test PRIVATE -Wall)
+    target_compile_definitions(crescendo_grove_render_test PRIVATE
+        CRESCENDO_GROVE_RENDER_FIXTURE="${_grove_render_fixture}")
+    set_target_properties(crescendo_grove_render_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    add_dependencies(crescendo_grove_render_test SpectraResources crescendo_grove_render_fixture)
+    add_test(NAME crescendo_grove_render_test COMMAND crescendo_grove_render_test)
+    set_tests_properties(crescendo_grove_render_test PROPERTIES
+        LABELS "gpu;integration"
+        ENVIRONMENT "CRESCENDO_ENGINE_ROOT=$<TARGET_FILE_DIR:crescendo_grove_render_test>"
+        SKIP_RETURN_CODE 77)
+
+    add_executable(crescendo_grove_benchmark grove_benchmark.cpp)
+    target_link_libraries(crescendo_grove_benchmark PRIVATE Crescendo::SpectraHost)
+    target_include_directories(crescendo_grove_benchmark PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/src)
+    target_compile_features(crescendo_grove_benchmark PRIVATE cxx_std_17)
+    target_compile_options(crescendo_grove_benchmark PRIVATE -Wall)
+    set_target_properties(crescendo_grove_benchmark PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    add_dependencies(crescendo_grove_benchmark SpectraResources)
+
     add_executable(crescendo_engine_lifecycle_test
         engine_lifecycle_test.cpp
     )
