@@ -28,6 +28,8 @@ namespace Crescendo {
         uint32_t indexCount;
         uint32_t textureID; // 0 default
         MaterialTextureSource::TextureIDs importedMaterialTextures{};
+        glm::vec3 boundsCenter{0.0f};
+        glm::vec3 boundsHalfExtent{-1.0f}; // Unknown bounds are not frustum-culled.
 
         MeshResource() = default;
         MeshResource(const MeshResource&) = delete;

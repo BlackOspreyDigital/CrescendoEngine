@@ -3,6 +3,9 @@
 #include "scene_uniforms.glsl"
 #include "sky_atmosphere.glsl"
 #include "cloud_overcast.glsl"
+#include "auxiliary_display.glsl"
+
+layout(constant_id = 0) const bool auxiliaryView = false;
 
 layout(location = 0) in vec2 inUV;
 layout(location = 0) out vec4 outColor;
@@ -40,5 +43,7 @@ void main() {
             skyColor = overcastSheet(skyColor, viewDir, sunDot, push.atmosphere, global.cloudDeck);
     }
 
-    outColor = vec4(mix(skyColor, global.fogColor.rgb, skylineHaze(viewDir.z)), 1.0);
+    vec3 color = mix(skyColor, global.fogColor.rgb, skylineHaze(viewDir.z));
+    if (auxiliaryView) color = auxiliaryDisplay(color, global.params.zw);
+    outColor = vec4(color, 1.0);
 }

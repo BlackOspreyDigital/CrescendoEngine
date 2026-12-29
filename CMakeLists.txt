@@ -213,7 +213,7 @@ list(FILTER CORE_SOURCES EXCLUDE REGEX "src/main.cpp")
 list(FILTER CORE_SOURCES EXCLUDE REGEX "/src/(servers/interface/|IO/SceneManager\\.cpp$)")
 
 if (EMSCRIPTEN)
-    list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/rendering/(RenderingServer|FullscreenPresentation|ProjectShaderValidation)\\.cpp$")
+    list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/rendering/(RenderingServer|AuxiliarySceneView|FullscreenPresentation|ProjectShaderValidation)\\.cpp$")
     list(FILTER CORE_SOURCES EXCLUDE REGEX "src/servers/display/CrescendoWindowIcon\\.cpp$")
     
     # Lua WebAssembly compilation

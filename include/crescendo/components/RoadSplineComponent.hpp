@@ -12,6 +12,7 @@ namespace Crescendo {
     class CBaseEntity;
     class IRenderer;
     class Scene;
+    struct EnvironmentSettings;
 
     struct RoadLightSettings {
         std::string model;
@@ -83,6 +84,9 @@ namespace Crescendo {
         // A failed commit leaves the authored settings, mesh and collider unchanged.
         const char* Commit(RoadSplineSettings next);
         const char* FitToTerrain();
+        // Keep fixture materials and spot emitters dark while a procedural
+        // time-of-day scene is in daylight, like the vehicles' lamps.
+        void SyncLighting(const EnvironmentSettings& environment);
         static std::optional<glm::dvec3> TerrainHit(const Scene& scene, glm::dvec3 start, glm::dvec3 displacement);
 
     private:
@@ -92,6 +96,13 @@ namespace Crescendo {
         std::vector<RoadSample> samples;
         std::unique_ptr<Scene> lightModel;
         std::vector<std::unique_ptr<CBaseEntity>> lightFixtures;
+        struct FixtureLightState {
+            float emission = 0.0f;
+            glm::vec3 emissiveRadiance{0.0f};
+            int emissiveTextureID = 0;
+        };
+        std::vector<FixtureLightState> lightFixtureStates;
+        bool lightFixturesLit = true;
         // The road owns an untracked static body; this is not an entity index.
         std::optional<uint32_t> body;
     };

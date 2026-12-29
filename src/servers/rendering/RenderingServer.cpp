@@ -1652,6 +1652,23 @@ namespace Crescendo {
 
         return meshID;
     }
+    namespace {
+        void updateMeshBounds(MeshResource& mesh, const std::vector<Vertex>& vertices) {
+            if (vertices.empty()) {
+                mesh.boundsHalfExtent = glm::vec3(-1.0f);
+                return;
+            }
+            glm::vec3 lower = vertices.front().pos;
+            glm::vec3 upper = lower;
+            for (const auto& vertex : vertices) {
+                lower = glm::min(lower, vertex.pos);
+                upper = glm::max(upper, vertex.pos);
+            }
+            mesh.boundsHalfExtent = (upper - lower) * .5f;
+            mesh.boundsCenter = lower + mesh.boundsHalfExtent;
+        }
+    }
+
     bool RenderingServer::updateMesh(int meshID, const std::vector<Vertex>& vertices) {
         if (meshID < 0 || meshID >= static_cast<int>(meshes.size())) return false;
 
@@ -1659,6 +1676,7 @@ namespace Crescendo {
         std::lock_guard<std::mutex> lock(queueMutex);
         vkDeviceWaitIdle(device);
         meshes[meshID].vertexBuffer = std::move(vertexBuffer);
+        updateMeshBounds(meshes[meshID], vertices);
         return true;
     }
 
@@ -4333,6 +4351,7 @@ namespace Crescendo {
         mesh.vertexBuffer = createVertexBuffer(vertices);
         mesh.indexBuffer = createIndexBuffer(indices);
         mesh.indexCount = static_cast<uint32_t>(indices.size());
+        updateMeshBounds(mesh, vertices);
         return mesh;
     }
 
@@ -4984,10 +5003,46 @@ namespace Crescendo {
         }
     }
 
+    void RenderingServer::packSceneEntity(EntityData& data, CBaseEntity& entity, glm::vec3 renderPosition) const {
+        data.pos = glm::vec4(renderPosition, 1.0f);
+        data.rot = glm::vec4(glm::radians(entity.angles), 0.0f);
+        packMaterialData(data, entity);
+        data.scale = glm::vec4(entity.scale, 1.0f);
+        const auto* road = entity.className == "road_spline" ? entity.GetComponent<RoadSplineComponent>() : nullptr;
+        if (road) {
+            data.pos.w = road->Settings().metersPerTile;
+            data.scale.w = static_cast<float>(road->FinishPaintLength());
+        }
+        const auto* terrain = entity.className == "landscape_terrain" ? entity.GetComponent<TerrainComponent>() : nullptr;
+        const bool paintedTerrain = terrain && terrain->HasPaintedSurface();
+        float planetRadius = 0.0f;
+        if (const auto* planet = entity.GetComponent<Crescendo::Voxel::VoxelPlanetComponent>()) {
+            planetRadius = planet->settings.radius;
+            data.volumeColor = glm::vec4(planet->rayleigh * planet->atmosphereIntensity, data.volumeColor.w);
+        }
+        if (paintedTerrain) {
+            const auto& layers = terrain->LayerTextureIDs();
+            const auto& field = terrain->Data();
+            data.sphereBounds = glm::vec4(static_cast<float>(layers[0]),
+                static_cast<float>(layers[1]), field.grassTileMeters, planetRadius);
+            data.pos.w = field.dirtTileMeters;
+        } else {
+            data.sphereBounds = glm::vec4(0.0f, 0.0f, 0.0f, planetRadius);
+        }
+        // Painted terrain uses UV1 for weights instead of material texture UVs.
+        const unsigned textureFlags = (paintedTerrain ? 0u : entity.materialUV1) | (road ? 128u : 0u) |
+            (paintedTerrain ? PAINTED_TERRAIN : 0u) | (entity.roadTerrain ? WEATHER_GROUND : 0u);
+        data.alphaParams.w = static_cast<float>(textureFlags);
+    }
+
     void RenderingServer::render(Scene* scene, SceneManager*, EngineState& engineState, const ProjectFrame& projectFrame) {
         billboardStats = {};
         groveStats = {};
         if (!scene || !mainRenderView.enabled || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return;
+        for (auto* ent : scene->entities) {
+            if (!ent || ent->className != "road_spline") continue;
+            if (auto* road = ent->GetComponent<RoadSplineComponent>()) road->SyncLighting(scene->environment);
+        }
         RenderView& renderView = mainRenderView;
         renderView.scene = scene;
         ViewRenderTargets& targets = renderView.targets;
@@ -5048,6 +5103,9 @@ namespace Crescendo {
             throw std::runtime_error("Failed to acquire a swapchain image");
         }
         const bool nearest = retro.enabled && retro.nearestUpscaling;
+        const auto auxiliaryRequest = presentation && projectFrame.project && projectFrame.policy &&
+            engineState == EngineState::Playing ? projectFrame.project->RequestAuxiliaryView() : AuxiliaryViewRequest{};
+        prepareAuxiliaryView(auxiliaryRequest, drawSerial);
         if (presentation) {
             presentation->Prepare(scene, camera, nearest ? targets.imguiNearestDescriptorSet : targets.imguiDescriptorSet,
                                   engineState, projectFrame);
@@ -5077,6 +5135,8 @@ namespace Crescendo {
         const float rainIntensity = stormWeather ? std::clamp(environment.rainIntensity, 0.0f, 1.0f) : 0.0f;
         uint32_t areaShadowCount = 0;
         GlobalUniforms globalData{};
+        const bool collectLightSources = auxiliaryRequest.excludedCount != 0;
+        SceneLightSources lightSources;
         std::map<CBaseEntity*, uint32_t> entityGPUIndices;
         const glm::dvec3 cameraWorldPos = camera.Position;
         BillboardCollector billboardCollector(*this, cameraWorldPos);
@@ -5134,12 +5194,14 @@ namespace Crescendo {
                     const glm::vec4 rotation(q.x, q.y, q.z, q.w);
                     if (light) {
                         const float blend = std::min({settings.blendDistance, halfSize.x, halfSize.y, halfSize.z});
+                        if (collectLightSources) lightSources.ambientProbes[ambientProbeCount] = ent;
                         globalData.ambientProbes[ambientProbeCount++] = {
                             glm::vec4(center, blend), glm::vec4(halfSize, settings.skyReflection),
                             glm::vec4(ent->albedoColor, settings.intensity), rotation
                         };
                     }
                     if (shelter) {
+                        if (collectLightSources) lightSources.weatherShelters[shelterCount] = ent;
                         globalData.weatherShelters[shelterCount++] = {
                             glm::vec4(center, 0.0f), glm::vec4(halfSize, 0.0f), rotation
                         };
@@ -5152,6 +5214,7 @@ namespace Crescendo {
                 const float radius = isSpot ? ent->spotLight.range : ent->scale.x;
                 if ((isSpot || ent->className == "light_point") && radius > 0.0f) {
                     const size_t slot = pointLightCount++;
+                    if (collectLightSources) lightSources.pointLights[slot] = ent;
                     PointLight& light = globalData.pointLights[slot];
                     light.positionAndRadius = glm::vec4(glm::vec3(ent->origin - cameraWorldPos), radius);
                     light.colorAndIntensity = glm::vec4(ent->albedoColor, ent->emission);
@@ -5182,6 +5245,7 @@ namespace Crescendo {
                     globalData.areaShadowMatrices[shadowTile - 1] =
                         projection * glm::lookAt(center, center + glm::cross(up, right), up);
                 }
+                if (collectLightSources) lightSources.areaLights[areaLightCount] = ent;
                 globalData.areaLights[areaLightCount++] = {
                     glm::vec4(center, static_cast<float>(shadowTile)),
                     glm::vec4(right, ent->scale.x * 0.5f),
@@ -5192,43 +5256,8 @@ namespace Crescendo {
             }
             if (entityCount >= MAX_ENTITIES || (ent->index < 0 && ent->modelIndex < 0)) return;
 
-            EntityData& data = gpuData[entityCount];
-
-            glm::dvec3 entityWorldPos = ent->origin;
-            glm::dvec3 relativePos = entityWorldPos - cameraWorldPos;
-            glm::vec3 renderPos = glm::vec3(relativePos);
-
-            data.pos = glm::vec4(renderPos, 1.0f);
-            data.rot = glm::vec4(glm::radians(ent->angles), 0.0f);
-            packMaterialData(data, *ent);
-            data.scale = glm::vec4(ent->scale, 1.0f);
-            const auto* road = ent->className == "road_spline" ? ent->GetComponent<RoadSplineComponent>() : nullptr;
-            if (road) {
-                data.pos.w = road->Settings().metersPerTile;
-                data.scale.w = static_cast<float>(road->FinishPaintLength());
-            }
-            const auto* terrain = ent->className == "landscape_terrain" ? ent->GetComponent<TerrainComponent>() : nullptr;
-            const bool paintedTerrain = terrain && terrain->HasPaintedSurface();
-
-            float pRadius = 0.0f;
-            if (const auto* planet = ent->GetComponent<Crescendo::Voxel::VoxelPlanetComponent>()) {
-                pRadius = planet->settings.radius;
-                data.volumeColor = glm::vec4(planet->rayleigh * planet->atmosphereIntensity, data.volumeColor.w);
-            }
-            if (paintedTerrain) {
-                const auto& layerTextures = terrain->LayerTextureIDs();
-                const auto& field = terrain->Data();
-                data.sphereBounds = glm::vec4(static_cast<float>(layerTextures[0]),
-                    static_cast<float>(layerTextures[1]), field.grassTileMeters, pRadius);
-                data.pos.w = field.dirtTileMeters;
-            } else {
-                data.sphereBounds = glm::vec4(0.0f, 0.0f, 0.0f, pRadius);
-            }
-
-            // Terrain UV1 is a weight pair; ordinary terrain material maps keep using UV0.
-            const unsigned textureFlags = (paintedTerrain ? 0u : ent->materialUV1) | (road ? 128u : 0u) |
-                (paintedTerrain ? PAINTED_TERRAIN : 0u) | (ent->roadTerrain ? WEATHER_GROUND : 0u);
-            data.alphaParams.w = static_cast<float>(textureFlags);
+            const glm::dvec3 relativePos = ent->origin - cameraWorldPos;
+            packSceneEntity(gpuData[entityCount], *ent, glm::vec3(relativePos));
 
             entityGPUIndices[ent] = entityCount;
             entityCount++;
@@ -6787,6 +6816,7 @@ namespace Crescendo {
             vkCmdDraw(commandBuffers[currentFrame], 3, 1, 0, 0);
         vkCmdEndRenderPass(commandBuffers[currentFrame]);
 
+        recordAuxiliaryView(commandBuffers[currentFrame], auxiliaryRequest, *scene, globalData, cameraWorldPos, lightSources);
         recordMaterialSphere(commandBuffers[currentFrame]);
         recordGroveTreePreview(commandBuffers[currentFrame]);
         recordMaterialTexturePreviews(commandBuffers[currentFrame]);
@@ -8001,6 +8031,7 @@ namespace Crescendo {
 
         billboardMaterials.fill({});
         destroyProjectMaterials();
+        destroyAuxiliaryView();
 
         if (presentation) presentation->ReleaseProjectResources();
         clearImGuiTextureCache();
@@ -8069,6 +8100,7 @@ namespace Crescendo {
         const bool countChanged = oldCount != swapChainImages.size();
         if (presentation && (formatChanged || countChanged)) {
             presentation->PrepareProjectChange();
+            destroyAuxiliaryView();
             clearImGuiTextureCache();
             destroyMaterialSphere();
             destroyGrovePreview();
@@ -8092,6 +8124,12 @@ namespace Crescendo {
         if (!createFramebuffers() || !rebuildViewportTargets(viewportRenderExtent(retroSettings))) {
             throw std::runtime_error("Failed to rebuild the 3D viewport after swapchain resize");
         }
+    }
+
+    int RenderingServer::GetRetroRenderHeight() const {
+        if (!retroSettings.enabled) return 0;
+        const auto height = mainRenderView.targets.extent.height;
+        return static_cast<int>(height ? height : retroSettings.renderHeight);
     }
 
     VkExtent2D RenderingServer::viewportRenderExtent(const RetroRenderingSettings& settings) const {
@@ -8276,6 +8314,7 @@ namespace Crescendo {
             destroyGrovePreview();
             destroyProjectMaterials();
 
+            destroyAuxiliaryView();
             destroyPresentResources();
             clearImGuiTextureCache();
             unregisterViewportTextures(mainRenderView.targets);

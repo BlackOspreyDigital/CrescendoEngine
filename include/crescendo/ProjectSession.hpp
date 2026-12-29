@@ -1,5 +1,7 @@
 #pragma once
 
+#include <crescendo/AuxiliaryView.hpp>
+
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
 #include <memory>
@@ -50,6 +52,10 @@ namespace Crescendo {
 
         // Native render gathering while playing or paused; do not retain the sink.
         virtual void GatherBillboards(BillboardSink&) const {}
+
+        // Called by the native renderer before HUD preparation while playing.
+        // Return a zero extent to suppress the auxiliary view for this frame.
+        virtual AuxiliaryViewRequest RequestAuxiliaryView() { return {}; }
 
         // Native UI passes run inside an active ImGui frame, including while paused.
         virtual void DrawViewportOverlay(glm::vec2 position, glm::vec2 size, ImDrawList& drawList) {}

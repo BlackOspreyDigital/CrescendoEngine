@@ -731,9 +731,7 @@ namespace Crescendo {
 
                 if (!cached) {
 #ifndef __EMSCRIPTEN__
-                    MeshResource newMesh{};
-                    newMesh.vertexBuffer = backend.createVertexBuffer(vertices);
-                    newMesh.indexBuffer = backend.createIndexBuffer(indices);
+                    auto newMesh = backend.createMesh(vertices, indices);
 #else
                     WebGPUMesh newMesh{};
                     wgpu::BufferDescriptor vDesc{};

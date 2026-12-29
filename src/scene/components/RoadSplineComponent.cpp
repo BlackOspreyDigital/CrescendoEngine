@@ -356,6 +356,20 @@ RoadSplineComponent::~RoadSplineComponent() {
     if (owner->modelIndex >= 0) renderer.setProceduralMesh(owner->modelIndex, {}, {});
 }
 
+void RoadSplineComponent::SyncLighting(const EnvironmentSettings& environment) {
+    const bool lightsOn = environment.skyType != SkyType::Procedural || !environment.enableTimeOfDay ||
+        environment.timeOfDayHours >= 18.0f || environment.timeOfDayHours < 6.0f;
+    if (lightFixturesLit == lightsOn || lightFixtures.size() != lightFixtureStates.size()) return;
+    for (size_t i = 0; i < lightFixtures.size(); ++i) {
+        auto& fixture = *lightFixtures[i];
+        const auto& original = lightFixtureStates[i];
+        fixture.emission = lightsOn ? original.emission : 0.0f;
+        fixture.emissiveRadiance = lightsOn ? original.emissiveRadiance : glm::vec3(0.0f);
+        fixture.emissiveTextureID = lightsOn ? original.emissiveTextureID : 0;
+    }
+    lightFixturesLit = lightsOn;
+}
+
 const char* RoadSplineComponent::Commit(RoadSplineSettings next) {
     std::vector<RoadSample> nextSamples;
     std::vector<Vertex> vertices;
@@ -440,7 +454,15 @@ const char* RoadSplineComponent::Commit(RoadSplineSettings next) {
         owner->scale = glm::vec3(1.0f);
     }
     if (modelChanged) lightModel = std::move(nextModel);
-    if (fixturesChanged) lightFixtures = std::move(nextFixtures);
+    if (fixturesChanged) {
+        lightFixtures = std::move(nextFixtures);
+        lightFixtureStates.clear();
+        lightFixtureStates.reserve(lightFixtures.size());
+        for (const auto& fixture : lightFixtures) {
+            lightFixtureStates.push_back({fixture->emission, fixture->emissiveRadiance, fixture->emissiveTextureID});
+        }
+        lightFixturesLit = true;
+    }
     const bool hasScatterRecipes = !scene.vegetation.ScatterRecipes().empty();
     std::vector<glm::dvec2> oldCenterline;
     std::vector<glm::dvec2> newCenterline;
@@ -455,6 +477,7 @@ const char* RoadSplineComponent::Commit(RoadSplineSettings next) {
     const double oldBarrierOffset = settings.turnBarrierOffset;
     settings = std::move(next);
     samples = std::move(nextSamples);
+    SyncLighting(scene.environment);
     if (hasScatterRecipes) {
         if (oldCenterline.size() >= 2) {
             scene.vegetation.MarkScatterRoadDirty(oldCenterline, oldClosedLoop, oldHalfWidth, oldBarrierOffset);

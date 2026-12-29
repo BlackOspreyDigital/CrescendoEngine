@@ -297,6 +297,19 @@ if (CRESCENDO_BUILD_GPU_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
     add_dependencies(crescendo_grove_benchmark SpectraResources)
 
+    add_executable(crescendo_auxiliary_view_test auxiliary_view_test.cpp)
+    target_link_libraries(crescendo_auxiliary_view_test PRIVATE Crescendo::SpectraHost)
+    target_include_directories(crescendo_auxiliary_view_test PRIVATE
+        ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+    set_target_properties(crescendo_auxiliary_view_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    add_dependencies(crescendo_auxiliary_view_test SpectraResources)
+    add_test(NAME crescendo_auxiliary_view_test COMMAND crescendo_auxiliary_view_test)
+    set_tests_properties(crescendo_auxiliary_view_test PROPERTIES
+        LABELS "gpu;integration"
+        ENVIRONMENT "CRESCENDO_ENGINE_ROOT=$<TARGET_FILE_DIR:crescendo_auxiliary_view_test>"
+        SKIP_RETURN_CODE 77)
+
     add_executable(crescendo_engine_lifecycle_test
         engine_lifecycle_test.cpp
     )

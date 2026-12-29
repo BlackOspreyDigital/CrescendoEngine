@@ -49,6 +49,10 @@ namespace Crescendo {
     class NativePresentation;
     struct MaterialSphereState;
     struct GrovePreviewState;
+    struct AuxiliaryViewState;
+    struct AuxiliaryViewStateDeleter {
+        void operator()(AuxiliaryViewState*) const noexcept;
+    };
 
 
     struct TextureResource {
@@ -259,6 +263,7 @@ namespace Crescendo {
 
     struct GlobalUniforms {
         static constexpr uint32_t maxAreaLights = 16;
+        static constexpr uint32_t maxPointLights = 64;
         glm::mat4 viewProj;
         glm::mat4 view;
         glm::mat4 proj;
@@ -274,10 +279,10 @@ namespace Crescendo {
         glm::vec4 groundColor; // rgb = horizon color, w = sun shadow filter radius in texels
         
         glm::vec4 pointLightParams; // x = count
-        PointLight pointLights[64];
+        PointLight pointLights[maxPointLights];
         glm::vec4 fogOfWarParams; // x = count, yz = world-space center, w = radius
         glm::vec4 fogClearSources[64]; // world-space position and radius
-        SpotCone spotCones[64]; // parallel to pointLights; outerCos == 0 for points
+        SpotCone spotCones[maxPointLights]; // parallel to pointLights; outerCos == 0 for points
         glm::vec4 areaLightParams; // x = count, y = first area atlas layer, z = edge blend in texels
         AreaLight areaLights[maxAreaLights]; // center.w = shadow tile + 1, or 0 when unshadowed
         glm::mat4 areaShadowMatrices[maxAreaLights];
@@ -290,6 +295,13 @@ namespace Crescendo {
         glm::uvec4 lightingDiagnostics; // x = LightingDebugView
         glm::vec4 groveWind; // xy = world wind direction, z = steady bend radians, w = gust bend radians
         glm::vec4 groveWindParams; // x = gust frequency, y = flutter frequency, z = flutter amplitude, w = enabled
+    };
+
+    struct SceneLightSources {
+        std::array<const CBaseEntity*, GlobalUniforms::maxPointLights> pointLights{};
+        std::array<const CBaseEntity*, GlobalUniforms::maxAreaLights> areaLights{};
+        std::array<const CBaseEntity*, AmbientProbeSettings::maxActive> ambientProbes{};
+        std::array<const CBaseEntity*, AmbientProbeSettings::maxShelters> weatherShelters{};
     };
 
     struct PushConsts {
@@ -377,6 +389,9 @@ namespace Crescendo {
 
         void render(Scene* scene, SceneManager* sceneManager, EngineState& engineState, const ProjectFrame& projectFrame) override;
         Camera* GetMainCamera() override { return &mainRenderView.camera; }
+        AuxiliaryViewImage GetAuxiliaryViewImage() const override;
+        AuxiliaryViewStats GetAuxiliaryViewStats() const override;
+        int GetRetroRenderHeight() const override;
         void calculateCascades(Camera& camera, float aspectRatio, GlobalUniforms& globalData);
         void SetMSAASamples(VkSampleCountFlagBits newSamples);
         TextureFiltering GetMaterialTextureFiltering() const { return materialTextureFiltering; }
@@ -759,6 +774,13 @@ namespace Crescendo {
         bool createSkyPipeline();
 
         RenderView mainRenderView;
+        std::unique_ptr<AuxiliaryViewState, AuxiliaryViewStateDeleter> auxiliaryView;
+        void prepareAuxiliaryView(const AuxiliaryViewRequest& request, uint64_t drawSerial);
+        void recordAuxiliaryView(VkCommandBuffer cmd, const AuxiliaryViewRequest& request, const Scene& scene,
+                                 const GlobalUniforms& source, glm::dvec3 sourceCameraPosition,
+                                 const SceneLightSources& sources);
+        void destroyAuxiliaryView();
+        void packSceneEntity(EntityData& data, CBaseEntity& entity, glm::vec3 renderPosition) const;
         std::unique_ptr<NativePresentation> presentation;
         bool presentationInitialized = false;
         std::unique_ptr<MaterialSphereState> materialSphere;

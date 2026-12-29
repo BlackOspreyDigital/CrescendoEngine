@@ -5,6 +5,7 @@
 #include <crescendo/Vertex.hpp>
 #include <crescendo/ProjectMaterial.hpp>
 #include <crescendo/Billboard.hpp>
+#include <crescendo/AuxiliaryView.hpp>
 #include <crescendo/GroveVegetation.hpp>
 #include <string>
 
@@ -26,7 +27,12 @@ namespace Crescendo {
         virtual void shutdown() = 0;
         virtual void render(Scene* scene, SceneManager* sceneManager, EngineState& engineState, const ProjectFrame& projectFrame) = 0;
         virtual Camera* GetMainCamera() = 0; // Unified camera getter 
+        // Native HUD-only presentation handle. Other backends return no image.
+        virtual AuxiliaryViewImage GetAuxiliaryViewImage() const { return {}; }
+        virtual AuxiliaryViewStats GetAuxiliaryViewStats() const { return {}; }
         virtual Grove::RenderStats GetGroveStats() const { return {}; }
+        // Active main-view PSX internal height, or zero when the profile is off.
+        virtual int GetRetroRenderHeight() const { return 0; }
         virtual void SetTagEditorConfig(bool isTagEditor, const std::string& projectRoot) {}
         virtual void SetProjectConfig(const std::string& projectRoot) {}
         // Called on the render thread before scene teardown so editor-side

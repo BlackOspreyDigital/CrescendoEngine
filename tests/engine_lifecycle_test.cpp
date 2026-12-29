@@ -229,7 +229,8 @@ namespace {
     }
 
     void write_gltf(const fs::path& gltfPath, const std::string& binUri,
-                    const std::string& imageUri, int triangles, const char* nodes = R"([{"mesh":0}])") {
+                    const std::string& imageUri, int triangles, const char* nodes = R"([{"mesh":0}])",
+                    bool emissive = false, const char* materialOptions = "", float alphaFactor = 1.0f) {
         const int vertexCount = triangles * 3;
         std::vector<float> positions(static_cast<size_t>(vertexCount) * 3, 0.0f);
         std::vector<float> uvs(static_cast<size_t>(vertexCount) * 2, 0.0f);
@@ -283,7 +284,9 @@ namespace {
              << ",\"type\":\"SCALAR\"}],"
              << "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"TEXCOORD_0\":1},"
              << "\"indices\":2,\"material\":0}]}],"
-             << "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}],"
+             << "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0},"
+             << "\"baseColorFactor\":[1,1,1," << alphaFactor << "]}"
+             << (emissive ? ",\"emissiveFactor\":[0.7,0.5,0.2]" : "") << materialOptions << "}],"
              << "\"textures\":[{\"source\":0}],"
              << "\"images\":[{\"uri\":\"" << imageUri << "\"}]"
              << "}";
@@ -681,12 +684,16 @@ int main() {
            "project A audio resources active before switch");
 
     {
+        write_gltf(A / "assets/models/lamp.gltf", "meshes/lamp.bin",
+                   "../textures/shared.png", 1, R"([{"mesh":0}])", true);
         auto* roadEntity = engine.scene.CreateEntity("road_spline");
         auto* road = roadEntity->AddComponent<RoadSplineComponent>(*renderer, engine.scene);
         RoadSplineSettings roadSettings;
         roadSettings.points = {{{0, 0, 0}}, {{60, 0, 0}}};
-        roadSettings.lights.model = "assets/models/shared.gltf";
+        roadSettings.lights.model = "assets/models/lamp.gltf";
         roadSettings.lights.spacing = 20.0f;
+        const auto environmentBeforeRoadLightTest = engine.scene.environment;
+        engine.scene.environment.enableTimeOfDay = false;
         const char* placed = road->Commit(roadSettings);
         const auto& fixtures = road->LightFixtures();
         expect(!placed && fixtures.size() == 6 &&
@@ -694,6 +701,28 @@ int main() {
                    glm::distance(fixtures[4]->origin, glm::dvec3(50, -7.5, 0)) < 1e-6 &&
                    fixtures[1]->SpotDirection().y > 0.0f && fixtures[1]->SpotDirection().z < 0.0f,
                "road light fixtures repeat along the right edge and aim down toward the road");
+        expect(fixtures[0]->emissiveRadiance.r > 0.5f && fixtures[1]->emission == 4.0f,
+               "track lamp materials and emitters start lit outside time-of-day");
+        engine.scene.environment.skyType = SkyType::Procedural;
+        engine.scene.environment.enableTimeOfDay = true;
+        engine.scene.environment.timeOfDayHours = 12.0f;
+        engine.Render();
+        expect(glm::length(fixtures[0]->emissiveRadiance) == 0.0f && fixtures[1]->emission == 0.0f,
+               "track lamps and emitters turn dark during procedural daylight");
+        engine.scene.environment.timeOfDayHours = 20.0f;
+        engine.Render();
+        expect(fixtures[0]->emissiveRadiance.r > 0.5f && fixtures[1]->emission == 4.0f,
+               "track lamps restore at night");
+        engine.scene.environment.timeOfDayHours = 6.0f;
+        engine.Render();
+        expect(fixtures[0]->emissiveRadiance.r == 0.0f && fixtures[1]->emission == 0.0f,
+               "track lamps stay dark at sunrise and turn off at 06:00");
+        engine.scene.environment.timeOfDayHours = 18.0f;
+        engine.Render();
+        expect(fixtures[0]->emissiveRadiance.r > 0.5f && fixtures[1]->emission == 4.0f,
+               "track lamps turn on at 18:00");
+        engine.scene.environment = environmentBeforeRoadLightTest;
+        road->SyncLighting(engine.scene.environment);
 
         roadSettings.lights.model = "assets/models/sub/sidecar.gltf";
         roadSettings.width = 14.0f;

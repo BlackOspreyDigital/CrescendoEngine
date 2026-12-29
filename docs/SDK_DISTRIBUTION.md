@@ -107,6 +107,38 @@ For native CPU effects, use `<crescendo/Flux.hpp>` from `Crescendo::Core`. The [
 
 For native vegetation preparation, use `<crescendo/Grove.hpp>` from `Crescendo::Core` or the installed `CrescendoGrove` tool. The [`.tree` guide](grove-tree-assets.md) covers validation, deterministic preparation, and preview scene export. For scene placements, cells, culling and LOD selection, use `<crescendo/GroveVegetation.hpp>` and the [Grove vegetation rendering guide](grove-vegetation.md).
 
+## Native auxiliary scene view
+
+A project session can request one lightweight render of the active scene through
+`ProjectSession::RequestAuxiliaryView()`. Return a world-space position, forward and up
+vectors, horizontal FOV in degrees, clip planes, and pixel dimensions
+(`include/crescendo/AuxiliaryView.hpp`). Return a zero extent when the view is disabled.
+Set `refresh = false` to reuse the previous image between updates. The renderer still
+draws the first frame and the first frame at a new extent. An optional exclusion array
+contains scene entity pointers borrowed for this frame only; exclusion does not hide
+an entity from the main view and is not transitive to its children.
+
+In `DrawViewportOverlay()`, use the session context's renderer to get
+`GetAuxiliaryViewImage()`. If available, pass the opaque `texture` to the native ImGui
+draw list and size the image using its returned dimensions. Do not cache the texture
+handle across frames. A rear-view mirror can swap its U coordinates at presentation
+time without mirroring scene geometry or the camera. Outside native gameplay, or
+on a renderer without this capability, there is no image.
+
+The renderer owns the color/depth targets and schedules their writes before HUD
+sampling. The lightweight view uses existing scene assets but does not render a
+second HUD or run simulation. It omits editor overlays, custom project materials,
+and main-view effects such as screen-space reflections and shadow passes.
+`GetAuxiliaryViewStats()` reports the latest auxiliary update, with GPU timing
+available only on graphics queues that support timestamps. Rebuild the host
+against the same SDK revision as the engine libraries.
+
+When the project PSX/retro profile is enabled, the auxiliary image uses the same
+nearest-neighbor HUD sampling, ordered dithering, and 5-bit color quantization as
+the main view. `IRenderer::GetRetroRenderHeight()` reports the active main-view
+internal height (zero when the profile is off); projects can use it and their HUD
+display extent to request a matching lower render resolution.
+
 ## Current validation scope
 
 Native Linux x86-64 single-config Debug and Release passed the unit, GPU, and installed SDK suites, including external consumer builds and relocation. Ninja Multi-Config Debug and Release passed both native GPU tests. Vulkan validation was enabled for Debug. Manual integration testing reported clean audio playback, successful gameplay loading, and asset importing.

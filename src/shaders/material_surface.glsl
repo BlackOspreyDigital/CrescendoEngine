@@ -2,6 +2,8 @@
 #include "scene_uniforms.glsl"
 #ifdef MATERIAL_STUDIO
 #include "material_studio.glsl"
+#elif defined(MATERIAL_AUXILIARY)
+#include "auxiliary_display.glsl"
 #else
 #include "cloud_lighting.glsl"
 #endif
@@ -34,17 +36,18 @@ layout(location = 0) out vec4 outColor;
 layout(binding = 0) uniform sampler2D texSampler[MATERIAL_TEXTURE_COUNT];
 
 #ifndef MATERIAL_STUDIO
+#ifndef MATERIAL_AUXILIARY
 layout(location = 1) out vec4 outNormal;
+layout(binding = 4) uniform sampler2DArrayShadow shadowMap;
+#endif
 #ifdef MATERIAL_OPAQUE_SCENE
 layout(location = 2) out vec4 outReflectionResponse;
 layout(location = 3) out vec4 outReplaceableEnvironment;
-#endif
-layout(binding = 1) uniform samplerCube skyTexture;
-layout(binding = 4) uniform sampler2DArrayShadow shadowMap;
-#ifndef MATERIAL_OPAQUE_SCENE
+#elif !defined(MATERIAL_AUXILIARY)
 layout(binding = 5) uniform sampler2D refractionTexture;
 layout(binding = 9) uniform sampler2D opaqueDepth;
 #endif
+layout(binding = 1) uniform samplerCube skyTexture;
 
 struct LocalAmbient {
     vec4 value; // diffuse irradiance and sky reflection multiplier
@@ -215,6 +218,7 @@ vec3 evaluateAreaLight(Surface s, AreaLight light, vec3 position, vec3 reflectio
 }
 
 #ifndef MATERIAL_STUDIO
+#ifndef MATERIAL_AUXILIARY
 // --- PCF HELPER ---
 float SamplePCF(vec3 coords, int cascadeIndex) {
     float shadow = 0.0;
@@ -344,6 +348,7 @@ float CalculateShadow(vec3 worldPos, vec3 normal, float viewDepth) {
 
     return mix(shadow, 1.0, fadeFactor);
 }
+#endif
 
 vec4 evaluateFog(float dist, vec3 fragPos) {
     float fogDensity = global.fogColor.a;
@@ -439,7 +444,12 @@ vec3 sampleProceduralEnvironment(vec3 direction, vec3 position, float roughness,
     float sunDot = max(dot(direction, normalize(-global.sunDirection.xyz)), 0.0);
     sky += global.sunColor.rgb * global.sunDirection.w * pow(sunDot, 256.0);
     vec3 mean = (global.skyColor.rgb + global.groundColor.rgb) * 0.5;
-    return cloudReflection(mix(sky, mean, skyBlur), position, direction, roughness, sunDot);
+    sky = mix(sky, mean, skyBlur);
+#ifdef MATERIAL_AUXILIARY
+    return sky;
+#else
+    return cloudReflection(sky, position, direction, roughness, sunDot);
+#endif
 }
 #endif
 
@@ -465,6 +475,7 @@ vec3 sampleOpaqueEnvironment(vec3 direction, vec3 position, float roughness) {
 
     float topMip = float(textureQueryLevels(reflectionCubemap) - 1);
     vec3 radiance = textureLod(reflectionCubemap, direction, roughness * topMip).rgb;
+#ifndef MATERIAL_AUXILIARY
     if (roughness > 0.75) {
         // A coarse face still points one way. Blend the six coarse faces for
         // the widest lobes so they don't inherit a single dark hemisphere.
@@ -476,6 +487,7 @@ vec3 sampleOpaqueEnvironment(vec3 direction, vec3 position, float roughness) {
         }
         radiance = mix(radiance, mean / 6.0, smoothstep(0.75, 1.0, roughness));
     }
+#endif
     return radiance;
 #endif
 }
@@ -491,7 +503,7 @@ vec3 opaqueEnvironmentBRDF(float NdotV, float roughness, vec3 f0) {
 }
 
 #ifndef MATERIAL_STUDIO
-#ifndef MATERIAL_OPAQUE_SCENE
+#if !defined(MATERIAL_OPAQUE_SCENE) && !defined(MATERIAL_AUXILIARY)
 // Opaque draws own the depth attachment; only forward transmission can sample it.
 vec3 sampleRoughTransmission(vec2 uv, float lod, vec2 depthGradient) {
     if (lod <= 1.0) return textureLod(refractionTexture, uv, lod).rgb;
@@ -553,6 +565,8 @@ vec3 evaluateDiffuseAmbient(vec3 irradiance, Surface s, float ao, float ambient)
 void writeMaterial(vec3 radiance, vec3 normal, float roughness, float coverage) {
 #ifdef MATERIAL_STUDIO
     outColor = vec4(studioDisplay(radiance), coverage);
+#elif defined(MATERIAL_AUXILIARY)
+    outColor = vec4(auxiliaryDisplay(radiance, global.params.zw), coverage);
 #else
     outNormal = vec4(normal, roughness);
     outColor = vec4(radiance, coverage);
@@ -560,7 +574,7 @@ void writeMaterial(vec3 radiance, vec3 normal, float roughness, float coverage) 
 }
 
 void main() {
-#ifndef MATERIAL_STUDIO
+#if !defined(MATERIAL_STUDIO) && !defined(MATERIAL_AUXILIARY)
 #ifndef MATERIAL_OPAQUE_SCENE
     vec2 glassDepthGradient = translucent ? vec2(dFdx(gl_FragCoord.z), dFdy(gl_FragCoord.z)) : vec2(0.0);
 #endif
@@ -711,7 +725,12 @@ void main() {
 #endif
     int opticsFlags = int(ent.volumeTextures.z);
     bool gltfOptics = (opticsFlags & 1) != 0;
-    bool fastGlass = translucent && alphaMode != ALPHA_DEPTH_BLEND && (opticsFlags & 2) != 0;
+    bool approximateGlass = (opticsFlags & 2) != 0;
+#ifdef MATERIAL_AUXILIARY
+    // The lightweight pass has no scene-color snapshot for refractive glass.
+    approximateGlass = approximateGlass || ent.volumeParams.x > 0.0;
+#endif
+    bool fastGlass = translucent && alphaMode != ALPHA_DEPTH_BLEND && approximateGlass;
     vec3 importedEmission = materialEmission(ent, texSampler, fragTexCoord, fragTexCoord1);
     Surface s;
     s.albedo = baseColor;
@@ -914,11 +933,15 @@ void main() {
     rim.center.xyz -= global.cameraPos.xyz;
     direct += evaluateAreaLight(s, strip, fragPos, R) + evaluateAreaLight(s, rim, fragPos, R);
 #else
-    float viewDepth = -(global.view * vec4(fragPos, 1.0)).z;
     vec3 direct = vec3(0.0);
     if (length(global.sunDirection.xyz) > 0.01 && global.sunDirection.w > 0.0) {
         vec3 L = normalize(-global.sunDirection.xyz);
+#ifdef MATERIAL_AUXILIARY
+        float shadow = 1.0;
+#else
+        float viewDepth = -(global.view * vec4(fragPos, 1.0)).z;
         float shadow = CalculateShadow(fragPos, s.N, viewDepth);
+#endif
         if (ent.sphereBounds.w > 0.0) {
             float planetShadow = analyticPlanetShadow(fragPos, ent.pos.xyz, ent.sphereBounds.w, L);
             shadow = min(shadow, planetShadow);
@@ -929,7 +952,9 @@ void main() {
 #endif
         }
 
+#ifndef MATERIAL_AUXILIARY
         shadow *= cloudSunVisibility(fragPos, L);
+#endif
 #ifdef MATERIAL_OPAQUE_SCENE
         if (debugView != DEBUG_LOCAL_DIRECT)
 #endif
@@ -953,7 +978,6 @@ void main() {
 
     for (int i = 0; i < int(global.areaLightParams.x); ++i) {
         AreaLight light = global.areaLights[i];
-        int tile = int(light.center.w) - 1;
         float range = light.influence.x;
         float falloff = 1.0;
         if (range > 0.0) {
@@ -962,9 +986,15 @@ void main() {
             if (distanceSquared >= range * range) continue;
             falloff = 1.0 - smoothstep(0.8, 1.0, sqrt(distanceSquared) / range);
         }
+        float visibility = 1.0;
+#ifndef MATERIAL_AUXILIARY
+        int tile = int(light.center.w) - 1;
         bool covered = false;
-        float visibility = tile >= 0 ? areaLightVisibility(fragPos, s.N, positionDx, positionDy, tile, covered) : 1.0;
-        if (range > 0.0 && tile >= 0 && !covered) visibility = 0.0;
+        if (tile >= 0) {
+            visibility = areaLightVisibility(fragPos, s.N, positionDx, positionDy, tile, covered);
+            if (range > 0.0 && !covered) visibility = 0.0;
+        }
+#endif
 #ifdef MATERIAL_OPAQUE_SCENE
         if (debugView == DEBUG_RECTANGLE_SHADOW_LOSS) {
             if (visibility < 1.0) rectangleDebug += evaluateAreaLight(s, light, fragPos, R) * (falloff * (1.0 - visibility));
@@ -991,7 +1021,7 @@ void main() {
         vec3 baseResponse = F * (1.0 - roughness) * (1.0 - coatF);
         vec3 coatResponse = coatF * (1.0 - s.coatRoughness);
         vec3 environment = sampleReflectionEnvironment(R, fragPos, roughness);
-#ifndef MATERIAL_STUDIO
+#if !defined(MATERIAL_STUDIO) && !defined(MATERIAL_AUXILIARY)
         if (int(global.params.y) == 1 && global.cloudAtlas.w > 0.0 &&
             s.coat > 0.0 && s.coatRoughness < 1.0 && s.coatRoughness != roughness) {
             vec3 coatEnvironment = sampleReflectionEnvironment(R, fragPos, s.coatRoughness);
@@ -1075,7 +1105,7 @@ void main() {
     outReplaceableEnvironment = vec4(replaceableEnvironment * ssrVisibility, 0.0);
 #endif
     vec3 result = surface * fog.a + fog.rgb;
-#ifndef MATERIAL_OPAQUE_SCENE
+#if !defined(MATERIAL_OPAQUE_SCENE) && !defined(MATERIAL_AUXILIARY)
     if (s.transmission > 0.0) {
 #ifdef MATERIAL_STUDIO
         vec2 uv = gl_FragCoord.xy * global.cameraPos.w;
