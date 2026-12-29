@@ -31,6 +31,9 @@ public:
 
     using TextureIDs = MaterialTextureSource::TextureIDs;
     static std::optional<TextureIDs> loadMaterialTextures(IRenderer* renderer, const MaterialTextureSource& source);
+    // Resolve one source primitive's stock material and textures for renderer-owned batches.
+    static bool loadPrimitiveMaterial(IRenderer* renderer, const std::string& modelPath, int mesh, int primitive,
+        CBaseEntity& material, std::string* error = nullptr);
 
 private:
     struct MaterialTextures {
@@ -46,6 +49,7 @@ private:
     struct MaterialRequest {
         const MaterialTextureSource& source;
         TextureIDs ids{};
+        CBaseEntity* materialOutput = nullptr;
     };
 
     static bool loadGLTF(IRenderer* renderer, const std::string& filePath, Scene* scene,

@@ -8,6 +8,7 @@
 // In Desktop builds, RenderingServer.cpp defines STB_IMAGE_IMPLEMENTATION to avoid duplicate symbols.
 
 #include "AssetLoader.hpp"
+#include "GltfDocument.hpp"
 #include <crescendo/VirtualFileSystem.hpp>
 #include "servers/physics/PhysicsServer.hpp"
 #include "scene/components/TransformComponent.hpp"
@@ -15,10 +16,12 @@
 #include "tiny_gltf.h"
 #include "deps/xatlas.h"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <utility>
 #include <glm/gtc/type_ptr.hpp>
 #include <glm/gtx/matrix_decompose.hpp>
 
@@ -307,6 +310,31 @@ namespace Crescendo {
         return loadGLTF(renderer, canonical, scene, GltfOrientation::ZUp, &entities);
     }
 
+    bool AssetLoader::loadPrimitiveMaterial(IRenderer* renderer, const std::string& modelPath, int mesh, int primitive,
+        CBaseEntity& material, std::string* error) {
+        if (!renderer) {
+            if (error) *error = "renderer is not initialized";
+            return false;
+        }
+        std::string referenceError;
+        const std::string canonical = canonicalProjectPath(modelPath, &referenceError);
+        if (canonical.empty()) {
+            if (error) *error = referenceError.empty() ? "not a project reference" : referenceError;
+            return false;
+        }
+        MaterialTextureSource source;
+        source.modelPath = canonical;
+        source.mesh = mesh;
+        source.primitive = primitive;
+        MaterialRequest request{source};
+        request.materialOutput = &material;
+        if (!loadGLTF(renderer, canonical, nullptr, GltfOrientation::AsAuthored, nullptr, &request)) {
+            if (error) *error = "could not load material from " + canonical;
+            return false;
+        }
+        return true;
+    }
+
     std::optional<AssetLoader::TextureIDs> AssetLoader::loadMaterialTextures(IRenderer* renderer,
         const MaterialTextureSource& source) {
         if (source.modelPath.empty()) return TextureIDs{};
@@ -335,6 +363,75 @@ namespace Crescendo {
         return request.ids;
     }
 
+    bool Gltf::LoadDocument(tinygltf::Model& model, const std::string& path, bool binary, ImageLoader imageLoader,
+        std::string& error, std::string& warnings, std::size_t byteBudget, DocumentValidator validate) {
+        struct ReadContext {
+            std::size_t remaining;
+            bool limited;
+            bool binary;
+            DocumentValidator validateMainFile;
+        } context{byteBudget, byteBudget != 0, binary, validate};
+        tinygltf::TinyGLTF loader;
+        tinygltf::FsCallbacks fsCallbacks{};
+        fsCallbacks.user_data = &context;
+
+        fsCallbacks.ReadWholeFile = [](std::vector<unsigned char>* out, std::string* err, const std::string& filepath, void* userData) -> bool {
+            auto& vfs = VirtualFileSystem::Get();
+            auto& context = *static_cast<ReadContext*>(userData);
+            if (context.limited) {
+                const auto size = vfs.FileSize(filepath);
+                if (size && *size > context.remaining) {
+                    if (err) *err = "glTF source byte budget exceeded: " + filepath;
+                    return false;
+                }
+            }
+            std::vector<char> data = vfs.ReadFile(filepath);
+            if (data.empty()) {
+                if (err) *err = "File not found in VFS: " + filepath;
+                return false;
+            }
+            if (context.limited) {
+                if (data.size() > context.remaining) {
+                    if (err) *err = "glTF source byte budget exceeded: " + filepath;
+                    return false;
+                }
+                context.remaining -= data.size();
+            }
+            // Both file entry points read the document before any sidecars.
+            if (const auto validate = std::exchange(context.validateMainFile, nullptr)) {
+                std::string validationError;
+                if (!validate({data.data(), data.size()}, context.binary, validationError)) {
+                    if (err) *err = std::move(validationError);
+                    return false;
+                }
+            }
+            out->assign(data.begin(), data.end());
+            return true;
+        };
+
+        fsCallbacks.FileExists = [](const std::string& filepath, void*) {
+            return VirtualFileSystem::Get().FileSize(filepath).has_value();
+        };
+        fsCallbacks.GetFileSizeInBytes = [](size_t* size, std::string* err, const std::string& filepath, void*) {
+            const auto fileSize = VirtualFileSystem::Get().FileSize(filepath);
+            if (!fileSize || *fileSize > std::numeric_limits<size_t>::max()) {
+                if (err) *err = "VFS file unavailable or too large: " + filepath;
+                return false;
+            }
+            *size = static_cast<size_t>(*fileSize);
+            return true;
+        };
+
+        // Pass paths through to the VFS; loading never writes assets.
+        fsCallbacks.ExpandFilePath = [](const std::string& path, void*) -> std::string { return path; };
+        fsCallbacks.WriteWholeFile = [](std::string*, const std::string&, const std::vector<unsigned char>&, void*) -> bool { return false; };
+
+        if (!loader.SetFsCallbacks(std::move(fsCallbacks), &error)) return false;
+        loader.SetImageLoader(imageLoader, nullptr);
+        return binary ? loader.LoadBinaryFromFile(&model, &error, &warnings, path)
+                      : loader.LoadASCIIFromFile(&model, &error, &warnings, path);
+    }
+
     bool AssetLoader::loadGLTF(IRenderer* renderer, const std::string& rawFilePath, Scene* scene,
         GltfOrientation orientation, const std::vector<CBaseEntity*>* restoreEntities, MaterialRequest* materialOnly) {
         if (!scene && !materialOnly) return false;
@@ -348,44 +445,8 @@ namespace Crescendo {
         const std::string& filePath = canonicalFilePath;
 
         tinygltf::Model model;
-        tinygltf::TinyGLTF loader;
         std::string err, warn;
-
-        // --- OVERRIDE TINYGLTF FILESYSTEM TO ROUTE THROUGH VFS ---
-        tinygltf::FsCallbacks fsCallbacks{};
-        
-        fsCallbacks.ReadWholeFile = [](std::vector<unsigned char>* out, std::string* err, const std::string& filepath, void*) -> bool {
-            std::vector<char> data = VirtualFileSystem::Get().ReadFile(filepath);
-            if (data.empty()) {
-                if (err) *err = "File not found in VFS: " + filepath;
-                return false;
-            }
-            out->assign(data.begin(), data.end());
-            return true;
-        };
-        
-        fsCallbacks.FileExists = [](const std::string& filepath, void*) {
-            return VirtualFileSystem::Get().FileSize(filepath).has_value();
-        };
-        fsCallbacks.GetFileSizeInBytes = [](size_t* size, std::string* error, const std::string& filepath, void*) {
-            const auto fileSize = VirtualFileSystem::Get().FileSize(filepath);
-            if (!fileSize || *fileSize > std::numeric_limits<size_t>::max()) {
-                if (error) *error = "VFS file unavailable or too large: " + filepath;
-                return false;
-            }
-            *size = static_cast<size_t>(*fileSize);
-            return true;
-        };
-
-        // Pass-through for paths, disable writing for runtime engine
-        fsCallbacks.ExpandFilePath = [](const std::string& path, void*) -> std::string { return path; };
-        fsCallbacks.WriteWholeFile = [](std::string*, const std::string&, const std::vector<unsigned char>&, void*) -> bool { return false; };
-        
-        if (!loader.SetFsCallbacks(std::move(fsCallbacks), &err)) {
-            std::cerr << "[GLTF Error] " << err << '\n';
-            return false;
-        }
-        loader.SetImageLoader([](tinygltf::Image* image, int index, std::string* error,
+        const auto loadImage = [](tinygltf::Image* image, int index, std::string* error,
             std::string* warning, int width, int height, const unsigned char* bytes, int size, void*) {
             constexpr unsigned char ktx2Magic[] = {0xAB, 'K', 'T', 'X', ' ', '2', '0', 0xBB, 0x0D, 0x0A, 0x1A, 0x0A};
             const auto& uri = image->uri;
@@ -401,15 +462,10 @@ namespace Crescendo {
                 return true;
             }
             return tinygltf::LoadImageData(image, index, error, warning, width, height, bytes, size, nullptr);
-        }, nullptr);
+        };
 
-        // Because of our callback override, LoadBinaryFromFile will seamlessly 
-        // pull the bytes from Emscripten MEMFS or your desktop .pak!
-        bool ret = (filePath.find(".glb") != std::string::npos) ? 
-                   loader.LoadBinaryFromFile(&model, &err, &warn, filePath) : 
-                   loader.LoadASCIIFromFile(&model, &err, &warn, filePath);
-
-        if (!ret) {
+        const bool binary = filePath.size() >= 4 && filePath.compare(filePath.size() - 4, 4, ".glb") == 0;
+        if (!Gltf::LoadDocument(model, filePath, binary, loadImage, err, warn)) {
             std::cerr << "[GLTF Error] " << filePath << ": " << err << '\n';
             return false;
         }
@@ -427,7 +483,14 @@ namespace Crescendo {
             const auto& primitives = model.meshes[source.mesh].primitives;
             if (static_cast<size_t>(source.primitive) >= primitives.size()) return false;
             materialIndexToLoad = primitives[source.primitive].material;
-            if (materialIndexToLoad < 0) return true; // No source material.
+            if (materialIndexToLoad < 0) {
+                if (materialOnly->materialOutput) {
+                    materialOnly->materialOutput->alphaMode = CBaseEntity::AlphaMode::Opaque;
+                    materialOnly->materialOutput->alpha = 1.0f;
+                    materialOnly->materialOutput->gltfOptics = true;
+                }
+                return true;
+            }
             if (static_cast<size_t>(materialIndexToLoad) >= model.materials.size()) return false;
         }
 
@@ -446,11 +509,12 @@ namespace Crescendo {
 #else
         auto& backend = *static_cast<RenderingServer*>(renderer);
         bool requiredBasisFailed = false;
-        auto acquireImage = [&](int index, MaterialTextureRole role, bool basis) -> int {
+        auto acquireImage = [&](int index, MaterialTextureRole role, bool basis, uint8_t minAlpha) -> int {
             if (index < 0 || static_cast<size_t>(index) >= model.images.size()) return 0;
             auto& image = model.images[index];
             if (image.as_is != basis) return 0;
-            const auto* suffix = role == MaterialTextureRole::Color ? "#srgb"
+            const std::string suffix = minAlpha ? "#srgb-mask-" + std::to_string(minAlpha)
+                : role == MaterialTextureRole::Color ? "#srgb"
                 : role == MaterialTextureRole::Normal && !basis ? "#normal" : "#linear";
                 const auto key = image.uri.empty()
                     ? assetCacheKey(filePath, "image/" + std::to_string(index) + suffix)
@@ -472,7 +536,7 @@ namespace Crescendo {
 
             if (image.component != 4 || image.image.empty()) return 0;
             if (image.bits == 8) {
-                return backend.registerTexture(key, backend.uploadMaterialTexture(image.image.data(), image.width, image.height, role));
+                return backend.registerTexture(key, backend.uploadMaterialTexture(image.image.data(), image.width, image.height, role, minAlpha));
             }
             if (image.bits == 16) {
                 std::vector<unsigned char> rgba(image.image.size() / sizeof(uint16_t));
@@ -481,12 +545,12 @@ namespace Crescendo {
                     std::memcpy(&sample, &image.image[i * sizeof(sample)], sizeof(sample));
                     rgba[i] = static_cast<unsigned char>((sample + 128u) / 257u);
                 }
-                return backend.registerTexture(key, backend.uploadMaterialTexture(rgba.data(), image.width, image.height, role));
+                return backend.registerTexture(key, backend.uploadMaterialTexture(rgba.data(), image.width, image.height, role, minAlpha));
             }
             return 0;
         };
 
-        auto acquireTexture = [&](int index, int uvSet, MaterialTextureRole role) -> int {
+        auto acquireTexture = [&](int index, int uvSet, MaterialTextureRole role, uint8_t minAlpha = 0) -> int {
             if (index < 0 || static_cast<size_t>(index) >= model.textures.size()) return 0;
             if (uvSet != 0 && uvSet != 1) {
                 std::cerr << "[GLTF] " << filePath << ": texture " << index << " needs unsupported TEXCOORD_" << uvSet << '\n';
@@ -495,7 +559,7 @@ namespace Crescendo {
             const auto& texture = model.textures[index];
             const auto basis = texture.extensions.find(basisExtension);
             if (basis != texture.extensions.end()) {
-                const int id = acquireImage(materialIndex(basis->second, "source"), role, true);
+                const int id = acquireImage(materialIndex(basis->second, "source"), role, true, 0);
                 if (id) return id;
                 std::cerr << "[GLTF] " << filePath << ": could not load KHR_texture_basisu source for texture "
                     << index << (basisRequired ? " (required)\n" : "; trying core source\n");
@@ -504,7 +568,7 @@ namespace Crescendo {
                     return 0;
                 }
             }
-            return acquireImage(texture.source, role, false);
+            return acquireImage(texture.source, role, false, minAlpha);
         };
 
         auto loadTextures = [&](const tinygltf::Material& material, MaterialTextures& textures) {
@@ -512,7 +576,18 @@ namespace Crescendo {
             const auto& mr = material.pbrMetallicRoughness.metallicRoughnessTexture;
             const auto& normal = material.normalTexture;
             const auto& occlusion = material.occlusionTexture;
-            textures.baseColor = acquireTexture(color.index, color.texCoord, MaterialTextureRole::Color);
+            const float factor = static_cast<float>(material.pbrMetallicRoughness.baseColorFactor[3]);
+            const float cutoff = static_cast<float>(material.alphaCutoff);
+            uint8_t minAlpha = 0;
+            if (material.alphaMode == "MASK" && cutoff > 0.0f && cutoff <= factor && std::isfinite(factor)) {
+                // Match the alpha test at RGBA8 precision for fully opaque vertex alpha.
+                const auto alphaAt = [factor](int value) { return (value / 255.0f) * factor; };
+                int first = static_cast<int>(255.0f * (cutoff / factor));
+                if (alphaAt(first) < cutoff) ++first;
+                else if (first > 1 && alphaAt(first - 1) >= cutoff) --first;
+                minAlpha = static_cast<uint8_t>(first);
+            }
+            textures.baseColor = acquireTexture(color.index, color.texCoord, MaterialTextureRole::Color, minAlpha);
             textures.normal = acquireTexture(normal.index, normal.texCoord, MaterialTextureRole::Normal);
             textures.metallicRoughness = acquireTexture(mr.index, mr.texCoord, MaterialTextureRole::Data);
             textures.occlusion = acquireTexture(occlusion.index, occlusion.texCoord, MaterialTextureRole::Data);
@@ -526,9 +601,27 @@ namespace Crescendo {
 
         if (materialOnly) {
             MaterialTextures textures;
-            loadTextures(model.materials[materialIndexToLoad], textures);
+            const auto& sourceMaterial = model.materials[materialIndexToLoad];
+            loadTextures(sourceMaterial, textures);
             materialOnly->ids = {textures.baseColor, textures.normal, textures.metallicRoughness, textures.occlusion,
                 textures.emissive, textures.transmission, textures.thickness};
+            if (materialOnly->materialOutput) {
+                auto& out = *materialOnly->materialOutput;
+                out.modelIndex = -1;
+                out.modelPath = filePath;
+                out.modelMesh = materialOnly->source.mesh;
+                out.modelPrimitive = materialOnly->source.primitive;
+                applyMaterialFactors(out, sourceMaterial);
+                out.textureID = textures.baseColor;
+                out.normalTextureID = textures.normal;
+                out.normalStrength = textures.normal ? static_cast<float>(sourceMaterial.normalTexture.scale) : 0.0f;
+                out.ormTextureID = textures.metallicRoughness;
+                out.occlusionTextureID = textures.occlusion;
+                out.occlusionStrength = static_cast<float>(sourceMaterial.occlusionTexture.strength);
+                out.transmissionTextureID = textures.transmission;
+                out.thicknessTextureID = textures.thickness;
+                out.emissiveTextureID = textures.emissive;
+            }
             return !requiredBasisFailed;
         }
         materialTextures.resize(model.materials.size());

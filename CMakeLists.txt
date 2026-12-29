@@ -417,6 +417,12 @@ if (NOT EMSCRIPTEN)
     target_link_libraries(CrescendoPlayer PRIVATE Crescendo::Core)
     set_target_properties(CrescendoPlayer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
     add_dependencies(CrescendoPlayer SpectraResources)
+
+    add_executable(CrescendoGrove src/tools/CrescendoGrove.cpp)
+    target_link_libraries(CrescendoGrove PRIVATE Crescendo::Core)
+    target_include_directories(CrescendoGrove PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    set_target_properties(CrescendoGrove PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+
     # [ LEMUR - STANDALONE TAG EDITOR ]
     # Lemur keeps its independent SDL_Renderer ImGui backend.
     if (CRESCENDO_BUILD_LEMUR)
@@ -594,7 +600,7 @@ if (NOT EMSCRIPTEN)
                 RENAME "io.github.blackospreydigital.Crescendo.png")
         endif()
     endif()
-    install(TARGETS CrescendoPlayer RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+    install(TARGETS CrescendoPlayer CrescendoGrove RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
     # Installed native hosts resolve engine:// relative to their executable directory.
     install(FILES ${CRESCENDO_RUNTIME_SHADER_OUTPUTS}
         DESTINATION "${CMAKE_INSTALL_BINDIR}/shaders"
@@ -614,6 +620,13 @@ if (NOT EMSCRIPTEN)
         "${CMAKE_CURRENT_SOURCE_DIR}/docs/SDK_DISTRIBUTION.md"
         "${CMAKE_CURRENT_SOURCE_DIR}/docs/flux.md"
         "${CMAKE_CURRENT_SOURCE_DIR}/docs/billboards.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/grove.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/grove-tree-assets.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/grove-vegetation.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/grove-scatter.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/grove-wind-lod.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/grove-impostors-streaming.md"
+        "${CMAKE_CURRENT_SOURCE_DIR}/docs/grove-forest-editor.md"
         "${CMAKE_CURRENT_SOURCE_DIR}/docs/vfx-assets.md"
         DESTINATION "${CRESCENDO_INSTALL_DOC_DIR}"
     )
