@@ -245,24 +245,36 @@ private:
     std::vector<ProceduralMeshData> batches;
     ProceduralLodData output;
     std::map<std::string, Bounds> groupBounds;
+    std::map<std::string, ProceduralGroupStats> groupStats;
     std::set<std::string> activeGroups;
     std::map<std::string, LoadedMeshSource> meshCache;
     std::string failure;
     std::vector<std::string> warnings;
     uint32_t generatedInstances = 0;
     uint32_t generatedDepth = 0;
+    uint32_t generatedBranchInstances = 0;
+    uint32_t generatedFoliageCards = 0;
 
     bool Fail(std::string message) {
         if (failure.empty()) failure = std::move(message);
         return false;
     }
 
-    bool AddInstance(const std::string& groupId) {
+    bool AddInstance(const ProceduralGroup& group, bool foliageCard = false) {
         if (generatedInstances >= maxInstances) {
             return Fail("generation exceeds max_instances budget (" + std::to_string(maxInstances) + ")");
         }
         ++generatedInstances;
-        activeGroups.insert(groupId);
+        activeGroups.insert(group.id);
+        auto& stats = groupStats[group.id];
+        ++stats.instances;
+        if (foliageCard) {
+            ++stats.foliageCards;
+            ++generatedFoliageCards;
+        } else if (group.kind == ProceduralGroupKind::Trunk || group.kind == ProceduralGroupKind::Branch ||
+                   group.kind == ProceduralGroupKind::Twig || group.kind == ProceduralGroupKind::Root) {
+            ++generatedBranchInstances;
+        }
         return true;
     }
 
@@ -283,9 +295,27 @@ private:
         if (it == materialIndex.end()) return Fail("unknown material '" + material + "'");
         auto& target = batches[it->second];
         const uint32_t base = static_cast<uint32_t>(target.vertices.size());
+        const uint32_t firstIndex = static_cast<uint32_t>(target.indices.size());
         target.vertices.insert(target.vertices.end(), vertices.begin(), vertices.end());
         target.indices.reserve(target.indices.size() + indices.size());
         for (const uint32_t index : indices) target.indices.push_back(base + index);
+        if (!target.groupRanges.empty()) {
+            auto& last = target.groupRanges.back();
+            if (last.group == groupId && last.firstIndex + last.indexCount == firstIndex &&
+                last.baseVertex + last.vertexCount == base) {
+                last.indexCount += static_cast<uint32_t>(indices.size());
+                last.vertexCount += static_cast<uint32_t>(vertices.size());
+            } else {
+                target.groupRanges.push_back({groupId, firstIndex, static_cast<uint32_t>(indices.size()),
+                                              base, static_cast<uint32_t>(vertices.size())});
+            }
+        } else {
+            target.groupRanges.push_back({groupId, firstIndex, static_cast<uint32_t>(indices.size()),
+                                          base, static_cast<uint32_t>(vertices.size())});
+        }
+        auto& stats = groupStats[groupId];
+        stats.vertices += vertices.size();
+        stats.triangles += indices.size() / 3;
         auto boundsIt = groupBounds.emplace(groupId, EmptyBounds()).first;
         for (const auto& vertex : vertices) {
             output.bounds = ExpandBounds(output.bounds, vertex.position);
@@ -494,7 +524,7 @@ private:
         Rng lengthRng(Mix(instanceSeed ^ 0x4a9e2c3bULL));
         const double length = lengthRng.Range(group.length.min, group.length.max) * totalScale;
         if (!(length > 1e-5)) return;
-        if (!AddInstance(group.id)) return;
+        if (!AddInstance(group)) return;
         const auto samples = BuildStemSamples(group, anchor, instanceSeed, totalScale, length);
         if (!EmitStemMesh(group, samples, length, totalScale)) return;
 
@@ -636,7 +666,7 @@ private:
         vertices.reserve(candidates.size() * 4);
         indices.reserve(candidates.size() * 6);
         for (const auto& candidate : candidates) {
-            if (!AddInstance(group.id)) return;
+            if (!AddInstance(group, true)) return;
             const StemSample parent = SampleStem(parentSamples, candidate.t);
             const double azimuth = glm::radians(candidate.azimuthDeg);
             const double scale = parentScale * candidate.scale;
@@ -755,7 +785,7 @@ private:
         if (!failure.empty()) return;
         const LoadedMeshSource* loaded = LoadMeshAsset(group, seed);
         if (!loaded) return;
-        if (!AddInstance(group.id)) return;
+        if (!AddInstance(group)) return;
         const Bounds& bounds = loaded->bounds;
         const glm::dvec3 center = (glm::dvec3(bounds.min) + glm::dvec3(bounds.max)) * 0.5;
         glm::dvec3 pivotShift(0.0);
@@ -832,7 +862,10 @@ private:
         output.stats.groups = static_cast<uint32_t>(activeGroups.size());
         output.stats.instances = generatedInstances;
         output.stats.maxDepth = generatedDepth;
+        output.stats.branchInstances = generatedBranchInstances;
+        output.stats.foliageCards = generatedFoliageCards;
         output.groupBounds.clear();
+        output.groupStats = groupStats;
         output.groupBounds = groupBounds;
         output.groupBounds[tree->id] = output.bounds;
         float maxWind = 0.0f;

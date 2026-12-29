@@ -156,16 +156,36 @@ struct ProceduralTreeDefinitionResult {
     explicit operator bool() const { return definition.has_value(); }
 };
 
+// CPU-side draw range attribution for editor previews/selection. Runtime compile
+// paths only consume vertices/indices, so compiled .tree/GLB formats are unchanged.
+struct ProceduralGroupRange {
+    std::string group;
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    uint32_t baseVertex = 0;
+    uint32_t vertexCount = 0;
+};
+
 struct ProceduralMeshData {
     std::string material;
     std::vector<MeshVertex> vertices;
     std::vector<uint32_t> indices;
+    std::vector<ProceduralGroupRange> groupRanges;
+};
+
+struct ProceduralGroupStats {
+    uint32_t instances = 0;
+    uint32_t foliageCards = 0;
+    std::size_t vertices = 0;
+    std::size_t triangles = 0;
 };
 
 struct ProceduralStats {
     uint32_t groups = 0;
     uint32_t instances = 0;
     uint32_t maxDepth = 0;
+    uint32_t branchInstances = 0;
+    uint32_t foliageCards = 0;
     std::size_t vertices = 0;
     std::size_t indices = 0;
     std::size_t triangles = 0;
@@ -176,6 +196,7 @@ struct ProceduralLodData {
     float maxWindWeight = 0.0f;
     std::vector<ProceduralMeshData> meshes;
     std::map<std::string, Bounds> groupBounds;
+    std::map<std::string, ProceduralGroupStats> groupStats;
     ProceduralStats stats;
 };
 

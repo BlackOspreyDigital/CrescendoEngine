@@ -8016,6 +8016,12 @@ namespace Crescendo {
         stats.retiredProjectResources = projectRetirements.size();
         stats.groveSpecies = groveSpeciesCache.size();
         for (const auto& [key, species] : groveSpeciesCache) stats.groveMeshes += species.meshes.size();
+        if (grovePreview) {
+            stats.grovePreview = true;
+            stats.grovePreviewWidth = grovePreview->requestedWidth;
+            stats.grovePreviewHeight = grovePreview->requestedHeight;
+            stats.grovePreviewResizes = grovePreview->resizeCount;
+        }
         stats.materialSphere = materialSphere != nullptr;
         stats.materialTexturePreview = materialTexturePreview != nullptr;
         stats.skyDefault = skyIsDefault;

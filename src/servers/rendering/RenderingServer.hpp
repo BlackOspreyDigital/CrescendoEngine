@@ -49,6 +49,22 @@ namespace Crescendo {
     class NativePresentation;
     struct MaterialSphereState;
     struct GrovePreviewState;
+
+    // Editor-only Grove preview controls. Geometry uploads remain keyed by the
+    // content hash; these fields only affect rendering and are never serialized
+    // into runtime species assets.
+    struct GrovePreviewRenderOptions {
+        uint32_t width = 512;
+        uint32_t height = 512;
+        bool wireframe = false;
+        bool shadedWireframe = false;
+        bool showGrid = false;
+        glm::vec3 background{0.10f, 0.12f, 0.15f};
+        glm::vec3 lightDirection{0.45f, -0.35f, 0.82f};
+        float windTime = 0.0f;
+        float windStrength = 0.0f;
+        std::string highlightGroup;
+    };
     struct AuxiliaryViewState;
     struct AuxiliaryViewStateDeleter {
         void operator()(AuxiliaryViewState*) const noexcept;
@@ -431,6 +447,9 @@ namespace Crescendo {
         VkDescriptorSet requestGroveTreePreview(uint64_t contentHash, const Grove::ProceduralLodData* lod,
             const std::vector<Grove::ProceduralMaterial>* materials, float yaw, float pitch, float distance,
             const glm::vec3& target, bool wireframe);
+        VkDescriptorSet requestGroveTreePreview(uint64_t contentHash, const Grove::ProceduralLodData* lod,
+            const std::vector<Grove::ProceduralMaterial>* materials, float yaw, float pitch, float distance,
+            const glm::vec3& target, const GrovePreviewRenderOptions& options);
         struct ProjectResourceStats {
             std::size_t textureBankEntries = 0;
             std::size_t textureMapEntries = 0;
@@ -446,6 +465,10 @@ namespace Crescendo {
             std::size_t retiredProjectResources = 0;
             std::size_t groveSpecies = 0;
             std::size_t groveMeshes = 0;
+            bool grovePreview = false;
+            uint32_t grovePreviewWidth = 0;
+            uint32_t grovePreviewHeight = 0;
+            uint64_t grovePreviewResizes = 0;
             bool materialSphere = false;
             bool materialTexturePreview = false;
             bool skyDefault = false;

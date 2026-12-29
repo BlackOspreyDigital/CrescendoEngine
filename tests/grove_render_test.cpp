@@ -253,12 +253,113 @@ int main() {
     Expect(previewDescriptor2 != VK_NULL_HANDLE, "Grove preview did not keep a display texture across frames");
     engine.Render();
 
+    // Dynamic preview size, shading modes, grid, wind, lighting/background and
+    // group-highlight provenance, including bounded reallocation and retirement.
+    std::string highlightGroup;
+    for (const auto& mesh : previewLod.meshes) {
+        if (!mesh.groupRanges.empty()) {
+            highlightGroup = mesh.groupRanges.front().group;
+            break;
+        }
+    }
+    Expect(!highlightGroup.empty(), "procedural preview geometry has no group provenance to highlight");
+    GrovePreviewRenderOptions previewOptions;
+    previewOptions.width = 320;
+    previewOptions.height = 180;
+    previewOptions.wireframe = true;
+    previewOptions.shadedWireframe = true;
+    previewOptions.showGrid = true;
+    previewOptions.background = {0.18f, 0.22f, 0.28f};
+    previewOptions.lightDirection = {0.2f, -0.6f, 0.7f};
+    previewOptions.windTime = 1.25f;
+    previewOptions.windStrength = 1.0f;
+    previewOptions.highlightGroup = highlightGroup;
+    const auto sizedDescriptor = renderer->requestGroveTreePreview(
+        3, &previewLod, &previewDefinition.materials, 0.8f, 0.3f, 14.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    Expect(sizedDescriptor != VK_NULL_HANDLE, "dynamic Grove preview did not allocate a display texture");
+    engine.Render();
+    auto previewResources = renderer->GetProjectResourceStats();
+    Expect(previewResources.grovePreview && previewResources.grovePreviewWidth == 320 &&
+           previewResources.grovePreviewHeight == 180 && previewResources.grovePreviewResizes >= 1,
+           "Grove preview did not resize to the requested panel dimensions");
+
+    previewOptions.width = 640;
+    previewOptions.height = 360;
+    previewOptions.wireframe = false;
+    previewOptions.shadedWireframe = false;
+    previewOptions.showGrid = false;
+    previewOptions.windStrength = 0.0f;
+    previewOptions.highlightGroup.clear();
+    const auto resizedDescriptor = renderer->requestGroveTreePreview(
+        3, &previewLod, &previewDefinition.materials, 0.8f, 0.3f, 14.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    Expect(resizedDescriptor != VK_NULL_HANDLE, "resized Grove preview did not allocate a display texture");
+    engine.Render();
+    previewResources = renderer->GetProjectResourceStats();
+    Expect(previewResources.grovePreviewWidth == 640 && previewResources.grovePreviewHeight == 360 &&
+           previewResources.grovePreviewResizes >= 2,
+           "Grove preview resize did not replace render targets frame-safely");
+
+    // Oversized requests clamp to the bounded allocation limit while preserving aspect.
+    previewOptions.width = 8192;
+    previewOptions.height = 4096;
+    previewOptions.wireframe = true;
+    previewOptions.shadedWireframe = false;
+    previewOptions.showGrid = true;
+    renderer->requestGroveTreePreview(
+        3, &previewLod, &previewDefinition.materials, 0.8f, 0.3f, 14.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    engine.Render();
+    previewResources = renderer->GetProjectResourceStats();
+    Expect(previewResources.grovePreviewWidth == 2048 && previewResources.grovePreviewHeight == 1024,
+           "oversized Grove preview request was not clamped to the resource bound");
+
+    // Cycle sizes/content while the preview stays open; each frame retires its old image safely.
+    for (int iteration = 0; iteration < 4; ++iteration) {
+        previewOptions.width = (iteration % 2 == 0) ? 256u : 480u;
+        previewOptions.height = (iteration % 2 == 0) ? 144u : 270u;
+        previewOptions.wireframe = iteration % 2 != 0;
+        previewOptions.shadedWireframe = iteration % 2 != 0;
+        previewOptions.showGrid = iteration % 2 == 0;
+        previewOptions.highlightGroup = iteration % 2 == 0 ? highlightGroup : std::string{};
+        const auto cycleDescriptor = renderer->requestGroveTreePreview(
+            static_cast<uint64_t>(4 + iteration), &previewLod, &previewDefinition.materials,
+            0.65f + 0.1f * static_cast<float>(iteration), 0.22f, 12.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+        Expect(cycleDescriptor != VK_NULL_HANDLE, "Grove preview size/content cycle lost its display texture");
+        engine.Render();
+    }
+    previewResources = renderer->GetProjectResourceStats();
+    Expect(previewResources.grovePreview && previewResources.grovePreviewWidth == 480 &&
+           previewResources.grovePreviewHeight == 270 && previewResources.grovePreviewResizes >= 5,
+           "Grove preview did not keep the final resized dimensions");
+
     engine.CloseProject();
     const auto resources = renderer->GetProjectResourceStats();
     Expect(resources.groveSpecies == 0 && resources.groveMeshes == 0,
            "project close did not release Grove GPU resources");
+    Expect(!resources.grovePreview, "project close did not release Grove preview GPU resources");
     Expect(engine.scene.GroveCollisionBodyCount() == 0,
            "project close did not release Grove static trunk collision bodies");
+
+    // Reopen the project and recreate the preview to verify repeated open/close lifecycles.
+    Expect(engine.OpenProject((project / "scene.json").string(), project.string()),
+           "Grove render project did not reopen after preview release");
+    previewOptions.width = 256;
+    previewOptions.height = 144;
+    previewOptions.wireframe = false;
+    previewOptions.shadedWireframe = false;
+    previewOptions.showGrid = true;
+    previewOptions.windStrength = 0.35f;
+    previewOptions.windTime = 2.0f;
+    previewOptions.highlightGroup = highlightGroup;
+    const auto reopenedDescriptor = renderer->requestGroveTreePreview(
+        99, &previewLod, &previewDefinition.materials, 0.7f, 0.25f, 13.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    Expect(reopenedDescriptor != VK_NULL_HANDLE,
+           "Grove preview did not recreate cleanly after project reopen");
+    engine.Render();
+    previewResources = renderer->GetProjectResourceStats();
+    Expect(previewResources.grovePreview && previewResources.grovePreviewWidth == 256 &&
+           previewResources.grovePreviewHeight == 144,
+           "reopened Grove preview did not restore its render targets");
+    engine.CloseProject();
     engine.Shutdown();
     std::error_code ignored;
     fs::remove(impostorPng, ignored);
