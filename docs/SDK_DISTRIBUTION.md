@@ -105,7 +105,7 @@ Do not run independent CMake invocations concurrently against the same build dir
 
 For native CPU effects, use `<crescendo/Flux.hpp>` from `Crescendo::Core`. The [Flux guide](flux.md) covers standalone use and the Engine-owned project session integration. Versioned authoring data and the renderer/material binding workflow use `<crescendo/FluxAsset.hpp>`, documented in the [`.vfx` asset guide](vfx-assets.md).
 
-For native vegetation preparation, use `<crescendo/Grove.hpp>` from `Crescendo::Core` or the installed `CrescendoGrove` tool. The [`.tree` guide](grove-tree-assets.md) covers validation, deterministic preparation, and preview scene export. For scene placements, cells, culling and LOD selection, use `<crescendo/GroveVegetation.hpp>` and the [Grove vegetation rendering guide](grove-vegetation.md).
+For native vegetation preparation, use `<crescendo/Grove.hpp>` from `Crescendo::Core` or the installed `CrescendoGrove` tool. The [`.tree` guide](grove-tree-assets.md) covers validation, deterministic preparation, and preview scene export. For procedural tree authoring, use `<crescendo/GroveProcedural.hpp>` from `Crescendo::Core` and the `CrescendoGrove --preset` / `--compile` workflows; the [procedural authoring guide](grove-procedural-authoring.md) covers `.gtree` validation, deterministic generation, presets, runtime compilation, imported-mesh attachments and impostors. For scene placements, cells, culling and LOD selection, use `<crescendo/GroveVegetation.hpp>` and the [Grove vegetation rendering guide](grove-vegetation.md).
 
 ## Native auxiliary scene view
 

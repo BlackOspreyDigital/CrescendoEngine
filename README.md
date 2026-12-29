@@ -6,9 +6,10 @@ Crescendo brings native gameplay development, world authoring, and asset process
 
 ## What you can build with it
 
-- **Render native 3D scenes.** The Vulkan backend combines forward HDR material shading with deferred screen-space reflections, cascaded sun shadows, local lights and ambient probes, procedural skies, and layered transparency.
-- **Author worlds in Spectra.** Import glTF/GLB, edit scene entities and material presets, lay out roads, sculpt and paint tiled terrain, and play-test in the editor.
+- **Render native 3D scenes.** The Vulkan backend combines forward HDR material shading with deferred screen-space reflections, cascaded sun shadows, local lights and ambient probes, procedural skies, layered transparency, and a native auxiliary scene view for HUD-only mirrors and secondary cameras.
+- **Author worlds in Spectra.** Import glTF/GLB, edit scene entities and material presets, lay out roads, sculpt and paint tiled terrain, author procedural Grove trees with a live preview, and play-test in the editor.
 - **Build gameplay in C++.** Link a project-owned host to the SDK and provide a `ProjectSession`. Use the engine's Jolt physics and miniaudio services or opt into managing your own simulation through the session policy.
+- **Author procedural vegetation.** Build editable `.gtree` tree definitions, generate deterministic variants and LODs, compile runtime `.tree`/GLB species and impostor atlases, and inspect them in the native Spectra preview.
 - **Process project assets.** Import common material images, inspect generated mips, use native KTX2 textures, and package `data/` and `tags/` as a PAK. The PAK is a content archive, not a standalone game distribution.
 
 ## SDK architecture
@@ -23,6 +24,7 @@ Crescendo brings native gameplay development, world authoring, and asset process
 | **SpectraLauncher** | Independent project browser, template generator, and Debug/Release CMake build launcher. |
 | **CrescendoPlayer** | Native source-tree target for running a scene without the editor. It does not load project C++ sessions and is not in the first preview archive. |
 | **Lemur** | Prototype standalone JSON tag editor. |
+| **CrescendoGrove** | Command-line Grove tool for `.tree` validation, preparation, preview and impostor export, plus `.gtree` preset generation and runtime compilation. |
 | **CrescendoPacker** | Command-line content archiver with optional texture cooking. |
 
 ## Engineering and validation
@@ -38,7 +40,7 @@ Crescendo uses regression tests for resource paths, project generation, launch o
 
 ## Documentation
 
-[Documentation index](docs/index.md) · [Rendering](docs/rendering.md) · [Spectra editor](docs/spectra.md) · [Asset pipeline](docs/assets.md) · [SDK distribution and CMake](docs/SDK_DISTRIBUTION.md)
+[Documentation index](docs/index.md) · [Rendering](docs/rendering.md) · [Spectra editor](docs/spectra.md) · [Grove procedural trees](docs/grove-procedural-authoring.md) · [Asset pipeline](docs/assets.md) · [SDK distribution and CMake](docs/SDK_DISTRIBUTION.md)
 
 ## Development status
 

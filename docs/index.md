@@ -17,6 +17,9 @@ Crescendo is a native-first C++17 game engine and world-authoring SDK. These pag
 | [Grove forest editor and GPU culling](grove-forest-editor.md) | GPU-driven instance culling, async scatter workers, expanded Spectra forest editing and Turismo validation. |
 | [Grove Phase 8 validation](grove-phase8-validation.md) | Coalesced GPU cull dispatches, selection caching, impostor angular blending, 1k–100k parity benchmarks and screenshots. |
 | [Grove Phase 9 validation](grove-phase9-validation.md) | Enabled toggle, road-edge bands and clustered density, Turismo placeholder library, vegetation scene, gameplay captures and density benchmarks. |
+| [Grove procedural tree authoring](grove-procedural-authoring.md) | Editable `.gtree` definitions, deterministic generation, starter presets, runtime `.tree`/GLB/impostor compilation, imported-mesh attachments and CLI workflows. |
+| [Grove Phase 10 validation](grove-phase10-validation.md) | Spectra tree editor workflow, Vulkan preview validation, Turismo procedural species and showcase scenes, SDK coverage and limits. |
+| [Native auxiliary scene view](SDK_DISTRIBUTION.md#native-auxiliary-scene-view) | HUD-only native secondary render API, entity exclusion, PSX display sampling and lifecycle limits. |
 | [Runtime and project integration](runtime.md) | Project manifests, launch modes, external C++ sessions, lifecycle, and VFS namespaces. |
 | [SDK distribution and CMake](SDK_DISTRIBUTION.md) | Dependencies, install layout, CMake exports, host builds, and runtime resource staging. |
 | [Engineering and validation](engineering.md) | Capability and evidence inventory, regression commands, and current gaps. |
