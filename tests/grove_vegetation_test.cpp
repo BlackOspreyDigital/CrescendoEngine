@@ -169,6 +169,10 @@ void CheckScreenSpaceAndBatchInsertion() {
     stiff.windStiffness = 1.5f;
     Require(HashPreparedSpecies(MakeSpecies()) != HashPreparedSpecies(stiff),
             "prepared hash ignored species wind stiffness");
+    auto noShadow = MakeSpecies();
+    noShadow.castShadows = false;
+    Require(HashPreparedSpecies(MakeSpecies()) != HashPreparedSpecies(noShadow),
+            "prepared hash ignored species shadow-casting flag");
 
     std::vector<Placement> batch;
     batch.push_back({"small", "tree.tree", 0, {30.0, 0.0, 0.0}, 0.0f, 1.0f, {1, 1, 1, 1}});
@@ -208,6 +212,28 @@ void CheckScreenSpaceAndBatchInsertion() {
         if (ref.placement == 0) movedSpecies = ref.species;
     }
     Require(movedSpecies == 1, "selection species cache was not invalidated by a placement species update");
+
+    Vegetation unshadowed;
+    unshadowed.settings.cellSize = 1000.0;
+    Require(unshadowed.AddSpecies("tree.tree", noShadow, &error), error);
+    Require(unshadowed.AddPlacement({"noshadow", "tree.tree", 0, {0, 0, 0}, 0.0f, 1.0f, {1, 1, 1, 1}},
+                                    &error), error);
+    CullSettings shadowConfig;
+    shadowConfig.lodDistances = {20.0, 60.0};
+    shadowConfig.maxDistance = 100.0;
+    shadowConfig.shadowDistance = 100.0;
+    shadowConfig.castShadows = true;
+    const auto noShadowSelection = unshadowed.Select(ViewAt({0.0, 0.0, 0.0}), shadowConfig, nullptr);
+    Require(noShadowSelection.visible.size() == 1 && noShadowSelection.shadow.empty(),
+            "cast_shadows=false species still entered the shadow selection");
+
+    vegetation.settings.enabled = false;
+    const auto disabled = vegetation.Select(ViewAt({0.0, 0.0, 0.0}), config, nullptr);
+    Require(disabled.visible.empty() && disabled.shadow.empty(),
+            "disabled Grove vegetation still returned renderable selection");
+    vegetation.settings.enabled = true;
+    Require(!vegetation.Select(ViewAt({0.0, 0.0, 0.0}), config, nullptr).visible.empty(),
+            "re-enabled Grove vegetation did not resume selection");
 }
 
 void CheckWindAndCrossfade() {

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -189,6 +190,53 @@ double DistanceToSegment2D(glm::dvec2 point, glm::dvec2 a, glm::dvec2 b) {
     return glm::length(point - (a + ab * t));
 }
 
+double NearestRoadEdgeDistance(const ScatterSnapshot& snapshot, glm::dvec2 xy) {
+    double best = std::numeric_limits<double>::infinity();
+    bool hasRoad = false;
+    for (const auto& road : snapshot.roads) {
+        if (road.centers.size() < 2) continue;
+        hasRoad = true;
+        double centerDistance = std::numeric_limits<double>::infinity();
+        for (std::size_t i = 0; i + 1 < road.centers.size(); ++i) {
+            centerDistance = std::min(centerDistance, DistanceToSegment2D(xy, road.centers[i], road.centers[i + 1]));
+        }
+        if (road.closedLoop && road.centers.size() > 2) {
+            centerDistance = std::min(centerDistance,
+                DistanceToSegment2D(xy, road.centers.back(), road.centers.front()));
+        }
+        best = std::min(best, std::max(0.0, centerDistance - road.halfWidth));
+    }
+    return hasRoad ? best : std::numeric_limits<double>::infinity();
+}
+
+bool ExcludedByRoadEdgeBand(const ScatterSnapshot& snapshot, const ScatterRecipe& recipe, glm::dvec2 xy) {
+    if (recipe.minRoadEdgeDistance <= 0.0 && recipe.maxRoadEdgeDistance <= 0.0) return false;
+    if (snapshot.roads.empty()) return false;
+    const double distance = NearestRoadEdgeDistance(snapshot, xy);
+    if (distance < recipe.minRoadEdgeDistance) return true;
+    return recipe.maxRoadEdgeDistance > 0.0 && distance > recipe.maxRoadEdgeDistance;
+}
+
+double DensityWeather(const ScatterRecipe& recipe, double worldX, double worldY) {
+    if (recipe.densityVariation <= 0.0) return 1.0;
+    const double scale = std::max(recipe.clusterScale, 1.0);
+    const double gx = worldX / scale;
+    const double gy = worldY / scale;
+    const int32_t ix = static_cast<int32_t>(std::floor(gx));
+    const int32_t iy = static_cast<int32_t>(std::floor(gy));
+    const double fx = gx - static_cast<double>(ix);
+    const double fy = gy - static_cast<double>(iy);
+    const auto corner = [&](int32_t cx, int32_t cy) {
+        return Unit(HashCell(recipe, cx, cy, 0, 0xD1));
+    };
+    const double smoothX = fx * fx * (3.0 - 2.0 * fx);
+    const double smoothY = fy * fy * (3.0 - 2.0 * fy);
+    const double a = glm::mix(corner(ix, iy), corner(ix + 1, iy), smoothX);
+    const double b = glm::mix(corner(ix, iy + 1), corner(ix + 1, iy + 1), smoothX);
+    const double noise = glm::mix(a, b, smoothY);
+    return 1.0 + recipe.densityVariation * (2.0 * noise - 1.0);
+}
+
 bool ExcludedByRoad(const ScatterSnapshot& snapshot, const ScatterRecipe& recipe, glm::dvec2 xy) {
     for (const auto& road : snapshot.roads) {
         if (road.centers.size() < 2) continue;
@@ -284,13 +332,18 @@ std::pair<std::vector<Placement>, ScatterStats> GenerateCellCandidates(
     std::vector<Placement> result;
     ScatterStats stats;
     if (variantCount == 0) return {result, stats};
-    const double expected = recipe.densityPerHectare * recipe.cellSize * recipe.cellSize / 10000.0;
+    const double baseX = static_cast<double>(x) * recipe.cellSize;
+    const double baseY = static_cast<double>(y) * recipe.cellSize;
+    double expected = recipe.densityPerHectare * recipe.cellSize * recipe.cellSize / 10000.0;
+    if (recipe.densityVariation > 0.0) {
+        expected *= DensityWeather(recipe,
+            baseX + recipe.cellSize * 0.5, baseY + recipe.cellSize * 0.5);
+        expected = std::clamp(expected, 0.0, MaxScatterCandidatesPerCell);
+    }
     const uint64_t base = static_cast<uint64_t>(std::floor(expected));
     const double fraction = expected - static_cast<double>(base);
     uint64_t count = base;
     if (fraction > 0.0 && Unit(HashCell(recipe, x, y, 0, 0xA1)) < fraction) ++count;
-    const double baseX = static_cast<double>(x) * recipe.cellSize;
-    const double baseY = static_cast<double>(y) * recipe.cellSize;
     for (uint32_t index = 0; index < static_cast<uint32_t>(count); ++index) {
         if (cancel && (index & 63u) == 0 && cancel->load(std::memory_order_relaxed)) break;
         ++stats.candidates;
@@ -312,7 +365,7 @@ std::pair<std::vector<Placement>, ScatterStats> GenerateCellCandidates(
             ++stats.rejectedSlope;
             continue;
         }
-        if (ExcludedByRoad(snapshot, recipe, xy)) {
+        if (ExcludedByRoad(snapshot, recipe, xy) || ExcludedByRoadEdgeBand(snapshot, recipe, xy)) {
             ++stats.rejectedRoad;
             continue;
         }
@@ -361,6 +414,18 @@ bool ValidateScatterRecipe(const ScatterRecipe& recipe, std::string* error) {
         !Finite(recipe.roadSafetySetback) || recipe.roadSafetySetback < 0.0 || recipe.roadSafetySetback > 1000.0 ||
         !Finite(recipe.treeRadius) || recipe.treeRadius < 0.0 || recipe.treeRadius > 1000.0)
         return Fail(error, "scatter road clearances and tree radius must be finite and between 0 and 1000 meters");
+    if (!Finite(recipe.minRoadEdgeDistance) || recipe.minRoadEdgeDistance < 0.0 ||
+        !Finite(recipe.maxRoadEdgeDistance) || recipe.maxRoadEdgeDistance < 0.0 ||
+        recipe.minRoadEdgeDistance > 1'000'000.0 || recipe.maxRoadEdgeDistance > 1'000'000.0 ||
+        (recipe.maxRoadEdgeDistance > 0.0 && recipe.minRoadEdgeDistance > recipe.maxRoadEdgeDistance))
+        return Fail(error, "scatter road-edge distance band must be finite, ordered and between 0 and 1000000 meters");
+    if (!Finite(recipe.densityVariation) || recipe.densityVariation < 0.0 || recipe.densityVariation > 1.0 ||
+        !Finite(recipe.clusterScale) || recipe.clusterScale < 1.0 || recipe.clusterScale > 4096.0)
+        return Fail(error, "scatter density variation must be in [0, 1] with cluster scale in [1, 4096] meters");
+    if (recipe.densityVariation > 0.0 &&
+        recipe.densityPerHectare * recipe.cellSize * recipe.cellSize / 10000.0 *
+            (1.0 + recipe.densityVariation) > MaxScatterCandidatesPerCell)
+        return Fail(error, "scatter density variation pushes candidates past the per-cell limit");
     if (!Finite(recipe.scaleMin) || !Finite(recipe.scaleMax) || recipe.scaleMin <= 0.0 ||
         recipe.scaleMax < recipe.scaleMin || recipe.scaleMax > 100.0)
         return Fail(error, "scatter scale range must be positive, finite and ordered up to 100");
@@ -494,6 +559,7 @@ void Vegetation::MarkScatterRoadDirty(const std::vector<glm::dvec2>& centerline,
 }
 
 bool Vegetation::HasDirtyScatter() const {
+    if (!settings.enabled) return false;
     if (scatterRecipes_.empty() && placements_.empty()) return false;
     for (const auto& recipe : scatterRecipes_) {
         const auto found = scatterLayers_.find(recipe.id);
@@ -520,6 +586,26 @@ bool Vegetation::RebuildScatter(const Scene& scene, bool rebuildAll, ScatterStat
 
 bool Vegetation::RebuildScatterInternal(const Scene& scene, bool rebuildAll, ScatterStats* outStats,
                                         std::string* error, const ScatterCandidateMap* precomputed) {
+    if (!settings.enabled) {
+        StopAsyncStreaming();
+        std::vector<Placement> kept;
+        kept.reserve(placements_.size());
+        bool removedGenerated = false;
+        for (auto& placement : placements_) {
+            if (placement.owner.empty()) kept.push_back(std::move(placement));
+            else removedGenerated = true;
+        }
+        placements_ = std::move(kept);
+        scatterLayers_.clear();
+        if (removedGenerated) {
+            cellsValid_ = false;
+            placementBounds_.clear();
+            ++revision_;
+        }
+        lastScatterStats_ = {};
+        if (outStats) *outStats = {};
+        return true;
+    }
     ScatterSnapshot snapshot = BuildScatterSnapshot(scene);
     for (const auto& recipe : scatterRecipes_) {
         if (!ValidateScatterRecipe(recipe, error)) return false;
@@ -906,10 +992,27 @@ bool Vegetation::UpdateStreaming(const Scene& scene, glm::dvec3 cameraPosition, 
 
 bool Vegetation::UpdateStreaming(const Scene& scene, glm::dvec3 cameraPosition, glm::dvec3 cameraVelocity,
                                  StreamingStats* outStats, std::string* error) {
+    struct UpdateTimer {
+        StreamingStats& output;
+        StreamingStats* caller;
+        std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+        ~UpdateTimer() {
+            const double ms = std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - start).count();
+            output.lastUpdateMs = ms;
+            if (caller) caller->lastUpdateMs = ms;
+        }
+    } updateTimer{lastStreamingStats_, outStats};
     if (!std::isfinite(cameraPosition.x) || !std::isfinite(cameraPosition.y) ||
         !std::isfinite(cameraPosition.z)) return Fail(error, "streaming camera position must be finite");
     if (!std::isfinite(cameraVelocity.x) || !std::isfinite(cameraVelocity.y) ||
         !std::isfinite(cameraVelocity.z)) return Fail(error, "streaming camera velocity must be finite");
+    if (!settings.enabled) {
+        StopAsyncStreaming();
+        lastStreamingStats_ = {};
+        if (outStats) *outStats = lastStreamingStats_;
+        return true;
+    }
     streamingVelocity_ = cameraVelocity;
     const glm::dvec3 predictedCenter = cameraPosition +
         StreamingLookahead(cameraVelocity, settings.streaming);
@@ -956,15 +1059,20 @@ bool Vegetation::UpdateStreaming(const Scene& scene, glm::dvec3 cameraPosition, 
         streamingCameraValid_ = false;
     }
 
-    if (streamingCameraValid_ && streamingCamera_ == cameraPosition && !HasDirtyScatter() &&
-        streamingApplied_ && SameStreamingSettings(appliedStreamingSettings_, settings.streaming)) {
-        if (outStats) {
-            *outStats = lastStreamingStats_;
-            outStats->loadedThisUpdate = 0;
-            outStats->unloadedThisUpdate = 0;
-            outStats->skippedBudget = 0;
+    if (streamingCameraValid_ && !HasDirtyScatter() && streamingApplied_ &&
+        SameStreamingSettings(appliedStreamingSettings_, settings.streaming)) {
+        const double moved = glm::length(cameraPosition - streamingCamera_);
+        const double updateThreshold = std::max(4.0,
+            std::min(settings.streaming.loadRadius, settings.streaming.unloadRadius) * 0.08);
+        if (moved <= updateThreshold) {
+            if (outStats) {
+                *outStats = lastStreamingStats_;
+                outStats->loadedThisUpdate = 0;
+                outStats->unloadedThisUpdate = 0;
+                outStats->skippedBudget = 0;
+            }
+            return true;
         }
-        return true;
     }
 
     if (settings.streaming.async) {

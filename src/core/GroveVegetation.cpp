@@ -124,6 +124,7 @@ void HashPrepared(uint64_t& hash, const PreparedSpecies& prepared) {
     HashValue(hash, prepared.generatorVersion);
     HashString(hash, prepared.id);
     HashValue(hash, prepared.windStiffness);
+    HashValue(hash, prepared.castShadows);
     const bool hasCollision = prepared.collision.has_value();
     HashValue(hash, hasCollision);
     if (hasCollision) {
@@ -650,6 +651,7 @@ Selection Vegetation::Select(const SelectionView& view, CullState* state) const 
 Selection Vegetation::Select(const SelectionView& view, const CullSettings& config, CullState* state) const {
     Selection result;
     result.stats.placements = static_cast<uint32_t>(placements_.size());
+    if (!settings.enabled) return result;
     result.stats.cellsTotal = static_cast<uint32_t>(cells_.size());
     if ((!cellsValid_ || placementBoundsWind_ != settings.wind) && !placements_.empty()) {
         auto* self = const_cast<Vegetation*>(this);
@@ -749,7 +751,7 @@ Selection Vegetation::Select(const SelectionView& view, const CullSettings& conf
             }
 
             bool inShadow = false;
-            if (config.castShadows) {
+            if (config.castShadows && species->prepared.castShadows) {
                 if (distance > shadowDistance) {
                     ++result.stats.culledShadow;
                 } else if (view.shadowFrustumCount == 0) {

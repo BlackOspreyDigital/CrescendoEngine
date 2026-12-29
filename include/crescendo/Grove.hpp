@@ -63,6 +63,7 @@ struct TreeAsset {
     std::vector<Part> parts;
     std::optional<TrunkCapsule> collision;
     float windStiffness = 1.0f; // Multiplier; larger values bend less in the same wind.
+    bool castShadows = true;
 
     bool Validate(std::string* error = nullptr) const;
     std::string ToJson() const;
@@ -143,6 +144,7 @@ struct PreparedSpecies {
     std::string id;
     std::optional<TrunkCapsule> collision;
     float windStiffness = 1.0f;
+    bool castShadows = true;
     std::vector<PreparedPart> parts;
     std::vector<MeshReference> sources;
     std::vector<PreparedVariant> variants;

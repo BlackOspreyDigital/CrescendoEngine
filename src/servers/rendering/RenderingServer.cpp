@@ -5509,7 +5509,8 @@ namespace Crescendo {
         bool groveGpuCullFallback = false;
         uint32_t groveNextCommand = 0;
         VkDrawIndexedIndirectCommand* groveIndirectMapped = nullptr;
-        if (!scene->vegetation.SpeciesList().empty()) {
+        groveStats.enabled = scene->vegetation.settings.enabled && !scene->vegetation.SpeciesList().empty();
+        if (groveStats.enabled) {
             const auto& vegetation = scene->vegetation;
             const auto& speciesList = vegetation.SpeciesList();
             groveSpeciesGPU.assign(speciesList.size(), nullptr);
@@ -5539,7 +5540,10 @@ namespace Crescendo {
             cull.maxVisibleInstances = std::min<uint32_t>(cull.maxVisibleInstances, MAX_GROVE_INSTANCES);
             cull.maxShadowInstances = std::min<uint32_t>(cull.maxShadowInstances, MAX_GROVE_INSTANCES);
             cull.shadowDistance = std::min(cull.shadowDistance, static_cast<double>(config.shadowDistance));
+            const auto groveSelectionStart = std::chrono::steady_clock::now();
             const Grove::Selection selection = vegetation.Select(view, cull, &groveCullState);
+            groveStats.lastSelectionMs =
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - groveSelectionStart).count();
             groveStats.enabled = true;
             groveStats.speciesCount = static_cast<uint32_t>(speciesList.size());
             groveStats.culling = selection.stats;

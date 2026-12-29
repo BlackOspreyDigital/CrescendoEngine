@@ -220,6 +220,22 @@ int main() {
     engine.Render();
     Expect(renderer->GetGroveStats().visibleInstances == 9, "Grove instances disappeared after 4x MSAA rebuild");
 
+    engine.scene.vegetation.settings.enabled = false;
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(!stats.enabled && stats.visibleInstances == 0 && stats.shadowInstances == 0 &&
+           stats.visibleDraws == 0 && stats.gpuCullDispatches == 0,
+           "disabled Grove vegetation still rendered instances or cull work");
+    engine.scene.SyncGroveCollision();
+    Expect(engine.scene.GroveCollisionBodyCount() == 0,
+           "disabled Grove vegetation kept static collision bodies");
+    engine.scene.vegetation.settings.enabled = true;
+    engine.scene.SyncGroveCollision();
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.enabled && stats.visibleInstances == 9 && engine.scene.GroveCollisionBodyCount() == 9,
+           "re-enabled Grove vegetation did not restore rendering and collision");
+
     engine.CloseProject();
     const auto resources = renderer->GetProjectResourceStats();
     Expect(resources.groveSpecies == 0 && resources.groveMeshes == 0,

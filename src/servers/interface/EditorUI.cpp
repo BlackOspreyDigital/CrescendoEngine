@@ -2402,6 +2402,22 @@ namespace {
             grovePlacementSpecies = std::clamp(grovePlacementSpecies, 0, static_cast<int>(speciesList.size()) - 1);
         }
 
+        bool vegetationEnabled = vegetation.settings.enabled;
+        if (ImGui::Checkbox("Enable Grove Vegetation", &vegetationEnabled)) {
+            vegetation.settings.enabled = vegetationEnabled;
+            Grove::ScatterStats stats;
+            std::string error;
+            if (!vegetation.RebuildScatter(scene, true, &stats, &error)) {
+                setStatus(error.empty() ? "Could not toggle Grove vegetation." : error, true);
+            } else {
+                setStatus(vegetationEnabled ? "Grove vegetation enabled." : "Grove vegetation disabled.", false);
+            }
+            scene.SyncGroveCollision();
+        }
+        ImGui::SameLine();
+        ImGui::TextDisabled("Disable to compare the scene without vegetation.");
+        ImGui::Spacing();
+
         // --- SPECIES ---
         if (ImGui::CollapsingHeader("Species", ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::SetNextItemWidth(std::max(80.0f, ImGui::GetContentRegionAvail().x - 92.0f));

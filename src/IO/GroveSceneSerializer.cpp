@@ -98,6 +98,10 @@ bool ReadFloatArray(const Json& object, const char* key, size_t count, float* ou
 
 bool ReadSettings(const Json& root, Grove::VegetationSettings& settings, std::string& error) {
     const std::string path = "Vegetation";
+    if (const auto enabled = root.find("Enabled"); enabled != root.end()) {
+        if (!enabled->is_boolean()) return Fail(&error, path + ".Enabled must be boolean");
+        settings.enabled = enabled->get<bool>();
+    }
     if (root.contains("CellSize")) {
         double value = settings.cellSize;
         if (!ReadNumber(root, "CellSize", value, false, error, path)) return false;
@@ -426,10 +430,14 @@ bool LoadOrValidate(const Json& sceneJson, const std::string* candidateRoot, Gro
                 !ReadNumber(item, "MaxSlopeDegrees", recipe.maxSlopeDegrees, false, error, path) ||
                 !ReadNumber(item, "MinHeight", recipe.minHeight, false, error, path) ||
                 !ReadNumber(item, "MaxHeight", recipe.maxHeight, false, error, path) ||
-                !ReadNumber(item, "RoadShoulder", recipe.roadShoulder, false, error, path) ||
-                !ReadNumber(item, "RoadSafetySetback", recipe.roadSafetySetback, false, error, path) ||
-                !ReadNumber(item, "TreeRadius", recipe.treeRadius, false, error, path) ||
-                !ReadNumber(item, "ScaleMin", recipe.scaleMin, false, error, path) ||
+                 !ReadNumber(item, "RoadShoulder", recipe.roadShoulder, false, error, path) ||
+                 !ReadNumber(item, "RoadSafetySetback", recipe.roadSafetySetback, false, error, path) ||
+                 !ReadNumber(item, "TreeRadius", recipe.treeRadius, false, error, path) ||
+                 !ReadNumber(item, "MinRoadEdgeDistance", recipe.minRoadEdgeDistance, false, error, path) ||
+                 !ReadNumber(item, "MaxRoadEdgeDistance", recipe.maxRoadEdgeDistance, false, error, path) ||
+                 !ReadNumber(item, "DensityVariation", recipe.densityVariation, false, error, path) ||
+                 !ReadNumber(item, "ClusterScale", recipe.clusterScale, false, error, path) ||
+                 !ReadNumber(item, "ScaleMin", recipe.scaleMin, false, error, path) ||
                 !ReadNumber(item, "ScaleMax", recipe.scaleMax, false, error, path))
                 return Fail(outError, error);
             if (const auto it = item.find("IncludeRoadBarriers"); it != item.end()) {
@@ -514,6 +522,7 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
         return Json();
     Json result;
     result["SchemaVersion"] = 1;
+    result["Enabled"] = vegetation.settings.enabled;
     result["CellSize"] = vegetation.settings.cellSize;
     result["LodDistances"] = Json::array();
     for (double distance : vegetation.settings.cull.lodDistances) result["LodDistances"].push_back(distance);
@@ -600,10 +609,14 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
             item["MaxSlopeDegrees"] = recipe.maxSlopeDegrees;
             item["MinHeight"] = recipe.minHeight;
             item["MaxHeight"] = recipe.maxHeight;
-            item["RoadShoulder"] = recipe.roadShoulder;
-            item["RoadSafetySetback"] = recipe.roadSafetySetback;
-            item["TreeRadius"] = recipe.treeRadius;
-            item["ScaleMin"] = recipe.scaleMin;
+             item["RoadShoulder"] = recipe.roadShoulder;
+             item["RoadSafetySetback"] = recipe.roadSafetySetback;
+             item["TreeRadius"] = recipe.treeRadius;
+             item["MinRoadEdgeDistance"] = recipe.minRoadEdgeDistance;
+             item["MaxRoadEdgeDistance"] = recipe.maxRoadEdgeDistance;
+             item["DensityVariation"] = recipe.densityVariation;
+             item["ClusterScale"] = recipe.clusterScale;
+             item["ScaleMin"] = recipe.scaleMin;
             item["ScaleMax"] = recipe.scaleMax;
             item["IncludeRoadBarriers"] = recipe.includeRoadBarriers;
             item["Enabled"] = recipe.enabled;

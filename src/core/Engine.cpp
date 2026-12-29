@@ -261,7 +261,7 @@ namespace Crescendo {
         }
         lastGroveCameraPosition = cameraPosition;
         hasLastGroveCameraPosition = true;
-        if (scene.vegetation.settings.streaming.enabled) {
+        if (scene.vegetation.settings.enabled && scene.vegetation.settings.streaming.enabled) {
             std::string streamingError;
             if (!scene.vegetation.UpdateStreaming(scene, cameraPosition, groveVelocity, nullptr, &streamingError) &&
                 !streamingError.empty()) {

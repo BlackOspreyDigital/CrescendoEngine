@@ -16,7 +16,7 @@ namespace {
 
 void Scene::SyncGroveCollision(PhysicsServer* physicsServer) {
     PhysicsServer* target = physicsServer ? physicsServer : physics;
-    const bool enabled = vegetation.settings.enableCollision;
+    const bool enabled = vegetation.settings.enableCollision && vegetation.settings.enabled;
     const uint64_t revision = vegetation.Revision();
 
     if (target && target->bodyInterface && target == groveCollisionPhysics &&

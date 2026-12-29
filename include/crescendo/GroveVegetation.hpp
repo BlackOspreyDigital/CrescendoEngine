@@ -60,6 +60,12 @@ struct ScatterRecipe {
     double roadShoulder = 2.0;
     double roadSafetySetback = 1.0;
     double treeRadius = 0.75;
+    // Optional road-edge distance band in meters from the paved edge. Max <= 0 means no upper bound.
+    double minRoadEdgeDistance = 0.0;
+    double maxRoadEdgeDistance = 0.0;
+    // Optional deterministic low-frequency density modulation (0 = uniform recipe density).
+    double densityVariation = 0.0;
+    double clusterScale = 96.0;
     double scaleMin = 0.85;
     double scaleMax = 1.15;
     bool includeRoadBarriers = true;
@@ -165,9 +171,11 @@ struct StreamingStats {
     uint32_t skippedBudget = 0;
     uint32_t pendingJobs = 0;
     uint64_t updateSerial = 0;
+    double lastUpdateMs = 0.0;
 };
 
 struct VegetationSettings {
+    bool enabled = true;
     double cellSize = 64.0;
     CullSettings cull;
     bool enableCollision = true;
@@ -250,6 +258,7 @@ struct RenderStats {
     uint32_t gpuCullDispatches = 0;
     uint32_t gpuCullFinalizeDispatches = 0;
     uint32_t gpuCullDraws = 0;
+    double lastSelectionMs = 0.0;
 };
 
 // Content identity for prepared geometry; independent of scene entities and GPU handles.

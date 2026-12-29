@@ -41,6 +41,7 @@ int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectF
 #ifndef __EMSCRIPTEN__
     const std::string gameScene = GetCommandLineArg(argc, argv, "-game");
     if (projectPath.empty() && !gameScene.empty()) projectPath = fs::absolute(gameScene).parent_path().string();
+    std::string resolvedGameScene = gameScene;
 #endif
     
     if (projectPath.empty()) {
@@ -78,7 +79,16 @@ int RunSpectra(int argc, char* argv[], Crescendo::ProjectSessionFactory projectF
 
 #ifndef __EMSCRIPTEN__
     if (!gameScene.empty()) {
-        if (!engine.StartGame(gameScene)) return -1;
+        if (!resolvedGameScene.empty() && !fs::path(resolvedGameScene).is_absolute() && !projectPath.empty()) {
+            std::string resolveError;
+            if (const auto resolved = VirtualFileSystem::ResolveProjectReferenceForRoot(
+                    projectPath, resolvedGameScene, &resolveError)) {
+                resolvedGameScene = resolved.physicalPath;
+            } else {
+                resolvedGameScene = (fs::path(projectPath) / resolvedGameScene).lexically_normal().string();
+            }
+        }
+        if (!engine.StartGame(resolvedGameScene)) return -1;
         } else
 #endif
         if (options.loadProjectStartupScene && !project.startupScene.empty()) {

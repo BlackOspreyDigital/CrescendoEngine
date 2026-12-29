@@ -236,7 +236,7 @@ bool ParsePart(Json& value, const std::string& path, Part& part, std::string& er
 }
 
 bool ParseAsset(Json& value, TreeAsset& asset, std::string& error) {
-    if (!ReadObject(value, {}, {"schema_version", "id", "seed", "variants", "root", "parts"}, {"collision", "wind_stiffness"}, error) ||
+    if (!ReadObject(value, {}, {"schema_version", "id", "seed", "variants", "root", "parts"}, {"collision", "wind_stiffness", "cast_shadows"}, error) ||
         !ReadUint(value["schema_version"], "schema_version", asset.schemaVersion, error)) return false;
     if (asset.schemaVersion != TreeSchemaVersion) return Fail(error, "schema_version", "unsupported schema version");
     if (!ReadString(value["id"], "id", asset.id, error) ||
@@ -255,6 +255,11 @@ bool ParseAsset(Json& value, TreeAsset& asset, std::string& error) {
         double parsed = asset.windStiffness;
         if (!ReadNumber(*stiffness, "wind_stiffness", parsed, error)) return false;
         asset.windStiffness = static_cast<float>(parsed);
+    }
+    const auto castShadows = value.find("cast_shadows");
+    if (castShadows != value.end()) {
+        if (!castShadows->is_boolean()) return Fail(error, "cast_shadows", "expected a boolean");
+        asset.castShadows = castShadows->get<bool>();
     }
     const auto collision = value.find("collision");
     if (collision == value.end()) return true;
@@ -500,6 +505,7 @@ std::string TreeAsset::ToJson() const {
     }
     document["parts"] = std::move(partArray);
     if (windStiffness != 1.0f) document["wind_stiffness"] = windStiffness;
+    if (!castShadows) document["cast_shadows"] = false;
     if (collision) document["collision"] = {{"radius", collision->radius}, {"height", collision->height}};
     return document.dump(2) + '\n';
 }

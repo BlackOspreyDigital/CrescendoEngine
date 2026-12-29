@@ -330,6 +330,83 @@ void CheckRoadExclusion(PhysicsServer& physics, FakeRenderer& renderer) {
     FinishScene(scene, physics);
 }
 
+void CheckRoadEdgeBandsAndClustering(PhysicsServer& physics, FakeRenderer& renderer) {
+    Scene scene;
+    scene.physics = &physics;
+    AddTerrain(scene, renderer, {0.0, 0.0, 0.0}, {128.0, 64.0}, {16, 8}, 0.0, 0.0);
+    CBaseEntity* roadEntity = scene.CreateEntity();
+    RoadSplineComponent* road = roadEntity->AddComponent<RoadSplineComponent>(renderer, scene);
+    RoadSplineSettings roadSettings;
+    roadSettings.points = {{glm::dvec3(-10.0, 32.0, 0.0)}, {glm::dvec3(138.0, 32.0, 0.0)}};
+    roadSettings.width = 4.0f;
+    roadSettings.metersPerTile = 4.0f;
+    Require(road->Commit(roadSettings) == nullptr, "road-edge band road commit failed");
+
+    Vegetation vegetation;
+    std::string error;
+    Require(vegetation.AddSpecies("tree.tree", MakeSpecies(), &error), error);
+    ScatterRecipe recipe = BaseRecipe("edge_band", "tree.tree", 515, 800.0, 16.0, 0.0);
+    recipe.roadShoulder = 0.0;
+    recipe.roadSafetySetback = 0.0;
+    recipe.treeRadius = 0.0;
+    recipe.includeRoadBarriers = false;
+    recipe.minRoadEdgeDistance = 5.0;
+    recipe.maxRoadEdgeDistance = 10.0;
+    Require(vegetation.AddScatterRecipe(recipe, &error), error);
+    ScatterStats bandStats;
+    Require(vegetation.RebuildScatter(scene, true, &bandStats, &error), error);
+    Require(!vegetation.Placements().empty() && bandStats.rejectedRoad > 0,
+            "road-edge band produced no placements or rejected nothing");
+    for (const auto& placement : vegetation.Placements()) {
+        const double centerDistance = std::abs(placement.position.y - 32.0);
+        Require(centerDistance >= 2.0 + 5.0 - 1e-6 && centerDistance <= 2.0 + 10.0 + 1e-6,
+                "road-edge band placement was outside [5, 10] meters from the paved edge");
+    }
+    ScatterRecipe invalid = recipe;
+    invalid.minRoadEdgeDistance = 12.0;
+    invalid.maxRoadEdgeDistance = 8.0;
+    Require(!ValidateScatterRecipe(invalid, &error), "inverted road-edge distance band was accepted");
+    invalid = recipe;
+    invalid.densityVariation = 1.5;
+    Require(!ValidateScatterRecipe(invalid, &error), "out-of-range density variation was accepted");
+    FinishScene(scene, physics);
+
+    Scene clusterScene;
+    clusterScene.physics = &physics;
+    AddTerrain(clusterScene, renderer, {0.0, 0.0, 0.0}, {256.0, 256.0}, {8, 8}, 0.0, 0.0);
+    Vegetation uniform;
+    Vegetation clustered;
+    Require(uniform.AddSpecies("tree.tree", MakeSpecies(), &error), error);
+    Require(clustered.AddSpecies("tree.tree", MakeSpecies(), &error), error);
+    ScatterRecipe uniformRecipe = BaseRecipe("uniform", "tree.tree", 616, 200.0, 32.0, 0.0);
+    ScatterRecipe clusteredRecipe = uniformRecipe;
+    clusteredRecipe.id = "clustered";
+    clusteredRecipe.densityVariation = 0.8;
+    clusteredRecipe.clusterScale = 48.0;
+    Require(uniform.AddScatterRecipe(uniformRecipe, &error), error);
+    Require(clustered.AddScatterRecipe(clusteredRecipe, &error), error);
+    Require(uniform.RebuildScatter(clusterScene, true, nullptr, &error), error);
+    Require(clustered.RebuildScatter(clusterScene, true, nullptr, &error), error);
+    Require(!uniform.Placements().empty() && !clustered.Placements().empty(),
+            "density clustering produced an empty forest");
+    Require(!SamePlacements(uniform.Placements(), clustered.Placements()),
+            "density variation did not change deterministic scatter output");
+    const auto clusteredBefore = clustered.Placements();
+    Require(clustered.RebuildScatter(clusterScene, true, nullptr, &error), error);
+    Require(SamePlacements(clusteredBefore, clustered.Placements()),
+            "clustered scatter was not deterministic across rebuilds");
+
+    const auto uniformBefore = uniform.Placements();
+    uniform.settings.enabled = false;
+    Require(uniform.RebuildScatter(clusterScene, true, nullptr, &error), error);
+    Require(uniform.Placements().empty(), "disabled Grove rebuild kept generated scatter placements");
+    uniform.settings.enabled = true;
+    Require(uniform.RebuildScatter(clusterScene, true, nullptr, &error), error);
+    Require(SamePlacements(uniformBefore, uniform.Placements()),
+            "re-enabling Grove scatter did not restore deterministic placements");
+    FinishScene(clusterScene, physics);
+}
+
 void CheckExclusionShapes(PhysicsServer& physics, FakeRenderer& renderer) {
     Scene scene;
     scene.physics = &physics;
@@ -701,6 +778,7 @@ int main() {
         CheckDeterministicOrder(physics, renderer);
         CheckSlopeAndHeightRejection(physics, renderer);
         CheckRoadExclusion(physics, renderer);
+        CheckRoadEdgeBandsAndClustering(physics, renderer);
         CheckExclusionShapes(physics, renderer);
         CheckSeamSpacingManualAndToggle(physics, renderer);
         CheckIncrementalDirtyRebuild(physics, renderer);

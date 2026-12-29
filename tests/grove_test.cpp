@@ -55,7 +55,7 @@ void Glb(const fs::path& path, Json doc, std::string data) {
 
 constexpr char TreeJson[] = R"({
     "schema_version": 1, "id": "test_oak", "seed": 18446744073709551615, "variants": 3,
-    "root": "trunk", "collision": {"radius": 0.25, "height": 3.0},
+    "root": "trunk", "collision": {"radius": 0.25, "height": 3.0}, "cast_shadows": false,
     "parts": [
         {"id":"trunk", "lods":["assets/root.gltf","assets/far.gltf"], "attachments":[
             {"id":"socket_branch", "part":"limb", "socket":"socket_branch_a"},
@@ -177,7 +177,9 @@ void CheckAsset(const fs::path& root) {
     std::string error;
     Require(input.asset->Save("roundtrip.tree", &error), error);
     const auto loaded = TreeAsset::Load("project://roundtrip.tree");
-    Require(loaded && Json::parse(loaded.asset->ToJson()) == Json::parse(input.asset->ToJson()),
+    Require(input.asset->castShadows == false, ".tree cast_shadows flag was not parsed");
+    Require(loaded && loaded.asset->castShadows == false &&
+                    Json::parse(loaded.asset->ToJson()) == Json::parse(input.asset->ToJson()),
             "species save/reload changed authoring data");
 
     const Json good = Json::parse(TreeJson);

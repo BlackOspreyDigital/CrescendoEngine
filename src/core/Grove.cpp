@@ -206,6 +206,7 @@ PrepareResult Prepare(const TreeAsset& asset) {
     PreparedSpecies result;
     result.id = asset.id;
     result.windStiffness = asset.windStiffness;
+    result.castShadows = asset.castShadows;
     result.collision = asset.collision;
     std::map<std::string_view, PartPlan> plan;
     for (const auto& part : asset.parts) plan.emplace(part.id, PartPlan{&part, 0, {}, {}});
