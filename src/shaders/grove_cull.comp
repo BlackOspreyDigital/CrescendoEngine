@@ -22,6 +22,24 @@ struct GroveResidentSelection {
     float fade;
 };
 
+struct GroveResidentMetadata {
+    vec4 boundsMin;
+    vec4 boundsMax;
+    uint species;
+    uint variant;
+    uint lodCount;
+    uint flags;
+};
+
+struct GroveGpuBatchParams {
+    vec4 lodDistances;
+    vec4 distances;
+    uint species;
+    uint variant;
+    uint lod;
+    uint flags;
+};
+
 layout(std430, set = 0, binding = 12) readonly buffer ColorInput {
     GroveGPUInstance colorInput[];
 };
@@ -46,6 +64,18 @@ layout(std430, set = 0, binding = 17) readonly buffer ResidentSelectionInput {
     GroveResidentSelection residentSelection[];
 };
 
+layout(std430, set = 0, binding = 18) readonly buffer ResidentMetadata {
+    GroveResidentMetadata residentMetadata[];
+};
+
+layout(std430, set = 0, binding = 19) readonly buffer ResidentActiveSlots {
+    uint activeSlots[];
+};
+
+layout(std430, set = 0, binding = 20) readonly buffer GpuBatchParams {
+    GroveGpuBatchParams batchParams[];
+};
+
 layout(push_constant) uniform Push {
     vec4 planes[6];
     uint inputOffset;
@@ -57,6 +87,11 @@ layout(push_constant) uniform Push {
     uint inputKind;
     uint outputCapacity;
 } pc;
+
+float ThresholdAt(const GroveGpuBatchParams batch, const uint boundary) {
+    return boundary == 0u ? batch.lodDistances.x
+        : (boundary == 1u ? batch.lodDistances.y : batch.lodDistances.z);
+}
 
 void main() {
     const uint index = gl_GlobalInvocationID.x;
@@ -73,6 +108,90 @@ void main() {
     if (index >= pc.inputCount) return;
 
     GroveGPUInstance instance;
+    if (pc.inputKind == 5u || pc.inputKind == 6u) {
+        // Phase 11F: classify an active resident placement on the GPU, choose its
+        // LOD (including crossfade fade), frustum/distance-test it, and compact it
+        // into this batch's output range.
+        const uint slot = activeSlots[index];
+        const GroveResidentMetadata meta = residentMetadata[slot];
+        const GroveGpuBatchParams batch = batchParams[pc.inputOffset];
+        if (meta.species != batch.species || meta.variant != batch.variant) return;
+        if (pc.inputKind == 6u && (meta.flags & 1u) == 0u) return;
+        if (meta.lodCount == 0u) return;
+
+        const GroveResidentInstance source = residentInput[slot];
+        const vec3 cameraRelativeAnchor = (source.anchorHigh.xyz - global.groveCameraOriginHigh.xyz)
+            - global.groveCameraOriginLow.xyz;
+        const vec3 center = source.model[3].xyz + cameraRelativeAnchor;
+        const float distance = length(center);
+        if (distance > batch.distances.x) return;
+
+        const vec3 boundsMin = meta.boundsMin.xyz + cameraRelativeAnchor;
+        const vec3 boundsMax = meta.boundsMax.xyz + cameraRelativeAnchor;
+        for (int plane = 0; plane < 6; ++plane) {
+            const vec3 normal = pc.planes[plane].xyz;
+            const vec3 furthest = vec3(
+                normal.x >= 0.0 ? boundsMax.x : boundsMin.x,
+                normal.y >= 0.0 ? boundsMax.y : boundsMin.y,
+                normal.z >= 0.0 ? boundsMax.z : boundsMin.z);
+            if (dot(normal, furthest) + pc.planes[plane].w < 0.0) return;
+        }
+
+        const uint tiers = min(meta.lodCount, 3u);
+        const float boundsHeight = max(0.1f, meta.boundsMax.z - meta.boundsMin.z);
+        const float referenceHeight = batch.distances.y > 0.01f ? batch.distances.y : 5.0f;
+        const float lodDistance = ((batch.flags & 1u) != 0u)
+            ? distance * referenceHeight / boundsHeight : distance;
+        uint raw = 0u;
+        while (raw + 1u < tiers && lodDistance >= ThresholdAt(batch, raw)) ++raw;
+        uint chosen = raw;
+        uint lodNext = raw;
+        float blend = 0.0f;
+        bool crossfade = false;
+        const float crossfadeWidth = batch.lodDistances.w;
+        if (crossfadeWidth > 0.0f && tiers >= 2u) {
+            const float halfBand = crossfadeWidth * 0.5f;
+            bool found = false;
+            float bestDelta = halfBand;
+            uint bestBoundary = 0u;
+            for (uint tier = 0u; tier + 1u < tiers; ++tier) {
+                const float delta = abs(lodDistance - ThresholdAt(batch, tier));
+                if (delta < bestDelta) {
+                    bestDelta = delta;
+                    bestBoundary = tier;
+                    found = true;
+                }
+            }
+            if (found) {
+                const float boundary = ThresholdAt(batch, bestBoundary);
+                const float candidateBlend = (lodDistance - (boundary - halfBand)) / crossfadeWidth;
+                if (candidateBlend > 0.0f && candidateBlend < 1.0f) {
+                    chosen = bestBoundary;
+                    lodNext = bestBoundary + 1u;
+                    blend = candidateBlend;
+                    crossfade = true;
+                }
+            }
+        }
+        float fade = 1.0f;
+        if (crossfade) {
+            if (batch.lod == chosen) fade = 1.0f - blend;
+            else if (batch.lod == lodNext) fade = -blend;
+            else return;
+        } else if (batch.lod != chosen) {
+            return;
+        }
+
+        instance.model = source.model;
+        instance.model[3].xyz = center;
+        instance.tint = vec4(source.tint.rgb, fade);
+        instance.wind = source.wind;
+        const uint destination = atomicAdd(commands[pc.commandIndex * 5u + 1u], 1u);
+        if (destination < pc.inputCount && pc.outputOffset + destination < pc.outputCapacity) {
+            culled[pc.outputOffset + destination] = instance;
+        }
+        return;
+    }
     if (pc.inputKind == 3u || pc.inputKind == 4u) {
         const GroveResidentSelection selection = residentSelection[pc.inputOffset + index];
         const GroveResidentInstance source = residentInput[selection.slot];

@@ -2952,6 +2952,10 @@ namespace {
                 vegetation.settings.gpuResident.enabled = residentEnabled;
             ImGui::SetItemTooltip("Persistent device-local instance records with dirty-range staging updates. Requires GPU culling.");
             if (vegetation.settings.gpuResident.enabled) {
+                bool gpuDriven = vegetation.settings.gpuResident.gpuDrivenSelection;
+                if (ImGui::Checkbox("GPU-Driven Selection & Compaction", &gpuDriven))
+                    vegetation.settings.gpuResident.gpuDrivenSelection = gpuDriven;
+                ImGui::SetItemTooltip("Classifies and compacts resident placements in compute. Falls back to CPU selection when budgets, capacity or impostors require CPU ordering/state.");
                 int maxResident = static_cast<int>(vegetation.settings.gpuResident.maxResidentInstances);
                 if (ImGui::InputInt("Max Resident Instances", &maxResident, 1024, 8192))
                     vegetation.settings.gpuResident.maxResidentInstances =
@@ -2990,10 +2994,18 @@ namespace {
                                   rendererStats.residentInstances, rendererStats.residentCapacity,
                                   rendererStats.residentPendingRetirees, rendererStats.residentOverflow,
                                   rendererStats.residentEvictions);
-                ImGui::BulletText("Resident upload: %u bytes in %u ranges/frame | selection %u bytes | memory %.2f MiB",
+                ImGui::BulletText("Resident upload: %u bytes in %u ranges/frame | selection %u bytes | batch params %u bytes | memory %.2f MiB",
                                   rendererStats.uploadedResidentBytes, rendererStats.residentUploadRanges,
-                                  rendererStats.uploadedSelectionBytes,
+                                  rendererStats.uploadedSelectionBytes, rendererStats.uploadedGpuBatchParamsBytes,
                                   static_cast<double>(rendererStats.residentBytes) / (1024.0 * 1024.0));
+                if (vegetation.settings.gpuResident.gpuDrivenSelection) {
+                    ImGui::BulletText("GPU-driven selection: %s%s | %u candidates | %u batches | metadata %.2f MiB",
+                                      rendererStats.gpuDrivenSelection ? "active" : "inactive",
+                                      rendererStats.gpuDrivenFallback ? " (fallback)" : "",
+                                      rendererStats.gpuDrivenCandidates, rendererStats.gpuDrivenBatches,
+                                      static_cast<double>(rendererStats.residentMetadataBytes +
+                                          rendererStats.residentBatchParamBytes) / (1024.0 * 1024.0));
+                }
             }
         }
 
@@ -3022,9 +3034,14 @@ namespace {
             ImGui::BulletText("Enabled: %s | Species: %u | Materials: %u%s",
                               render.enabled ? "yes" : "no", render.speciesCount, render.materialCount,
                               render.materialOverflow ? " | MATERIAL OVERFLOW" : "");
-            ImGui::BulletText("Visible: %u (%u draws) | Shadow: %u (%u draws)",
-                              render.visibleInstances, render.visibleDraws,
-                              render.shadowInstances, render.shadowDraws);
+            if (render.gpuDrivenSelection) {
+                ImGui::BulletText("Visible (GPU-resolved): draws %u | Shadow draws: %u",
+                                  render.visibleDraws, render.shadowDraws);
+            } else {
+                ImGui::BulletText("Visible: %u (%u draws) | Shadow: %u (%u draws)",
+                                  render.visibleInstances, render.visibleDraws,
+                                  render.shadowInstances, render.shadowDraws);
+            }
             ImGui::BulletText("Legacy instance upload: visible %u, shadow %u bytes",
                               render.uploadedVisibleBytes, render.uploadedShadowBytes);
             ImGui::BulletText("GPU resident upload: %u bytes in %u ranges | selection %u bytes",

@@ -35,6 +35,20 @@ void GroveResidentStorage::Initialize(VmaAllocator allocator, uint32_t frameCoun
     stagingBuffersMapped_.assign(frameCount_, nullptr);
     selectionBuffers_.resize(frameCount_);
     selectionBuffersMapped_.assign(frameCount_, nullptr);
+    metadataBuffer_ = VulkanBuffer(
+        allocator_,
+        VkDeviceSize(MaxInstances) * sizeof(GroveResidentMetadata),
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+        VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+        VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
+    if (vmaMapMemory(allocator_, metadataBuffer_.allocation, &metadataMapped_) != VK_SUCCESS)
+        throw std::runtime_error("Failed to map Grove resident metadata buffer");
+    std::memset(metadataMapped_, 0, VkDeviceSize(MaxInstances) * sizeof(GroveResidentMetadata));
+    activeSlotsBuffers_.resize(frameCount_);
+    activeSlotsBuffersMapped_.assign(frameCount_, nullptr);
+    activeSlotsFrameVersion_.assign(frameCount_, 0);
+    batchParamBuffers_.resize(frameCount_);
+    batchParamBuffersMapped_.assign(frameCount_, nullptr);
     for (uint32_t frame = 0; frame < frameCount_; ++frame) {
         stagingBuffers_[frame] = VulkanBuffer(
             allocator_,
@@ -52,6 +66,22 @@ void GroveResidentStorage::Initialize(VmaAllocator allocator, uint32_t frameCoun
             VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
         if (vmaMapMemory(allocator_, selectionBuffers_[frame].allocation, &selectionBuffersMapped_[frame]) != VK_SUCCESS)
             throw std::runtime_error("Failed to map Grove resident selection buffer");
+        activeSlotsBuffers_[frame] = VulkanBuffer(
+            allocator_,
+            VkDeviceSize(MaxInstances) * sizeof(uint32_t),
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+            VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
+        if (vmaMapMemory(allocator_, activeSlotsBuffers_[frame].allocation, &activeSlotsBuffersMapped_[frame]) != VK_SUCCESS)
+            throw std::runtime_error("Failed to map Grove resident active-slot buffer");
+        batchParamBuffers_[frame] = VulkanBuffer(
+            allocator_,
+            VkDeviceSize(MaxGpuBatchParams) * sizeof(GroveGpuBatchParams),
+            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+            VMA_MEMORY_USAGE_AUTO_PREFER_HOST);
+        if (vmaMapMemory(allocator_, batchParamBuffers_[frame].allocation, &batchParamBuffersMapped_[frame]) != VK_SUCCESS)
+            throw std::runtime_error("Failed to map Grove resident batch parameter buffer");
     }
 
     slots_.assign(MaxInstances, {});
@@ -60,6 +90,11 @@ void GroveResidentStorage::Initialize(VmaAllocator allocator, uint32_t frameCoun
     pendingFree_.clear();
     keyToSlot_.clear();
     placementSlots_.clear();
+    activeSlots_.clear();
+    activeIndexBySlot_.assign(MaxInstances, UINT32_MAX);
+    metadataDirty_ = false;
+    activeSlotsVersion_ = 1;
+    batchParamsCount_ = 0;
     capacity_ = 0;
     activeCount_ = 0;
     dirtyCopies_.clear();
@@ -77,6 +112,9 @@ void GroveResidentStorage::Destroy() {
     keyToSlot_.clear();
     placementSlots_.clear();
     slots_.clear();
+    activeSlots_.clear();
+    activeIndexBySlot_.clear();
+    activeSlotsFrameVersion_.clear();
     if (allocator_) {
         for (size_t i = 0; i < selectionBuffersMapped_.size() && i < selectionBuffers_.size(); ++i) {
             if (selectionBuffersMapped_[i] != nullptr && selectionBuffers_[i].allocation != VK_NULL_HANDLE)
@@ -86,7 +124,23 @@ void GroveResidentStorage::Destroy() {
             if (stagingBuffersMapped_[i] != nullptr && stagingBuffers_[i].allocation != VK_NULL_HANDLE)
                 vmaUnmapMemory(allocator_, stagingBuffers_[i].allocation);
         }
+        for (size_t i = 0; i < batchParamBuffersMapped_.size() && i < batchParamBuffers_.size(); ++i) {
+            if (batchParamBuffersMapped_[i] != nullptr && batchParamBuffers_[i].allocation != VK_NULL_HANDLE)
+                vmaUnmapMemory(allocator_, batchParamBuffers_[i].allocation);
+        }
+        if (metadataMapped_ != nullptr && metadataBuffer_.allocation != VK_NULL_HANDLE)
+            vmaUnmapMemory(allocator_, metadataBuffer_.allocation);
+        for (size_t i = 0; i < activeSlotsBuffersMapped_.size() && i < activeSlotsBuffers_.size(); ++i) {
+            if (activeSlotsBuffersMapped_[i] != nullptr && activeSlotsBuffers_[i].allocation != VK_NULL_HANDLE)
+                vmaUnmapMemory(allocator_, activeSlotsBuffers_[i].allocation);
+        }
     }
+    metadataMapped_ = nullptr;
+    metadataBuffer_.destroy();
+    activeSlotsBuffersMapped_.clear();
+    activeSlotsBuffers_.clear();
+    batchParamBuffersMapped_.clear();
+    batchParamBuffers_.clear();
     selectionBuffersMapped_.clear();
     selectionBuffers_.clear();
     stagingBuffersMapped_.clear();
@@ -106,6 +160,26 @@ VkBuffer GroveResidentStorage::SelectionBuffer(uint32_t frameIndex) const {
 GroveResidentSelection* GroveResidentStorage::SelectionMapped(uint32_t frameIndex) const {
     if (frameIndex >= selectionBuffersMapped_.size()) return nullptr;
     return static_cast<GroveResidentSelection*>(selectionBuffersMapped_[frameIndex]);
+}
+
+VkBuffer GroveResidentStorage::ActiveSlotsBuffer(uint32_t frameIndex) const {
+    if (frameIndex >= activeSlotsBuffers_.size()) return VK_NULL_HANDLE;
+    return activeSlotsBuffers_[frameIndex].handle;
+}
+
+VkBuffer GroveResidentStorage::BatchParamsBuffer(uint32_t frameIndex) const {
+    if (frameIndex >= batchParamBuffers_.size()) return VK_NULL_HANDLE;
+    return batchParamBuffers_[frameIndex].handle;
+}
+
+GroveGpuBatchParams* GroveResidentStorage::BatchParamsMapped(uint32_t frameIndex) const {
+    if (frameIndex >= batchParamBuffersMapped_.size()) return nullptr;
+    return static_cast<GroveGpuBatchParams*>(batchParamBuffersMapped_[frameIndex]);
+}
+
+void GroveResidentStorage::MarkBatchParamsFlush(uint32_t frameIndex, uint32_t count) {
+    if (frameIndex != frameIndex_) return;
+    batchParamsCount_ = std::min(count, MaxGpuBatchParams);
 }
 
 void GroveResidentStorage::SetBudget(uint32_t maxInstances, uint64_t maxBytes) {
@@ -175,11 +249,31 @@ void GroveResidentStorage::RetireSlot(uint32_t slot) {
         if (found != keyToSlot_.end() && found->second == slot) keyToSlot_.erase(found);
         entry.key.clear();
     }
+    RemoveActiveSlot(slot);
     entry.state = SlotState::PendingFree;
     entry.inFreeList = false;
     pendingFree_.push_back(slot);
     if (activeCount_ > 0) --activeCount_;
     ++evictedThisFrame_;
+}
+
+void GroveResidentStorage::AddActiveSlot(uint32_t slot) {
+    if (slot >= activeIndexBySlot_.size() || activeIndexBySlot_[slot] != UINT32_MAX) return;
+    activeIndexBySlot_[slot] = static_cast<uint32_t>(activeSlots_.size());
+    activeSlots_.push_back(slot);
+    ++activeSlotsVersion_;
+}
+
+void GroveResidentStorage::RemoveActiveSlot(uint32_t slot) {
+    if (slot >= activeIndexBySlot_.size()) return;
+    const uint32_t index = activeIndexBySlot_[slot];
+    if (index == UINT32_MAX) return;
+    const uint32_t last = activeSlots_.back();
+    activeSlots_[index] = last;
+    activeIndexBySlot_[last] = index;
+    activeSlots_.pop_back();
+    activeIndexBySlot_[slot] = UINT32_MAX;
+    ++activeSlotsVersion_;
 }
 
 void GroveResidentStorage::BeginFrame(uint32_t frameIndex, uint64_t completedSubmitSerial, uint64_t currentSubmitSerial) {
@@ -290,8 +384,31 @@ glm::vec3 GroveResidentStorage::ResolveCameraRelativePosition(const GroveResiden
         (glm::vec3(record.anchorHigh) - glm::vec3(cameraHigh) - glm::vec3(cameraLow));
 }
 
+void GroveResidentStorage::WriteMetadata(uint32_t slot, const Grove::Placement& placement,
+                                         const GroveResidentMetadataInput& metadata) {
+    if (slot >= MaxInstances || metadataMapped_ == nullptr) return;
+    const glm::dvec3 anchor = glm::floor(placement.position / AnchorGridMeters) * AnchorGridMeters;
+    GroveResidentMetadata record;
+    record.boundsMin = glm::vec4(glm::vec3(metadata.bounds.min - anchor), 0.0f);
+    record.boundsMax = glm::vec4(glm::vec3(metadata.bounds.max - anchor), 0.0f);
+    record.species = metadata.species;
+    record.variant = metadata.variant;
+    record.lodCount = metadata.lodCount;
+    record.flags = metadata.flags;
+    auto* entries = static_cast<GroveResidentMetadata*>(metadataMapped_);
+    if (std::memcmp(&entries[slot], &record, sizeof(record)) == 0) return;
+    entries[slot] = record;
+    metadataDirty_ = true;
+}
+
 bool GroveResidentStorage::Acquire(uint32_t frameIndex, uint32_t placementIndex, const Grove::Placement& placement,
                                    float windStiffness, uint32_t& outSlot) {
+    GroveResidentMetadataInput empty;
+    return Acquire(frameIndex, placementIndex, placement, windStiffness, empty, outSlot);
+}
+
+bool GroveResidentStorage::Acquire(uint32_t frameIndex, uint32_t placementIndex, const Grove::Placement& placement,
+                                   float windStiffness, const GroveResidentMetadataInput& metadata, uint32_t& outSlot) {
     outSlot = UINT32_MAX;
     if (!Ready() || capacity_ == 0 || frameIndex >= stagingBuffersMapped_.size() ||
         placementIndex >= placementSlots_.size()) {
@@ -308,6 +425,7 @@ bool GroveResidentStorage::Acquire(uint32_t frameIndex, uint32_t placementIndex,
         auto& entry = slots_[slot];
         if (entry.state != SlotState::Active || entry.signature != signature) return false;
         entry.lastUsedSubmit = currentSubmitSerial_;
+        if (metadata.lodCount > 0) WriteMetadata(slot, placement, metadata);
         outSlot = slot;
         return true;
     };
@@ -341,6 +459,8 @@ bool GroveResidentStorage::Acquire(uint32_t frameIndex, uint32_t placementIndex,
     keyToSlot_[placement.id] = slot;
     placementSlots_[placementIndex] = slot;
     ++activeCount_;
+    AddActiveSlot(slot);
+    WriteMetadata(slot, placement, metadata);
 
     const GroveResidentGPUInstance record = BuildRecord(placement, windStiffness);
     auto* staging = static_cast<GroveResidentGPUInstance*>(stagingBuffersMapped_[frameIndex]);
@@ -395,6 +515,7 @@ void GroveResidentStorage::RollbackAcquisitions(uint32_t stagedStart) {
             entry.key.clear();
         }
         if (entry.state == SlotState::Active) {
+            RemoveActiveSlot(last.slot);
             if (activeCount_ > 0) --activeCount_;
             PushFree(last.slot);
         }
@@ -413,6 +534,20 @@ bool GroveResidentStorage::RecordUploads(VkCommandBuffer commandBuffer, uint32_t
     uploadedRanges = 0;
     if (!Ready() || frameIndex >= stagingBuffers_.size() || !commandBuffer) return false;
 
+    const auto appendHostBarrier = [](std::vector<VkBufferMemoryBarrier>& barriers, VkBuffer buffer) {
+        if (buffer == VK_NULL_HANDLE) return;
+        VkBufferMemoryBarrier barrier{};
+        barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
+        barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer = buffer;
+        barrier.offset = 0;
+        barrier.size = VK_WHOLE_SIZE;
+        barriers.push_back(barrier);
+    };
+    std::vector<VkBufferMemoryBarrier> hostBarriers;
     if (selectionVisibleCount_ > 0 || selectionShadowCount_ > 0) {
         const VkDeviceSize visibleBytes = VkDeviceSize(selectionVisibleCount_) * sizeof(GroveResidentSelection);
         const VkDeviceSize shadowBytes = VkDeviceSize(selectionShadowCount_) * sizeof(GroveResidentSelection);
@@ -424,17 +559,39 @@ bool GroveResidentStorage::RecordUploads(VkCommandBuffer commandBuffer, uint32_t
             if (vmaFlushAllocation(allocator_, selectionBuffers_[frameIndex].allocation, shadowOffset, shadowBytes) != VK_SUCCESS)
                 return false;
         }
-        VkBufferMemoryBarrier selectionBarrier{};
-        selectionBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        selectionBarrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
-        selectionBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        selectionBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        selectionBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        selectionBarrier.buffer = selectionBuffers_[frameIndex].handle;
-        selectionBarrier.offset = 0;
-        selectionBarrier.size = VK_WHOLE_SIZE;
+        appendHostBarrier(hostBarriers, selectionBuffers_[frameIndex].handle);
+    }
+    if (metadataDirty_) {
+        if (vmaFlushAllocation(allocator_, metadataBuffer_.allocation, 0,
+                VkDeviceSize(MaxInstances) * sizeof(GroveResidentMetadata)) != VK_SUCCESS)
+            return false;
+        appendHostBarrier(hostBarriers, metadataBuffer_.handle);
+        metadataDirty_ = false;
+    }
+    if (frameIndex < activeSlotsFrameVersion_.size() &&
+        activeSlotsFrameVersion_[frameIndex] != activeSlotsVersion_) {
+        auto* mapped = static_cast<uint32_t*>(activeSlotsBuffersMapped_[frameIndex]);
+        if (mapped) {
+            if (!activeSlots_.empty()) {
+                std::memcpy(mapped, activeSlots_.data(), activeSlots_.size() * sizeof(uint32_t));
+                if (vmaFlushAllocation(allocator_, activeSlotsBuffers_[frameIndex].allocation, 0,
+                        VkDeviceSize(activeSlots_.size()) * sizeof(uint32_t)) != VK_SUCCESS)
+                    return false;
+            }
+            appendHostBarrier(hostBarriers, activeSlotsBuffers_[frameIndex].handle);
+            activeSlotsFrameVersion_[frameIndex] = activeSlotsVersion_;
+        }
+    }
+    if (batchParamsCount_ > 0) {
+        if (vmaFlushAllocation(allocator_, batchParamBuffers_[frameIndex].allocation, 0,
+                VkDeviceSize(batchParamsCount_) * sizeof(GroveGpuBatchParams)) != VK_SUCCESS)
+            return false;
+        appendHostBarrier(hostBarriers, batchParamBuffers_[frameIndex].handle);
+        batchParamsCount_ = 0;
+    }
+    if (!hostBarriers.empty()) {
         vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_HOST_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 0, nullptr, 1, &selectionBarrier, 0, nullptr);
+                             0, 0, nullptr, static_cast<uint32_t>(hostBarriers.size()), hostBarriers.data(), 0, nullptr);
     }
 
     if (stagedRecordCount_ == 0 || dirtyCopies_.empty()) return true;

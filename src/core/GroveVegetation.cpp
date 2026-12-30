@@ -648,6 +648,18 @@ Selection Vegetation::Select(const SelectionView& view, CullState* state) const 
     return Select(view, settings.cull, state);
 }
 
+bool Vegetation::PrepareSelectionData(std::string* error) const {
+    if (!settings.enabled || placements_.empty()) return true;
+    if (!cellsValid_ || placementBoundsWind_ != settings.wind) {
+        auto* self = const_cast<Vegetation*>(this);
+        if (!self->RebuildCellsInternal(error)) return false;
+    }
+    if (placementBounds_.size() != placements_.size()) {
+        if (!ComputePlacementBounds(error)) return false;
+    }
+    return true;
+}
+
 Selection Vegetation::Select(const SelectionView& view, const CullSettings& config, CullState* state) const {
     Selection result;
     result.stats.placements = static_cast<uint32_t>(placements_.size());

@@ -218,6 +218,10 @@ struct GpuResidentSettings {
     // Logical budget for resident instance records. The renderer also caps the
     // backing allocation at Grove::MaxGroveInstances records.
     uint64_t maxResidentBytes = 8ULL * 1024ULL * 1024ULL;
+    // Phase 11F opt-in GPU visibility/LOD selection. Resident placements are
+    // classified and visibly compacted by compute; CPU selection remains the
+    // fallback for scenes that exceed resident capacity/budgets or use impostors.
+    bool gpuDrivenSelection = false;
 };
 
 struct VegetationSettings {
@@ -309,6 +313,11 @@ struct RenderStats {
     double lastPreparationMs = 0.0;
     bool gpuResident = false;
     bool gpuResidentFallback = false;
+    bool gpuDrivenSelection = false;
+    bool gpuDrivenFallback = false;
+    uint32_t gpuDrivenCandidates = 0;
+    uint32_t gpuDrivenBatches = 0;
+    uint32_t uploadedGpuBatchParamsBytes = 0;
     uint32_t residentInstances = 0;
     uint32_t residentCapacity = 0;
     uint32_t residentOverflow = 0;
@@ -321,6 +330,8 @@ struct RenderStats {
     uint64_t residentBackingBytes = 0;
     uint64_t residentStagingBytes = 0;
     uint64_t residentSelectionBytes = 0;
+    uint64_t residentMetadataBytes = 0;
+    uint64_t residentBatchParamBytes = 0;
     bool gpuTimingAvailable = false;
     double gpuUploadMs = 0.0;
     double gpuShadowCullMs = 0.0;
@@ -419,6 +430,10 @@ public:
 
     Selection Select(const SelectionView& view, CullState* state = nullptr) const;
     Selection Select(const SelectionView& view, const CullSettings& config, CullState* state = nullptr) const;
+    // Ensures placement bounds (including wind margin and updated cells) are current
+    // for renderers that perform selection on the GPU without calling Select().
+    bool PrepareSelectionData(std::string* error = nullptr) const;
+    const std::vector<WorldBounds>& PlacementBounds() const { return placementBounds_; }
 
 private:
     std::vector<Species> species_;

@@ -253,6 +253,11 @@ bool ReadSettings(const Json& root, Grove::VegetationSettings& settings, std::st
             if (!enabled->is_boolean()) return Fail(&error, residentPath + ".Enabled must be boolean");
             resident.enabled = enabled->get<bool>();
         }
+        if (const auto driven = residentNode->find("GPUDrivenSelection"); driven != residentNode->end()) {
+            if (!driven->is_boolean())
+                return Fail(&error, residentPath + ".GPUDrivenSelection must be boolean");
+            resident.gpuDrivenSelection = driven->get<bool>();
+        }
         if (!ReadUnsigned(*residentNode, "MaxResidentInstances", resident.maxResidentInstances, false, error,
                           residentPath) ||
             !ReadUnsigned64(*residentNode, "MaxResidentBytes", resident.maxResidentBytes, false, error,
@@ -601,7 +606,8 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
     result["GPUResident"] = {
         {"Enabled", resident.enabled},
         {"MaxResidentInstances", resident.maxResidentInstances},
-        {"MaxResidentBytes", resident.maxResidentBytes}
+        {"MaxResidentBytes", resident.maxResidentBytes},
+        {"GPUDrivenSelection", resident.gpuDrivenSelection}
     };
     const auto& wind = vegetation.settings.wind;
     result["Wind"] = {

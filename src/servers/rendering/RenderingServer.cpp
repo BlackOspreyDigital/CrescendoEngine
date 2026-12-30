@@ -1107,12 +1107,22 @@ namespace Crescendo {
         const VkDescriptorSetLayoutBinding groveResidentSelectionBinding{
             17, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
         };
-        std::array<VkDescriptorSetLayoutBinding, 18> bindings = {
+        const VkDescriptorSetLayoutBinding groveResidentMetadataBinding{
+            18, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        const VkDescriptorSetLayoutBinding groveResidentActiveBinding{
+            19, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        const VkDescriptorSetLayoutBinding groveBatchParamsBinding{
+            20, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        std::array<VkDescriptorSetLayoutBinding, 21> bindings = {
             samplerLayoutBinding, skyLayoutBinding, ssboBinding, globalBinding,
             shadowBinding, refractionBinding, irradianceBinding, prefilterBinding, brdfBinding, depthBinding,
             foliageBinding, cloudAtlasBinding, groveColorInputBinding, groveShadowInputBinding,
             groveCulledOutputBinding, groveIndirectBinding, groveResidentInputBinding,
-            groveResidentSelectionBinding
+            groveResidentSelectionBinding, groveResidentMetadataBinding, groveResidentActiveBinding,
+            groveBatchParamsBinding
         };
 
         VkDescriptorSetLayoutCreateInfo layoutInfo{};
@@ -1636,11 +1646,45 @@ namespace Crescendo {
             groveResidentSelectionWrite.descriptorCount = 1;
             groveResidentSelectionWrite.pBufferInfo = &groveResidentSelectionInfo;
 
-            std::array<VkWriteDescriptorSet, 17> writes = {
+            VkDescriptorBufferInfo groveResidentMetadataInfo{};
+            groveResidentMetadataInfo.buffer = groveResident.MetadataBuffer();
+            groveResidentMetadataInfo.offset = 0;
+            groveResidentMetadataInfo.range = sizeof(GroveResidentMetadata) * GroveResidentStorage::MaxInstances;
+            VkWriteDescriptorSet groveResidentMetadataWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            groveResidentMetadataWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            groveResidentMetadataWrite.dstBinding = 18;
+            groveResidentMetadataWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            groveResidentMetadataWrite.descriptorCount = 1;
+            groveResidentMetadataWrite.pBufferInfo = &groveResidentMetadataInfo;
+
+            VkDescriptorBufferInfo groveResidentActiveInfo{};
+            groveResidentActiveInfo.buffer = groveResident.ActiveSlotsBuffer(static_cast<uint32_t>(i));
+            groveResidentActiveInfo.offset = 0;
+            groveResidentActiveInfo.range = sizeof(uint32_t) * GroveResidentStorage::MaxInstances;
+            VkWriteDescriptorSet groveResidentActiveWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            groveResidentActiveWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            groveResidentActiveWrite.dstBinding = 19;
+            groveResidentActiveWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            groveResidentActiveWrite.descriptorCount = 1;
+            groveResidentActiveWrite.pBufferInfo = &groveResidentActiveInfo;
+
+            VkDescriptorBufferInfo groveBatchParamsInfo{};
+            groveBatchParamsInfo.buffer = groveResident.BatchParamsBuffer(static_cast<uint32_t>(i));
+            groveBatchParamsInfo.offset = 0;
+            groveBatchParamsInfo.range = sizeof(GroveGpuBatchParams) * GroveResidentStorage::MaxGpuBatchParams;
+            VkWriteDescriptorSet groveBatchParamsWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            groveBatchParamsWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            groveBatchParamsWrite.dstBinding = 20;
+            groveBatchParamsWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            groveBatchParamsWrite.descriptorCount = 1;
+            groveBatchParamsWrite.pBufferInfo = &groveBatchParamsInfo;
+
+            std::array<VkWriteDescriptorSet, 20> writes = {
                 skyWrite, ssboWrite, globalWrite, shadowWrite, refWrite,
                 irradianceWrite, prefilterWrite, brdfWrite, depthWrite, foliageWrite, cloudAtlasWrite,
                 groveColorInputWrite, groveShadowInputWrite, groveCulledOutputWrite, groveIndirectWrite,
-                groveResidentInputWrite, groveResidentSelectionWrite
+                groveResidentInputWrite, groveResidentSelectionWrite, groveResidentMetadataWrite,
+                groveResidentActiveWrite, groveBatchParamsWrite
             };
             vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
         } // End of the frames-in-flight loop
@@ -5686,6 +5730,8 @@ namespace Crescendo {
             bool shadowResident = false;
             float visibleRadius = 0.0f;
             float shadowRadius = 0.0f;
+            uint32_t visibleGpuParam = UINT32_MAX;
+            uint32_t shadowGpuParam = UINT32_MAX;
         };
         struct GroveImpostorPlan {
             uint32_t species = 0;
@@ -5736,18 +5782,157 @@ namespace Crescendo {
             cull.maxShadowInstances = std::min<uint32_t>(cull.maxShadowInstances, MAX_GROVE_INSTANCES);
             cull.shadowDistance = std::min(cull.shadowDistance, static_cast<double>(config.shadowDistance));
             const auto groveSelectionStart = std::chrono::steady_clock::now();
-            const Grove::Selection selection = vegetation.Select(view, cull, &groveCullState);
+
+            struct GroveGpuDrivenPlacementInfo {
+                uint32_t placementIndex = 0;
+                uint32_t species = 0;
+                uint32_t variant = 0;
+                uint32_t slot = UINT32_MAX;
+                GroveResidentMetadataInput metadata;
+            };
+            struct GroveGpuDrivenGroup {
+                uint32_t species = 0;
+                uint32_t variant = 0;
+                uint32_t lodCount = 0;
+                uint32_t count = 0;
+                bool castShadows = false;
+            };
+            std::vector<GroveGpuDrivenPlacementInfo> gpuDrivenPlacements;
+            std::map<std::pair<uint32_t, uint32_t>, GroveGpuDrivenGroup> gpuDrivenGroups;
+            bool gpuDrivenActive = false;
+            bool gpuDrivenFallback = false;
+            uint32_t gpuDrivenBatchCount = 0;
+            const bool gpuDrivenRequested = groveResidentRequested &&
+                vegetation.settings.gpuResident.gpuDrivenSelection;
+            if (gpuDrivenRequested) {
+                bool eligible = vegetation.settings.enabled && vegetation.settings.cull.gpuCulling &&
+                    vegetation.settings.impostorDistance <= 0.0 &&
+                    groveCullPipeline != VK_NULL_HANDLE && groveCullPipelineLayout != VK_NULL_HANDLE &&
+                    !frameResources.groveIndirectBuffersMapped.empty() &&
+                    !frameResources.groveCulledInstanceBuffersMapped.empty() &&
+                    groveResident.Ready() && groveResident.Capacity() > 0;
+                std::string prepError;
+                if (eligible && !vegetation.PrepareSelectionData(&prepError)) eligible = false;
+                int materialUse = entityCount;
+                for (const auto* gpu : groveSpeciesGPU) {
+                    if (!gpu) continue;
+                    materialUse += static_cast<int>(gpu->materials.size());
+                }
+                if (materialUse > static_cast<int>(MAX_ENTITIES)) eligible = false;
+                const auto& placements = vegetation.Placements();
+                const auto& bounds = vegetation.PlacementBounds();
+                if (eligible && bounds.size() != placements.size()) eligible = false;
+                uint64_t requiredOutputCapacity = 0;
+                if (eligible && !placements.empty()) {
+                    for (std::size_t i = 0; i < placements.size(); ++i) {
+                        const auto& placement = placements[i];
+                        const std::size_t speciesIndex = vegetation.FindSpeciesIndex(placement.species);
+                        if (speciesIndex >= speciesList.size()) continue;
+                        const auto* gpu = groveSpeciesGPU[speciesIndex];
+                        if (!gpu || placement.variant >= gpu->variants.size()) continue;
+                        const uint32_t lodCount = static_cast<uint32_t>(gpu->variants[placement.variant].lods.size());
+                        if (lodCount == 0) continue;
+                        GroveGpuDrivenPlacementInfo info;
+                        info.placementIndex = static_cast<uint32_t>(i);
+                        info.species = static_cast<uint32_t>(speciesIndex);
+                        info.variant = placement.variant;
+                        info.metadata.bounds = bounds[i];
+                        info.metadata.species = info.species;
+                        info.metadata.variant = info.variant;
+                        info.metadata.lodCount = lodCount;
+                        const bool castShadows = cull.castShadows && speciesList[speciesIndex].prepared.castShadows;
+                        info.metadata.flags = castShadows ? GroveResidentMetadataCastShadows : 0u;
+                        if (speciesList[speciesIndex].impostor.has_value())
+                            info.metadata.flags |= GroveResidentMetadataHasImpostor;
+                        gpuDrivenPlacements.push_back(info);
+                        auto& group = gpuDrivenGroups[{info.species, info.variant}];
+                        group.species = info.species;
+                        group.variant = info.variant;
+                        group.lodCount = lodCount;
+                        group.castShadows = castShadows;
+                        ++group.count;
+                    }
+                    if (gpuDrivenPlacements.empty()) {
+                        eligible = false;
+                    } else {
+                        if (gpuDrivenPlacements.size() > cull.maxVisibleInstances ||
+                            (cull.castShadows && gpuDrivenPlacements.size() > cull.maxShadowInstances))
+                            eligible = false;
+                        if (gpuDrivenPlacements.size() > groveResident.Capacity())
+                            eligible = false;
+                        uint64_t requiredCommandEstimate = 0;
+                        for (const auto& [key, group] : gpuDrivenGroups) {
+                            (void)key;
+                            const auto* gpu = groveSpeciesGPU[group.species];
+                            const uint32_t copies = group.castShadows ? 2u : 1u;
+                            requiredOutputCapacity += uint64_t(group.count) * group.lodCount * copies;
+                            gpuDrivenBatchCount += group.lodCount * copies;
+                            if (gpu) {
+                                for (uint32_t lod = 0; lod < group.lodCount; ++lod) {
+                                    const uint64_t draws = gpu->variants[group.variant].lods[lod].draws.size();
+                                    requiredCommandEstimate += draws;
+                                    if (group.castShadows)
+                                        requiredCommandEstimate += draws * size_t(SHADOW_CASCADES + areaShadowCount);
+                                }
+                            }
+                        }
+                        if (requiredOutputCapacity > MAX_GROVE_INSTANCES ||
+                            gpuDrivenBatchCount > GroveResidentStorage::MaxGpuBatchParams ||
+                            requiredCommandEstimate > MAX_GROVE_INDIRECT_COMMANDS)
+                            eligible = false;
+                    }
+                } else if (eligible) {
+                    eligible = false; // nothing to classify; leave the normal empty path
+                }
+                if (eligible) {
+                    const uint32_t stagedStart = groveResident.StagedRecordCount();
+                    bool allResident = true;
+                    for (auto& info : gpuDrivenPlacements) {
+                        const auto& placement = placements[info.placementIndex];
+                        const auto* gpu = groveSpeciesGPU[info.species];
+                        if (!gpu || !groveResident.Acquire(currentFrame, info.placementIndex, placement,
+                                gpu->windStiffness, info.metadata, info.slot)) {
+                            allResident = false;
+                            break;
+                        }
+                    }
+                    if (!allResident) {
+                        groveResident.RollbackAcquisitions(stagedStart);
+                        eligible = false;
+                    }
+                }
+                if (eligible) {
+                    gpuDrivenActive = true;
+                } else if (!placements.empty()) {
+                    gpuDrivenFallback = true;
+                }
+            }
+
+            Grove::Selection selection;
+            if (!gpuDrivenActive) {
+                selection = vegetation.Select(view, cull, &groveCullState);
+            }
             groveStats.lastSelectionMs =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - groveSelectionStart).count();
             groveStats.enabled = true;
             groveStats.speciesCount = static_cast<uint32_t>(speciesList.size());
-            groveStats.culling = selection.stats;
+            groveStats.gpuDrivenSelection = gpuDrivenActive;
+            groveStats.gpuDrivenFallback = gpuDrivenFallback;
+            groveStats.gpuDrivenCandidates = gpuDrivenActive ?
+                static_cast<uint32_t>(gpuDrivenPlacements.size()) : 0;
+            groveStats.gpuDrivenBatches = gpuDrivenActive ? gpuDrivenBatchCount : 0;
+            if (gpuDrivenActive) {
+                groveStats.culling.placements = static_cast<uint32_t>(vegetation.Placements().size());
+                groveStats.culling.candidates = static_cast<uint32_t>(gpuDrivenPlacements.size());
+            } else {
+                groveStats.culling = selection.stats;
+            }
             groveStats.windEnabled = vegetation.settings.wind.enabled;
             groveStats.visibleCrossfade = selection.stats.visibleCrossfade;
             groveStats.shadowCrossfade = selection.stats.shadowCrossfade;
             const auto grovePrepStart = std::chrono::steady_clock::now();
 
-            if (!selection.visible.empty() || !selection.shadow.empty()) {
+            if (gpuDrivenActive || !selection.visible.empty() || !selection.shadow.empty()) {
                 for (std::size_t i = 0; i < groveSpeciesGPU.size(); ++i) {
                     auto* gpu = groveSpeciesGPU[i];
                     if (!gpu) continue;
@@ -5780,6 +5965,65 @@ namespace Crescendo {
                     ++groveStats.materialCount;
                 }
 
+                uint32_t visibleCursor = 0;
+                uint32_t shadowCursor = 0;
+                uint32_t visibleSelectionCursor = 0;
+                uint32_t shadowSelectionCursor = 0;
+                if (gpuDrivenActive) {
+                    allowGroveResident = true;
+                    auto* batchParams = groveResident.BatchParamsMapped(currentFrame);
+                    if (!batchParams) throw std::runtime_error("Missing Grove GPU-driven batch parameter buffer");
+                    uint32_t paramCursor = 0;
+                    uint32_t outputCursor = 0;
+                    const float threshold0 = cull.lodDistances.empty() ? 0.0f : static_cast<float>(cull.lodDistances[0]);
+                    const float threshold1 = cull.lodDistances.size() > 1
+                        ? static_cast<float>(cull.lodDistances[1])
+                        : (cull.lodDistances.empty() ? 0.0f : static_cast<float>(cull.lodDistances.back()));
+                    const float threshold2 = cull.lodDistances.empty()
+                        ? 0.0f : static_cast<float>(cull.lodDistances.back());
+                    for (const auto& [key, group] : gpuDrivenGroups) {
+                        (void)key;
+                        const auto* gpu = groveSpeciesGPU[group.species];
+                        if (!gpu || group.lodCount == 0) continue;
+                        for (uint32_t lod = 0; lod < group.lodCount; ++lod) {
+                            if (paramCursor + 1 > GroveResidentStorage::MaxGpuBatchParams) break;
+                            GroveBatchPlan plan{};
+                            plan.key = {group.species, group.variant, lod};
+                            GroveGpuBatchParams visibleParams;
+                            visibleParams.lodDistances = glm::vec4(threshold0, threshold1, threshold2,
+                                static_cast<float>(std::max(0.0, cull.crossfadeMeters)));
+                            visibleParams.distances = glm::vec4(
+                                static_cast<float>(std::max(0.0, cull.maxDistance)),
+                                static_cast<float>(cull.screenSpaceReferenceHeight), 0.0f, 0.0f);
+                            visibleParams.species = group.species;
+                            visibleParams.variant = group.variant;
+                            visibleParams.lod = lod;
+                            visibleParams.flags = cull.screenSpaceLod ? 1u : 0u;
+                            batchParams[paramCursor] = visibleParams;
+                            plan.visibleGpuParam = paramCursor++;
+                            plan.visibleOutputFirst = outputCursor;
+                            plan.visibleCount = group.count;
+                            plan.visibleResident = true;
+                            outputCursor += group.count;
+                            if (group.castShadows) {
+                                if (paramCursor + 1 > GroveResidentStorage::MaxGpuBatchParams) break;
+                                GroveGpuBatchParams shadowParams = visibleParams;
+                                shadowParams.distances.x = static_cast<float>(std::max(0.0, cull.shadowDistance));
+                                batchParams[paramCursor] = shadowParams;
+                                plan.shadowGpuParam = paramCursor++;
+                                plan.shadowOutputFirst = outputCursor;
+                                plan.shadowCount = group.count;
+                                plan.shadowResident = true;
+                                outputCursor += group.count;
+                            }
+                            if (plan.visibleCount == 0 && plan.shadowCount == 0) continue;
+                            groveDrawPlans.push_back(plan);
+                        }
+                    }
+                    groveResident.MarkBatchParamsFlush(currentFrame, paramCursor);
+                    groveStats.uploadedGpuBatchParamsBytes =
+                        paramCursor * static_cast<uint32_t>(sizeof(GroveGpuBatchParams));
+                } else {
                 struct GroveInstanceUpload {
                     uint32_t placement = 0;
                     float fade = 1.0f; // positive = normal dither, negative = complementary phase
@@ -5842,12 +6086,8 @@ namespace Crescendo {
                     frameResources.groveInstanceBuffersMapped[currentFrame]);
                 auto* shadowGPU = static_cast<GroveGPUInstance*>(
                     frameResources.groveShadowInstanceBuffersMapped[currentFrame]);
-                uint32_t visibleCursor = 0;
-                uint32_t shadowCursor = 0;
                 uint32_t visibleOutputCursor = 0;
                 uint32_t shadowOutputCursor = 0;
-                uint32_t visibleSelectionCursor = 0;
-                uint32_t shadowSelectionCursor = 0;
                 const auto& placements = vegetation.Placements();
                 const auto placementPhase = [](const Grove::Placement& placement) {
                     uint32_t hash = 2166136261u;
@@ -5960,6 +6200,7 @@ namespace Crescendo {
                     groveStats.visibleInstances += plan.visibleCount;
                     groveStats.shadowInstances += plan.shadowCount;
                 }
+                }
                 const VkDeviceSize visibleBytes = VkDeviceSize(visibleCursor) * sizeof(GroveGPUInstance);
                 const VkDeviceSize shadowBytes = VkDeviceSize(shadowCursor) * sizeof(GroveGPUInstance);
                 if (visibleBytes > 0 && vmaFlushAllocation(allocator,
@@ -6036,6 +6277,8 @@ namespace Crescendo {
         groveStats.residentBackingBytes = groveResident.BackingBytes();
         groveStats.residentStagingBytes = groveResident.StagingBytes();
         groveStats.residentSelectionBytes = groveResident.SelectionBytes();
+        groveStats.residentMetadataBytes = groveResident.MetadataBytes() + groveResident.ActiveSlotBytes();
+        groveStats.residentBatchParamBytes = groveResident.BatchParamBytes();
 
         const uint32_t groveShadowPassCount = SHADOW_CASCADES + areaShadowCount;
         if (!groveDrawPlans.empty() && scene->vegetation.settings.cull.gpuCulling) {
@@ -6132,7 +6375,7 @@ namespace Crescendo {
         };
         const auto groveRecordCull = [&](uint32_t inputKind, uint32_t inputFirst, uint32_t inputCount,
                                          uint32_t outputFirst, uint32_t commandIndex, float radius,
-                                         const std::array<glm::dvec4, 6>& planes) {
+                                         const std::array<glm::dvec4, 6>& planes, uint32_t outputCapacity) {
             if (!groveGpuCulling || !groveIndirectMapped || inputCount == 0 ||
                 commandIndex >= MAX_GROVE_INDIRECT_COMMANDS) return;
             GroveCullPushConsts push{};
@@ -6144,7 +6387,7 @@ namespace Crescendo {
             push.indexCount = 0;
             push.boundingRadius = radius;
             push.inputKind = inputKind;
-            push.outputCapacity = static_cast<uint32_t>(MAX_GROVE_INSTANCES);
+            push.outputCapacity = outputCapacity;
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_COMPUTE, groveCullPipeline);
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_COMPUTE,
                 groveCullPipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
@@ -6342,10 +6585,16 @@ namespace Crescendo {
                         }
                     }
                 if (firstCommand != std::numeric_limits<uint32_t>::max() && drawCommands > 0) {
-                    const uint32_t inputKind = plan.shadowResident ? 4u : 1u;
-                    const uint32_t inputOffset = plan.shadowResident ? plan.shadowSelectionFirst : plan.shadowFirst;
-                    groveRecordCull(inputKind, inputOffset, plan.shadowCount, plan.shadowOutputFirst,
-                        firstCommand, plan.shadowRadius, cullPlanes);
+                    const bool gpuDriven = plan.shadowGpuParam != UINT32_MAX;
+                    const uint32_t inputKind = gpuDriven ? 6u : (plan.shadowResident ? 4u : 1u);
+                    const uint32_t inputOffset = gpuDriven ? plan.shadowGpuParam :
+                        (plan.shadowResident ? plan.shadowSelectionFirst : plan.shadowFirst);
+                    const uint32_t inputCount = gpuDriven ? groveResident.ActiveSlotCount() : plan.shadowCount;
+                    const uint32_t outputCapacity = gpuDriven
+                        ? plan.shadowOutputFirst + plan.shadowCount
+                        : static_cast<uint32_t>(MAX_GROVE_INSTANCES);
+                    groveRecordCull(inputKind, inputOffset, inputCount, plan.shadowOutputFirst,
+                        firstCommand, plan.shadowRadius, cullPlanes, outputCapacity);
                         pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands, plan.shadowCount});
                         anyDispatch = true;
                     }
@@ -6529,10 +6778,16 @@ namespace Crescendo {
                     }
                 }
                 if (firstCommand != std::numeric_limits<uint32_t>::max() && drawCommands > 0) {
-                    const uint32_t inputKind = plan.visibleResident ? 3u : 0u;
-                    const uint32_t inputOffset = plan.visibleResident ? plan.visibleSelectionFirst : plan.visibleFirst;
-                    groveRecordCull(inputKind, inputOffset, plan.visibleCount, plan.visibleOutputFirst,
-                        firstCommand, plan.visibleRadius, cullPlanes);
+                    const bool gpuDriven = plan.visibleGpuParam != UINT32_MAX;
+                    const uint32_t inputKind = gpuDriven ? 5u : (plan.visibleResident ? 3u : 0u);
+                    const uint32_t inputOffset = gpuDriven ? plan.visibleGpuParam :
+                        (plan.visibleResident ? plan.visibleSelectionFirst : plan.visibleFirst);
+                    const uint32_t inputCount = gpuDriven ? groveResident.ActiveSlotCount() : plan.visibleCount;
+                    const uint32_t outputCapacity = gpuDriven
+                        ? plan.visibleOutputFirst + plan.visibleCount
+                        : static_cast<uint32_t>(MAX_GROVE_INSTANCES);
+                    groveRecordCull(inputKind, inputOffset, inputCount, plan.visibleOutputFirst,
+                        firstCommand, plan.visibleRadius, cullPlanes, outputCapacity);
                     pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands, plan.visibleCount});
                     anyDispatch = true;
                 }
