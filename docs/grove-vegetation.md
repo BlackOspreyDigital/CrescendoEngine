@@ -91,6 +91,8 @@ See [Grove Phase 11E validation](grove-phase11e-validation.md) for the CPU/GPU a
 
 Phase 11E.1 adds landscape material-aware scatter through the renderer-neutral [`Surface.hpp`](../include/crescendo/Surface.hpp) sampler and optional `ScatterRecipe::surface` filters. Heightfield samples expose position, normal, local up, revision and normalized `base`/`grass`/`dirt` weights matching the terrain shader; filtered recipes reject unpainted/asphalt material and missing layer data, support layer-weight density modulation and edge clearance, and regenerate only affected scatter cells after paint/undo/redo or mesh edits. See [Phase 11E.1 validation](grove-phase11e1-validation.md).
 
+Phase 11F adds opt-in **GPU-driven selection** (`GPUResident.GPUDrivenSelection`). Resident slots carry per-slot species/variant/LOD/bounds metadata, a per-frame active-slot list and per-batch selection parameters; `grove_cull.comp` classifies active resident placements, applies distance/frustum tests, LOD tiers, screen-space scaling and dither crossfade, and compacts them directly into per-batch indirect draw ranges. The CPU selection path remains the default and the fallback for budget overflow, resident capacity, impostors and scenes outside the GPU-driven limits; collision data stays CPU-owned. See [Phase 11F validation](grove-phase11f-validation.md).
+
 ## SDK example
 
 ```cpp
