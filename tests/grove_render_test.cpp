@@ -209,6 +209,38 @@ int main() {
                         static_cast<float>(std::fmod(8 * 0.7, 6.283185307))) < 1e-4f,
                "manual placement wind phase did not round-trip through scene serialization");
     }
+    {
+        std::string recipeError;
+        const Grove::ScatterRecipe originalRecipe = engine.scene.vegetation.ScatterRecipes().front();
+        Grove::ScatterRecipe filtered = originalRecipe;
+        filtered.surface.enabled = true;
+        filtered.surface.allowedLayers = {"grass"};
+        filtered.surface.excludedLayers = {"base"};
+        filtered.surface.minAllowedWeight = 0.6;
+        filtered.surface.excludedThreshold = 0.1;
+        filtered.surface.densityFromWeight = 0.35;
+        filtered.surface.edgeClearance = 2.5;
+        Expect(engine.scene.vegetation.UpdateScatterRecipe(0, filtered, &recipeError),
+               recipeError.empty() ? "could not apply surface filter recipe" : recipeError.c_str());
+        const fs::path surfaceRoundTripPath = cacheRoot / "surface_roundtrip.json";
+        SceneSerializer writer(&engine.scene, renderer);
+        Expect(writer.Serialize(surfaceRoundTripPath.string()), "surface-filtered scene did not serialize");
+        Scene roundTrip;
+        SceneSerializer reader(&roundTrip, renderer);
+        Expect(reader.Deserialize(surfaceRoundTripPath.string()), "surface-filtered scene did not deserialize");
+        Expect(roundTrip.vegetation.ScatterRecipes().size() == 1,
+               "surface-filtered scatter recipe did not round-trip");
+        const auto& loaded = roundTrip.vegetation.ScatterRecipes().front().surface;
+        Expect(loaded.enabled && loaded.allowedLayers == std::vector<std::string>{"grass"} &&
+               loaded.excludedLayers == std::vector<std::string>{"base"} &&
+               std::abs(loaded.minAllowedWeight - 0.6) < 1e-6 &&
+               std::abs(loaded.excludedThreshold - 0.1) < 1e-6 &&
+               std::abs(loaded.densityFromWeight - 0.35) < 1e-6 &&
+               std::abs(loaded.edgeClearance - 2.5) < 1e-6,
+               "surface filter settings did not round-trip through scene serialization");
+        Expect(engine.scene.vegetation.UpdateScatterRecipe(0, originalRecipe, &recipeError),
+               recipeError.empty() ? "could not restore original scatter recipe" : recipeError.c_str());
+    }
 
     Camera* camera = renderer->GetMainCamera();
     Expect(camera != nullptr, "Grove render test has no camera");

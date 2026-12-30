@@ -171,6 +171,7 @@ foreach(_required
     include/crescendo/Grove.hpp
     include/crescendo/GroveVegetation.hpp
     include/crescendo/GroveImpostor.hpp
+    include/crescendo/Surface.hpp
     include/crescendo/GroveProcedural.hpp
     include/crescendo/GroveFoliageAtlas.hpp
     bin/CrescendoGrove
@@ -372,6 +373,7 @@ file(WRITE "${_consumer_dir}/src/main.cpp" [=[
 #include <crescendo/GroveFoliageAtlas.hpp>
 #include <crescendo/GroveProcedural.hpp>
 #include <crescendo/GroveVegetation.hpp>
+#include <crescendo/Surface.hpp>
 #include <imgui.h>
 #include <memory>
 
@@ -419,6 +421,20 @@ int main(int argc, char* argv[]) {
     installedRenderStatsProbe.gpuTimingAvailable = true;
     (void)installedVegetationProbe;
     (void)installedRenderStatsProbe;
+    Crescendo::Grove::ScatterRecipe installedScatterProbe;
+    installedScatterProbe.surface.enabled = true;
+    installedScatterProbe.surface.allowedLayers = {"grass"};
+    installedScatterProbe.surface.minAllowedWeight = 0.5;
+    Crescendo::SurfaceSample installedSurfaceProbe;
+    installedSurfaceProbe.valid = true;
+    installedSurfaceProbe.layers[0] = {Crescendo::SurfaceLayerIdOf("grass"), 1.0f};
+    installedSurfaceProbe.layerCount = 1;
+    const auto installedFilterProbe =
+        Crescendo::Grove::EvaluateScatterSurfaceFilter(installedScatterProbe.surface, installedSurfaceProbe);
+    (void)installedFilterProbe;
+    Crescendo::SurfaceTransform installedTransformProbe;
+    installedTransformProbe.origin = {1.0, 2.0, 3.0};
+    (void)installedTransformProbe;
     Crescendo::SpectraHostOptions options;
     options.windowWidth = 640;
     options.windowHeight = 480;
