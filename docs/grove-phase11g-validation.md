@@ -1,5 +1,11 @@
 # Grove Phase 11G validation — Hi-Z occlusion culling
 
+> Phase 11G.1 later corrected MSAA depth-resolve conservatism, odd-dimension mip
+> reduction, the depth compute barrier and redundant pre-LOD Hi-Z tests. The
+> 27-evaluation figure below was the pre-11G.1 per-LOD-plan behavior; the
+> current counter counts accepted-batch candidate tests. See
+> [Phase 11G.1 validation](grove-phase11g1-validation.md).
+
 Date: 2026-12-30. Repository: Crescendo. This phase adds opt-in Hi-Z
 occlusion culling to the Phase 11F GPU-driven Grove resident selection path.
 The CPU selection path, collision data and existing renderer behavior remain
