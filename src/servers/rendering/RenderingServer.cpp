@@ -215,6 +215,7 @@ namespace Crescendo {
         if (!createShadowPipeline()) return false;
         if (!createGroveShadowPipelines()) return false;
         if (!createGroveCullPipeline()) return false;
+        if (!createGroveHiZPipeline()) return false;
         if (!createFoliageShadowPipeline()) return false;
         if (!createSSRPipeline(false) || !createSSRPipeline(true)) return false;
         if (!createComputePipelines()) return false;
@@ -1116,13 +1117,19 @@ namespace Crescendo {
         const VkDescriptorSetLayoutBinding groveBatchParamsBinding{
             20, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
         };
-        std::array<VkDescriptorSetLayoutBinding, 21> bindings = {
+        const VkDescriptorSetLayoutBinding groveHiZSamplerBinding{
+            21, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        const VkDescriptorSetLayoutBinding groveHiZCounterBinding{
+            22, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        std::array<VkDescriptorSetLayoutBinding, 23> bindings = {
             samplerLayoutBinding, skyLayoutBinding, ssboBinding, globalBinding,
             shadowBinding, refractionBinding, irradianceBinding, prefilterBinding, brdfBinding, depthBinding,
             foliageBinding, cloudAtlasBinding, groveColorInputBinding, groveShadowInputBinding,
             groveCulledOutputBinding, groveIndirectBinding, groveResidentInputBinding,
             groveResidentSelectionBinding, groveResidentMetadataBinding, groveResidentActiveBinding,
-            groveBatchParamsBinding
+            groveBatchParamsBinding, groveHiZSamplerBinding, groveHiZCounterBinding
         };
 
         VkDescriptorSetLayoutCreateInfo layoutInfo{};
@@ -1133,6 +1140,19 @@ namespace Crescendo {
         if (vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &descriptorSetLayout) != VK_SUCCESS) {
             return false;
         }
+
+        const VkDescriptorSetLayoutBinding hiZSourceBinding{
+            0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        const VkDescriptorSetLayoutBinding hiZDestBinding{
+            1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr
+        };
+        const std::array<VkDescriptorSetLayoutBinding, 2> hiZBindings{hiZSourceBinding, hiZDestBinding};
+        VkDescriptorSetLayoutCreateInfo hiZLayoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        hiZLayoutInfo.bindingCount = static_cast<uint32_t>(hiZBindings.size());
+        hiZLayoutInfo.pBindings = hiZBindings.data();
+        if (vkCreateDescriptorSetLayout(device, &hiZLayoutInfo, nullptr, &groveHiZDescriptorSetLayout) != VK_SUCCESS)
+            return false;
 
         // =========================================================
         // 2. POST-PROCESS LAYOUT (Set 1)
@@ -1375,6 +1395,11 @@ namespace Crescendo {
                 frameResources.groveImpostorInstanceBuffersMapped,
                 sizeof(GroveImpostorGPUInstance) * MAX_GROVE_INSTANCES,
                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.groveHiZCounterBuffers,
+                frameResources.groveHiZCounterBuffersMapped,
+                sizeof(uint32_t),
+                VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
             !createMappedBuffers(
                 frameResources.cloudSpriteBuffers,
                 frameResources.cloudSpriteBuffersMapped,
@@ -1679,12 +1704,34 @@ namespace Crescendo {
             groveBatchParamsWrite.descriptorCount = 1;
             groveBatchParamsWrite.pBufferInfo = &groveBatchParamsInfo;
 
-            std::array<VkWriteDescriptorSet, 20> writes = {
+            VkDescriptorImageInfo groveHiZInfo{};
+            groveHiZInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            groveHiZInfo.imageView = targets.hiZDepth.view;
+            groveHiZInfo.sampler = targets.sampler;
+            VkWriteDescriptorSet groveHiZWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            groveHiZWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            groveHiZWrite.dstBinding = 21;
+            groveHiZWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            groveHiZWrite.descriptorCount = 1;
+            groveHiZWrite.pImageInfo = &groveHiZInfo;
+
+            VkDescriptorBufferInfo groveHiZCounterInfo{};
+            groveHiZCounterInfo.buffer = frameResources.groveHiZCounterBuffers[i].handle;
+            groveHiZCounterInfo.offset = 0;
+            groveHiZCounterInfo.range = sizeof(uint32_t);
+            VkWriteDescriptorSet groveHiZCounterWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            groveHiZCounterWrite.dstSet = frameResources.sceneDescriptorSets[i];
+            groveHiZCounterWrite.dstBinding = 22;
+            groveHiZCounterWrite.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            groveHiZCounterWrite.descriptorCount = 1;
+            groveHiZCounterWrite.pBufferInfo = &groveHiZCounterInfo;
+
+            std::array<VkWriteDescriptorSet, 22> writes = {
                 skyWrite, ssboWrite, globalWrite, shadowWrite, refWrite,
                 irradianceWrite, prefilterWrite, brdfWrite, depthWrite, foliageWrite, cloudAtlasWrite,
                 groveColorInputWrite, groveShadowInputWrite, groveCulledOutputWrite, groveIndirectWrite,
                 groveResidentInputWrite, groveResidentSelectionWrite, groveResidentMetadataWrite,
-                groveResidentActiveWrite, groveBatchParamsWrite
+                groveResidentActiveWrite, groveBatchParamsWrite, groveHiZWrite, groveHiZCounterWrite
             };
             vkUpdateDescriptorSets(device, static_cast<uint32_t>(writes.size()), writes.data(), 0, nullptr);
         } // End of the frames-in-flight loop
@@ -3303,6 +3350,52 @@ namespace Crescendo {
         return true;
     }
 
+    bool RenderingServer::createGroveHiZPipeline() {
+        if (groveHiZPipeline != VK_NULL_HANDLE) return true;
+        auto shaderCode = ReadShaderCode("shaders/grove_hiz.comp.spv");
+        if (shaderCode.empty()) {
+            std::cerr << "[Grove] Missing Hi-Z pyramid compute shader\n";
+            return false;
+        }
+        VkShaderModule shaderModule = createShaderModule(shaderCode);
+        if (shaderModule == VK_NULL_HANDLE) return false;
+        struct GroveHiZPushConsts {
+            int32_t sourceWidth = 0;
+            int32_t sourceHeight = 0;
+            int32_t destWidth = 0;
+            int32_t destHeight = 0;
+        };
+        VkPushConstantRange pushConstant{};
+        pushConstant.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        pushConstant.offset = 0;
+        pushConstant.size = sizeof(GroveHiZPushConsts);
+        VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layoutInfo.setLayoutCount = 1;
+        layoutInfo.pSetLayouts = &groveHiZDescriptorSetLayout;
+        layoutInfo.pushConstantRangeCount = 1;
+        layoutInfo.pPushConstantRanges = &pushConstant;
+        if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &groveHiZPipelineLayout) != VK_SUCCESS) {
+            vkDestroyShaderModule(device, shaderModule, nullptr);
+            return false;
+        }
+        VkComputePipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        pipelineInfo.layout = groveHiZPipelineLayout;
+        pipelineInfo.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        pipelineInfo.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        pipelineInfo.stage.module = shaderModule;
+        pipelineInfo.stage.pName = "main";
+        const VkResult result = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &groveHiZPipeline);
+        vkDestroyShaderModule(device, shaderModule, nullptr);
+        if (result != VK_SUCCESS) {
+            std::cerr << "[Grove] Could not create Hi-Z parent pipeline (VkResult " << result << ")\n";
+            vkDestroyPipelineLayout(device, groveHiZPipelineLayout, nullptr);
+            groveHiZPipelineLayout = VK_NULL_HANDLE;
+            groveHiZPipeline = VK_NULL_HANDLE;
+            return false;
+        }
+        return true;
+    }
+
     bool RenderingServer::createGroveShadowPipelines() {
         if (groveShadowPipeline != VK_NULL_HANDLE && groveAreaShadowPipeline != VK_NULL_HANDLE &&
             groveShadowMaskPipeline != VK_NULL_HANDLE && groveAreaShadowMaskPipeline != VK_NULL_HANDLE) return true;
@@ -4609,6 +4702,9 @@ namespace Crescendo {
             frameResources.groveImpostorInstanceBuffers,
             frameResources.groveImpostorInstanceBuffersMapped);
         destroyMappedBuffers(
+            frameResources.groveHiZCounterBuffers,
+            frameResources.groveHiZCounterBuffersMapped);
+        destroyMappedBuffers(
             frameResources.cloudSpriteBuffers,
             frameResources.cloudSpriteBuffersMapped);
         destroyMappedBuffers(
@@ -5246,6 +5342,14 @@ namespace Crescendo {
             completedSubmitSerial = previousSubmit;
             collectRetiredProjectResources();
         }
+        if (previousSubmit > 0 && currentFrame < frameResources.groveHiZCounterBuffersMapped.size() &&
+            frameResources.groveHiZCounterBuffersMapped[currentFrame] != nullptr &&
+            currentFrame < frameResources.groveHiZCounterBuffers.size()) {
+            vmaInvalidateAllocation(allocator, frameResources.groveHiZCounterBuffers[currentFrame].allocation,
+                0, sizeof(uint32_t));
+            groveStats.hiZCulledCandidates =
+                *static_cast<uint32_t*>(frameResources.groveHiZCounterBuffersMapped[currentFrame]);
+        }
         collectGroveGpuTimings(currentFrame, completedSubmitSerial);
         const uint64_t drawSerial = lastSubmitSerial + 1;
         if (scene->vegetation.settings.streaming.enabled) {
@@ -5501,6 +5605,21 @@ namespace Crescendo {
             throw std::runtime_error("Failed to begin the current frame command buffer");
         if (groveTiming) {
             vkCmdResetQueryPool(commandBuffers[currentFrame], groveTimestampPool, groveQueryBase, GROVE_TIMESTAMP_COUNT);
+        }
+        vkCmdFillBuffer(commandBuffers[currentFrame],
+            frameResources.groveHiZCounterBuffers[currentFrame].handle, 0, sizeof(uint32_t), 0);
+        {
+            VkBufferMemoryBarrier counterBarrier{};
+            counterBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            counterBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            counterBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            counterBarrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            counterBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            counterBarrier.buffer = frameResources.groveHiZCounterBuffers[currentFrame].handle;
+            counterBarrier.offset = 0;
+            counterBarrier.size = sizeof(uint32_t);
+            vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &counterBarrier, 0, nullptr);
         }
 
         float aspectRatio = 1.0f;
@@ -6373,6 +6492,8 @@ namespace Crescendo {
             vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &barrier, 0, nullptr);
         };
+        bool groveHiZEnabledForCull = false;
+        uint32_t groveHiZLevelsForCull = 0;
         const auto groveRecordCull = [&](uint32_t inputKind, uint32_t inputFirst, uint32_t inputCount,
                                          uint32_t outputFirst, uint32_t commandIndex, float radius,
                                          const std::array<glm::dvec4, 6>& planes, uint32_t outputCapacity) {
@@ -6384,7 +6505,7 @@ namespace Crescendo {
             push.inputCount = inputCount;
             push.outputOffset = outputFirst;
             push.commandIndex = commandIndex;
-            push.indexCount = 0;
+            push.indexCount = (groveHiZEnabledForCull && inputKind == 5u) ? groveHiZLevelsForCull : 0u;
             push.boundingRadius = radius;
             push.inputKind = inputKind;
             push.outputCapacity = outputCapacity;
@@ -6745,66 +6866,79 @@ namespace Crescendo {
             vkCmdEndRenderPass(commandBuffers[currentFrame]);
         }
 
-        groveStamp(groveColorTimingBase + 0u, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+        const bool groveHiZRequested = scene->vegetation.settings.cull.hiZOcclusion;
+        bool groveHiZActive = groveHiZRequested && groveStats.gpuDrivenSelection && !lightingDebug &&
+            groveHiZPipeline != VK_NULL_HANDLE && groveHiZPipelineLayout != VK_NULL_HANDLE &&
+            targets.hiZDepth.handle != VK_NULL_HANDLE && !targets.hiZDescriptorSets.empty() &&
+            !groveDrawPlans.empty();
+        if (groveHiZRequested && !groveHiZActive) groveStats.hiZOcclusionFallback = true;
+        groveStats.hiZOcclusion = false;
+        groveStats.hiZPyramidLevels = 0;
+        groveStats.hiZBuildDispatches = 0;
+
         std::vector<std::vector<uint32_t>> groveColorCommands;
-        if (groveGpuCulling && !groveDrawPlans.empty()) {
-            groveCullReadBarrier();
-            groveColorCommands.resize(groveDrawPlans.size());
-            const auto cullPlanes = Grove::Frustum::FromViewProjection(glm::dmat4(vp)).planes;
-            bool anyDispatch = false;
-            std::vector<PendingCullFinalize> pendingFinalizes;
-            for (std::size_t planIndex = 0; planIndex < groveDrawPlans.size(); ++planIndex) {
-                const auto& plan = groveDrawPlans[planIndex];
-                if (plan.visibleCount == 0 || plan.key.species >= groveSpeciesGPU.size()) continue;
-                const auto* gpu = groveSpeciesGPU[plan.key.species];
-                const uint32_t materialBase = groveMaterialBase[plan.key.species];
-                if (!gpu || materialBase == std::numeric_limits<uint32_t>::max() ||
-                    plan.key.variant >= gpu->variants.size() ||
-                    plan.key.lod >= gpu->variants[plan.key.variant].lods.size()) continue;
-                const auto& draws = gpu->variants[plan.key.variant].lods[plan.key.lod].draws;
-                uint32_t firstCommand = std::numeric_limits<uint32_t>::max();
-                uint32_t drawCommands = 0;
-                for (const auto& draw : draws) {
-                    if (draw.meshIndex >= gpu->meshes.size() || draw.materialIndex >= gpu->materials.size()) continue;
-                    const auto& material = gpu->materials[draw.materialIndex];
-                    if (!material.supported) continue;
-                    const auto& mesh = gpu->meshes[draw.meshIndex];
-                    if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) continue;
-                    const uint32_t command = groveAllocateCommand(mesh.indexCount);
-                    groveColorCommands[planIndex].push_back(command);
-                    if (command != std::numeric_limits<uint32_t>::max()) {
-                        if (firstCommand == std::numeric_limits<uint32_t>::max()) firstCommand = command;
-                        ++drawCommands;
+        const auto recordGroveColorCull = [&]() {
+            groveStamp(groveColorTimingBase + 0u, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
+            if (groveGpuCulling && !groveDrawPlans.empty()) {
+                groveCullReadBarrier();
+                groveColorCommands.resize(groveDrawPlans.size());
+                const auto cullPlanes = Grove::Frustum::FromViewProjection(glm::dmat4(vp)).planes;
+                bool anyDispatch = false;
+                std::vector<PendingCullFinalize> pendingFinalizes;
+                for (std::size_t planIndex = 0; planIndex < groveDrawPlans.size(); ++planIndex) {
+                    const auto& plan = groveDrawPlans[planIndex];
+                    if (plan.visibleCount == 0 || plan.key.species >= groveSpeciesGPU.size()) continue;
+                    const auto* gpu = groveSpeciesGPU[plan.key.species];
+                    const uint32_t materialBase = groveMaterialBase[plan.key.species];
+                    if (!gpu || materialBase == std::numeric_limits<uint32_t>::max() ||
+                        plan.key.variant >= gpu->variants.size() ||
+                        plan.key.lod >= gpu->variants[plan.key.variant].lods.size()) continue;
+                    const auto& draws = gpu->variants[plan.key.variant].lods[plan.key.lod].draws;
+                    uint32_t firstCommand = std::numeric_limits<uint32_t>::max();
+                    uint32_t drawCommands = 0;
+                    for (const auto& draw : draws) {
+                        if (draw.meshIndex >= gpu->meshes.size() || draw.materialIndex >= gpu->materials.size()) continue;
+                        const auto& material = gpu->materials[draw.materialIndex];
+                        if (!material.supported) continue;
+                        const auto& mesh = gpu->meshes[draw.meshIndex];
+                        if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) continue;
+                        const uint32_t command = groveAllocateCommand(mesh.indexCount);
+                        groveColorCommands[planIndex].push_back(command);
+                        if (command != std::numeric_limits<uint32_t>::max()) {
+                            if (firstCommand == std::numeric_limits<uint32_t>::max()) firstCommand = command;
+                            ++drawCommands;
+                        }
+                    }
+                    if (firstCommand != std::numeric_limits<uint32_t>::max() && drawCommands > 0) {
+                        const bool gpuDriven = plan.visibleGpuParam != UINT32_MAX;
+                        const uint32_t inputKind = gpuDriven ? 5u : (plan.visibleResident ? 3u : 0u);
+                        const uint32_t inputOffset = gpuDriven ? plan.visibleGpuParam :
+                            (plan.visibleResident ? plan.visibleSelectionFirst : plan.visibleFirst);
+                        const uint32_t inputCount = gpuDriven ? groveResident.ActiveSlotCount() : plan.visibleCount;
+                        const uint32_t outputCapacity = gpuDriven
+                            ? plan.visibleOutputFirst + plan.visibleCount
+                            : static_cast<uint32_t>(MAX_GROVE_INSTANCES);
+                        groveRecordCull(inputKind, inputOffset, inputCount, plan.visibleOutputFirst,
+                            firstCommand, plan.visibleRadius, cullPlanes, outputCapacity);
+                        pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands, plan.visibleCount});
+                        anyDispatch = true;
                     }
                 }
-                if (firstCommand != std::numeric_limits<uint32_t>::max() && drawCommands > 0) {
-                    const bool gpuDriven = plan.visibleGpuParam != UINT32_MAX;
-                    const uint32_t inputKind = gpuDriven ? 5u : (plan.visibleResident ? 3u : 0u);
-                    const uint32_t inputOffset = gpuDriven ? plan.visibleGpuParam :
-                        (plan.visibleResident ? plan.visibleSelectionFirst : plan.visibleFirst);
-                    const uint32_t inputCount = gpuDriven ? groveResident.ActiveSlotCount() : plan.visibleCount;
-                    const uint32_t outputCapacity = gpuDriven
-                        ? plan.visibleOutputFirst + plan.visibleCount
-                        : static_cast<uint32_t>(MAX_GROVE_INSTANCES);
-                    groveRecordCull(inputKind, inputOffset, inputCount, plan.visibleOutputFirst,
-                        firstCommand, plan.visibleRadius, cullPlanes, outputCapacity);
-                    pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands, plan.visibleCount});
-                    anyDispatch = true;
+                groveStamp(groveColorTimingBase + 1u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+                if (!pendingFinalizes.empty()) {
+                    groveCullCountBarrier();
+                    for (const auto& pending : pendingFinalizes) {
+                        groveRecordFinalize(pending.canonicalCommand, pending.firstTargetCommand,
+                            pending.targetCount, pending.maxCount);
+                    }
                 }
+                if (anyDispatch) groveCullBarrier();
+            } else {
+                groveStamp(groveColorTimingBase + 1u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
             }
-            groveStamp(groveColorTimingBase + 1u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-            if (!pendingFinalizes.empty()) {
-                groveCullCountBarrier();
-                for (const auto& pending : pendingFinalizes) {
-                    groveRecordFinalize(pending.canonicalCommand, pending.firstTargetCommand,
-                        pending.targetCount, pending.maxCount);
-                }
-            }
-            if (anyDispatch) groveCullBarrier();
-        } else {
-            groveStamp(groveColorTimingBase + 1u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
-        }
-        groveStamp(groveColorTimingBase + 2u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+            groveStamp(groveColorTimingBase + 2u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+        };
+        if (!groveHiZActive) recordGroveColorCull();
 
         // =========================================================
         // PASS 1: OFFSCREEN SCENE (HDR), dynamically rendered
@@ -6895,6 +7029,48 @@ namespace Crescendo {
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
             for (auto* ent : opaqueList) drawEntity(ent);
+            if (groveHiZActive) {
+                const VkCommandBuffer hizCmd = commandBuffers[currentFrame];
+                endViewportRendering(hizCmd, targets, true, false);
+                uint32_t previousWidth = targets.extent.width;
+                uint32_t previousHeight = targets.extent.height;
+                for (uint32_t level = 0; level < targets.hiZMipLevels; ++level) {
+                    const uint32_t sourceWidth = level == 0 ? targets.extent.width : previousWidth;
+                    const uint32_t sourceHeight = level == 0 ? targets.extent.height : previousHeight;
+                    const uint32_t destWidth = level == 0 ? sourceWidth : std::max(1u, (previousWidth + 1u) / 2u);
+                    const uint32_t destHeight = level == 0 ? sourceHeight : std::max(1u, (previousHeight + 1u) / 2u);
+                    const int32_t push[4] = {static_cast<int32_t>(sourceWidth), static_cast<int32_t>(sourceHeight),
+                        static_cast<int32_t>(destWidth), static_cast<int32_t>(destHeight)};
+                    vkCmdBindPipeline(hizCmd, VK_PIPELINE_BIND_POINT_COMPUTE, groveHiZPipeline);
+                    vkCmdBindDescriptorSets(hizCmd, VK_PIPELINE_BIND_POINT_COMPUTE, groveHiZPipelineLayout,
+                        0, 1, &targets.hiZDescriptorSets[level], 0, nullptr);
+                    vkCmdPushConstants(hizCmd, groveHiZPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT,
+                        0, sizeof(push), push);
+                    vkCmdDispatch(hizCmd, (destWidth + 7u) / 8u, (destHeight + 7u) / 8u, 1u);
+                    transitionSceneImage(hizCmd, targets.hiZDepth.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                        level, 1);
+                    previousWidth = destWidth;
+                    previousHeight = destHeight;
+                    ++groveStats.hiZBuildDispatches;
+                }
+                transitionSceneImage(hizCmd, targets.hiZDepth.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+                    VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
+                    0, targets.hiZMipLevels);
+                groveHiZEnabledForCull = true;
+                groveHiZLevelsForCull = targets.hiZMipLevels;
+                recordGroveColorCull();
+                groveHiZEnabledForCull = false;
+                beginViewportRendering(hizCmd, targets, VK_ATTACHMENT_LOAD_OP_LOAD, true, false);
+                vkCmdSetViewport(hizCmd, 0, 1, &viewport);
+                vkCmdSetScissor(hizCmd, 0, 1, &scissor);
+                groveStats.hiZOcclusion = true;
+                groveStats.hiZPyramidLevels = targets.hiZMipLevels;
+            }
             groveStamp(groveColorTimingBase + 3u, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT);
 
             if (!lightingDebug && !groveDrawPlans.empty() && grovePipeline != VK_NULL_HANDLE) {
@@ -8297,6 +8473,62 @@ namespace Crescendo {
             VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
             VK_IMAGE_ASPECT_DEPTH_BIT);
 
+        // Phase 11G Hi-Z pyramid: full-resolution minimum-depth chain (reversed Z).
+        targets.hiZMipLevels = static_cast<uint32_t>(std::floor(std::log2(std::max(1u, std::max(width, height))))) + 1u;
+        targets.hiZDepth = VulkanImage(
+            allocator, device, width, height, VK_FORMAT_R32_SFLOAT,
+            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+            VK_IMAGE_ASPECT_COLOR_BIT, VK_SAMPLE_COUNT_1_BIT, targets.hiZMipLevels);
+        targets.hiZStorageViews.assign(targets.hiZMipLevels, VK_NULL_HANDLE);
+        for (uint32_t level = 0; level < targets.hiZMipLevels; ++level) {
+            VkImageViewCreateInfo mipView{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+            mipView.image = targets.hiZDepth.handle;
+            mipView.viewType = VK_IMAGE_VIEW_TYPE_2D;
+            mipView.format = VK_FORMAT_R32_SFLOAT;
+            mipView.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+            mipView.subresourceRange.baseMipLevel = level;
+            mipView.subresourceRange.levelCount = 1;
+            mipView.subresourceRange.baseArrayLayer = 0;
+            mipView.subresourceRange.layerCount = 1;
+            if (vkCreateImageView(device, &mipView, nullptr, &targets.hiZStorageViews[level]) != VK_SUCCESS)
+                return false;
+        }
+        const VkDescriptorPoolSize hiZPoolSizes[2] = {
+            {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, targets.hiZMipLevels},
+            {VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, targets.hiZMipLevels}
+        };
+        VkDescriptorPoolCreateInfo hiZPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        hiZPoolInfo.maxSets = targets.hiZMipLevels;
+        hiZPoolInfo.poolSizeCount = 2;
+        hiZPoolInfo.pPoolSizes = hiZPoolSizes;
+        if (vkCreateDescriptorPool(device, &hiZPoolInfo, nullptr, &targets.hiZDescriptorPool) != VK_SUCCESS)
+            return false;
+        targets.hiZDescriptorSets.resize(targets.hiZMipLevels, VK_NULL_HANDLE);
+        std::vector<VkDescriptorSetLayout> hiZLayouts(targets.hiZMipLevels, groveHiZDescriptorSetLayout);
+        VkDescriptorSetAllocateInfo hiZAlloc{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        hiZAlloc.descriptorPool = targets.hiZDescriptorPool;
+        hiZAlloc.descriptorSetCount = targets.hiZMipLevels;
+        hiZAlloc.pSetLayouts = hiZLayouts.data();
+        if (vkAllocateDescriptorSets(device, &hiZAlloc, targets.hiZDescriptorSets.data()) != VK_SUCCESS)
+            return false;
+        for (uint32_t level = 0; level < targets.hiZMipLevels; ++level) {
+            VkDescriptorImageInfo sourceInfo{};
+            sourceInfo.imageLayout = level == 0
+                ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL;
+            sourceInfo.imageView = level == 0 ? targets.sceneDepth.view : targets.hiZStorageViews[level - 1];
+            sourceInfo.sampler = textureSampler;
+            VkDescriptorImageInfo destInfo{};
+            destInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            destInfo.imageView = targets.hiZStorageViews[level];
+            const VkWriteDescriptorSet writes[2] = {
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, targets.hiZDescriptorSets[level], 0, 0, 1,
+                    VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, &sourceInfo, nullptr, nullptr},
+                {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, targets.hiZDescriptorSets[level], 1, 0, 1,
+                    VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &destInfo, nullptr, nullptr}
+            };
+            vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+        }
+
         VkCommandBuffer sceneInitCmd = beginSingleTimeCommands();
         for (size_t i = 0; i < targets.reflectionTerms.size(); ++i) {
             transitionSceneImage(
@@ -8327,6 +8559,12 @@ namespace Crescendo {
             VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
             VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
             VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+        transitionSceneImage(
+            sceneInitCmd, targets.hiZDepth.handle, VK_IMAGE_ASPECT_COLOR_BIT,
+            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+            VK_PIPELINE_STAGE_2_NONE, VK_ACCESS_2_NONE,
+            VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
+            0, targets.hiZMipLevels);
 
         if (useMSAA) {
             transitionSceneImage(
@@ -8471,6 +8709,17 @@ namespace Crescendo {
             vkDestroySampler(device, targets.sampler, nullptr);
             targets.sampler = VK_NULL_HANDLE;
         }
+        for (VkImageView view : targets.hiZStorageViews) {
+            if (view != VK_NULL_HANDLE) vkDestroyImageView(device, view, nullptr);
+        }
+        targets.hiZStorageViews.clear();
+        targets.hiZDescriptorSets.clear();
+        if (targets.hiZDescriptorPool != VK_NULL_HANDLE) {
+            vkDestroyDescriptorPool(device, targets.hiZDescriptorPool, nullptr);
+            targets.hiZDescriptorPool = VK_NULL_HANDLE;
+        }
+        targets.hiZDepth.destroy();
+        targets.hiZMipLevels = 1;
 
         targets.refraction.destroy();
         targets.sceneColor.destroy();
@@ -8798,8 +9047,19 @@ namespace Crescendo {
             depthWrite.descriptorCount = 1;
             depthWrite.pImageInfo = &depthInfo;
 
-            const VkWriteDescriptorSet recreatedImageWrites[] = {refractionWrite, depthWrite};
-            vkUpdateDescriptorSets(device, 2, recreatedImageWrites, 0, nullptr);
+            VkDescriptorImageInfo hiZInfo{};
+            hiZInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            hiZInfo.imageView = targets.hiZDepth.view;
+            hiZInfo.sampler = targets.sampler;
+            VkWriteDescriptorSet hiZWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            hiZWrite.dstSet = set;
+            hiZWrite.dstBinding = 21;
+            hiZWrite.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            hiZWrite.descriptorCount = 1;
+            hiZWrite.pImageInfo = &hiZInfo;
+
+            const VkWriteDescriptorSet recreatedImageWrites[] = {refractionWrite, depthWrite, hiZWrite};
+            vkUpdateDescriptorSets(device, 3, recreatedImageWrites, 0, nullptr);
         }
     }
 
@@ -8937,6 +9197,7 @@ namespace Crescendo {
             if (groveShadowMaskPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveShadowMaskPipeline, nullptr);
             if (groveAreaShadowMaskPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveAreaShadowMaskPipeline, nullptr);
             if (groveCullPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveCullPipeline, nullptr);
+            if (groveHiZPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, groveHiZPipeline, nullptr);
             if (foliagePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, foliagePipeline, nullptr);
             if (foliageCulledPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, foliageCulledPipeline, nullptr);
             if (foliageShadowPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, foliageShadowPipeline, nullptr);
@@ -8959,6 +9220,7 @@ namespace Crescendo {
             if (ssrPipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, ssrPipelineLayout, nullptr);
             if (computePipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device, computePipelineLayout, nullptr); computePipelineLayout = VK_NULL_HANDLE; }
             if (groveCullPipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device, groveCullPipelineLayout, nullptr); groveCullPipelineLayout = VK_NULL_HANDLE; }
+            if (groveHiZPipelineLayout != VK_NULL_HANDLE) { vkDestroyPipelineLayout(device, groveHiZPipelineLayout, nullptr); groveHiZPipelineLayout = VK_NULL_HANDLE; }
             if (postProcessLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, postProcessLayout, nullptr);
             if (ssrDescriptorLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, ssrDescriptorLayout, nullptr);
             if (projectDescriptorSetLayout != VK_NULL_HANDLE) {
@@ -8967,6 +9229,7 @@ namespace Crescendo {
             }
             if (computeDescriptorLayout != VK_NULL_HANDLE) { vkDestroyDescriptorSetLayout(device, computeDescriptorLayout, nullptr); computeDescriptorLayout = VK_NULL_HANDLE; }
             if (descriptorSetLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, descriptorSetLayout, nullptr);
+            if (groveHiZDescriptorSetLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, groveHiZDescriptorSetLayout, nullptr);
             // 3. DESTROY SHADOWS
             for (auto fb : shadowFramebuffers) {
                 if (fb != VK_NULL_HANDLE) vkDestroyFramebuffer(device, fb, nullptr);

@@ -2947,6 +2947,10 @@ namespace {
                 vegetation.settings.cull.gpuCulling = gpuCulling;
             }
             ImGui::SetItemTooltip("Compute shader compacts per-batch instances and writes indirect draw counts for color and shadow passes.");
+            bool hiZOcclusion = vegetation.settings.cull.hiZOcclusion;
+            if (ImGui::Checkbox("Hi-Z Occlusion Culling", &hiZOcclusion))
+                vegetation.settings.cull.hiZOcclusion = hiZOcclusion;
+            ImGui::SetItemTooltip("Builds a per-frame reversed-Z Hi-Z pyramid after opaque geometry and conservatively culls GPU-driven resident instances. Requires GPU-driven selection.");
             bool residentEnabled = vegetation.settings.gpuResident.enabled;
             if (ImGui::Checkbox("GPU-Resident Instance Storage", &residentEnabled))
                 vegetation.settings.gpuResident.enabled = residentEnabled;
@@ -3006,6 +3010,13 @@ namespace {
                                       static_cast<double>(rendererStats.residentMetadataBytes +
                                           rendererStats.residentBatchParamBytes) / (1024.0 * 1024.0));
                 }
+            }
+            if (vegetation.settings.cull.hiZOcclusion) {
+                ImGui::BulletText("Hi-Z occlusion: %s%s | %u levels | %u build dispatches | %u culled (prev frame)",
+                                  rendererStats.hiZOcclusion ? "active" : "inactive",
+                                  rendererStats.hiZOcclusionFallback ? " (fallback)" : "",
+                                  rendererStats.hiZPyramidLevels, rendererStats.hiZBuildDispatches,
+                                  rendererStats.hiZCulledCandidates);
             }
         }
 

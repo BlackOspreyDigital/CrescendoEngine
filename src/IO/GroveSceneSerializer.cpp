@@ -160,6 +160,10 @@ bool ReadSettings(const Json& root, Grove::VegetationSettings& settings, std::st
         if (!gpuCulling->is_boolean()) return Fail(&error, path + ".GPUCulling must be boolean");
         cull.gpuCulling = gpuCulling->get<bool>();
     }
+    if (const auto hiZ = root.find("HiZOcclusion"); hiZ != root.end()) {
+        if (!hiZ->is_boolean()) return Fail(&error, path + ".HiZOcclusion must be boolean");
+        cull.hiZOcclusion = hiZ->get<bool>();
+    }
     if (const auto screen = root.find("ScreenSpaceLOD"); screen != root.end()) {
         if (!screen->is_boolean()) return Fail(&error, path + ".ScreenSpaceLOD must be boolean");
         cull.screenSpaceLod = screen->get<bool>();
@@ -588,6 +592,7 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
     result["Collision"] = vegetation.settings.enableCollision;
     result["CrossfadeMeters"] = vegetation.settings.cull.crossfadeMeters;
     result["GPUCulling"] = vegetation.settings.cull.gpuCulling;
+    result["HiZOcclusion"] = vegetation.settings.cull.hiZOcclusion;
     result["ScreenSpaceLOD"] = vegetation.settings.cull.screenSpaceLod;
     result["ScreenSpaceReferenceHeight"] = vegetation.settings.cull.screenSpaceReferenceHeight;
     result["ImpostorHysteresisMeters"] = vegetation.settings.cull.impostorHysteresisMeters;

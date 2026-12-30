@@ -157,6 +157,8 @@ struct CullSettings {
     double crossfadeMeters = 0.0;
     // Native Vulkan compute culling compacts uploaded batches into indirect draws.
     bool gpuCulling = true;
+    // Phase 11G opt-in Hi-Z occlusion culling for GPU-driven resident selection.
+    bool hiZOcclusion = false;
     // Optional screen-space LOD scaling: larger/taller trees retain near tiers longer.
     bool screenSpaceLod = false;
     double screenSpaceReferenceHeight = 5.0;
@@ -315,6 +317,11 @@ struct RenderStats {
     bool gpuResidentFallback = false;
     bool gpuDrivenSelection = false;
     bool gpuDrivenFallback = false;
+    bool hiZOcclusion = false;
+    bool hiZOcclusionFallback = false;
+    uint32_t hiZPyramidLevels = 0;
+    uint32_t hiZBuildDispatches = 0;
+    uint32_t hiZCulledCandidates = 0; // previous completed frame; no synchronous readback
     uint32_t gpuDrivenCandidates = 0;
     uint32_t gpuDrivenBatches = 0;
     uint32_t uploadedGpuBatchParamsBytes = 0;

@@ -1,0 +1,35 @@
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D sourceDepth;
+layout(r32f, set = 0, binding = 1) writeonly uniform image2D destHiZ;
+
+layout(push_constant) uniform Push {
+    ivec2 sourceSize;
+    ivec2 destSize;
+} pc;
+
+void main() {
+    const ivec2 gid = ivec2(gl_GlobalInvocationID.xy);
+    if (gid.x >= pc.destSize.x || gid.y >= pc.destSize.y) return;
+    const ivec2 sourceMax = max(pc.sourceSize - ivec2(1), ivec2(0));
+    if (pc.sourceSize == pc.destSize) {
+        const float depth = texelFetch(sourceDepth, min(gid, sourceMax), 0).r;
+        imageStore(destHiZ, gid, vec4(depth));
+        return;
+    }
+    const ivec2 base = min(gid * 2, sourceMax);
+    const ivec2 x1 = min(base + ivec2(1, 0), sourceMax);
+    const ivec2 y1 = min(base + ivec2(0, 1), sourceMax);
+    const ivec2 xy = min(base + ivec2(1, 1), sourceMax);
+    const float a = texelFetch(sourceDepth, base, 0).r;
+    const float b = texelFetch(sourceDepth, x1, 0).r;
+    const float c = texelFetch(sourceDepth, y1, 0).r;
+    const float d = texelFetch(sourceDepth, xy, 0).r;
+    // Reversed-Z depth: the minimum value in a tile is the farthest visible
+    // surface, so a candidate whose nearest point is still behind that value is
+    // conservatively occluded over the whole tile.
+    const float minimum = min(min(a, b), min(c, d));
+    imageStore(destHiZ, gid, vec4(minimum));
+}

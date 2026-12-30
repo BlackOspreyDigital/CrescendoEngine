@@ -108,6 +108,11 @@ namespace Crescendo {
         VulkanImage sceneColorMSAA;
         VulkanImage sceneNormalMSAA;
         VulkanImage sceneDepthMSAA;
+        VulkanImage hiZDepth;
+        std::vector<VkImageView> hiZStorageViews;
+        VkDescriptorPool hiZDescriptorPool = VK_NULL_HANDLE;
+        std::vector<VkDescriptorSet> hiZDescriptorSets;
+        uint32_t hiZMipLevels = 1;
         // Receiver response and the matching environment contribution, in that order.
         std::array<VulkanImage, 2> reflectionTerms;
         std::array<VulkanImage, 2> reflectionTermsMSAA;
@@ -149,6 +154,8 @@ namespace Crescendo {
         std::vector<void*> groveIndirectBuffersMapped;
         std::vector<VulkanBuffer> groveImpostorInstanceBuffers;
         std::vector<void*> groveImpostorInstanceBuffersMapped;
+        std::vector<VulkanBuffer> groveHiZCounterBuffers;
+        std::vector<void*> groveHiZCounterBuffersMapped;
         std::vector<VulkanBuffer> cloudSpriteBuffers;
         std::vector<void*> cloudSpriteBuffersMapped;
         std::vector<VulkanBuffer> billboardBuffers;
@@ -675,6 +682,7 @@ namespace Crescendo {
         bool createGroveImpostorPipeline();
         bool createGroveShadowPipelines();
         bool createGroveCullPipeline();
+        bool createGroveHiZPipeline();
         static std::array<VkVertexInputAttributeDescription, 6> groveInstanceAttributes();
         static VkVertexInputBindingDescription groveInstanceBinding();
         std::vector<FoliageGPUInstance> m_foliageScratchShadow;
@@ -754,6 +762,9 @@ namespace Crescendo {
         VkPipeline groveAreaShadowMaskPipeline = VK_NULL_HANDLE;
         VkPipeline groveCullPipeline = VK_NULL_HANDLE;
         VkPipelineLayout groveCullPipelineLayout = VK_NULL_HANDLE;
+        VkPipeline groveHiZPipeline = VK_NULL_HANDLE;
+        VkPipelineLayout groveHiZPipelineLayout = VK_NULL_HANDLE;
+        VkDescriptorSetLayout groveHiZDescriptorSetLayout = VK_NULL_HANDLE;
         VkPipeline foliagePipeline = VK_NULL_HANDLE;
         VkPipeline foliageCulledPipeline = VK_NULL_HANDLE;
         VkPipeline foliageShadowPipeline = VK_NULL_HANDLE;

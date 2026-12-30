@@ -76,6 +76,12 @@ layout(std430, set = 0, binding = 20) readonly buffer GpuBatchParams {
     GroveGpuBatchParams batchParams[];
 };
 
+layout(set = 0, binding = 21) uniform sampler2D hiZDepth;
+
+layout(std430, set = 0, binding = 22) buffer GroveHiZCounters {
+    uint hiZCounter[];
+};
+
 layout(push_constant) uniform Push {
     vec4 planes[6];
     uint inputOffset;
@@ -91,6 +97,61 @@ layout(push_constant) uniform Push {
 float ThresholdAt(const GroveGpuBatchParams batch, const uint boundary) {
     return boundary == 0u ? batch.lodDistances.x
         : (boundary == 1u ? batch.lodDistances.y : batch.lodDistances.z);
+}
+
+// Conservative reversed-Z Hi-Z test. `pc.indexCount` carries the pyramid level
+// count (zero disables the test). The pyramid stores the minimum depth per tile;
+// an instance is culled only when its nearest projected point is still behind
+// the farthest surface across every covered tile.
+bool HiZOccluded(const vec3 boundsMin, const vec3 boundsMax) {
+    if (pc.indexCount == 0u) return false;
+    float minX = 1e30;
+    float maxX = -1e30;
+    float minY = 1e30;
+    float maxY = -1e30;
+    float nearestZ = -1e30;
+    for (uint corner = 0u; corner < 8u; ++corner) {
+        const vec3 point = vec3(
+            (corner & 1u) != 0u ? boundsMax.x : boundsMin.x,
+            (corner & 2u) != 0u ? boundsMax.y : boundsMin.y,
+            (corner & 4u) != 0u ? boundsMax.z : boundsMin.z);
+        const vec4 clip = global.viewProj * vec4(point, 1.0);
+        if (clip.w <= 1e-5) return false;
+        const vec3 ndc = clip.xyz / clip.w;
+        minX = min(minX, ndc.x);
+        maxX = max(maxX, ndc.x);
+        minY = min(minY, ndc.y);
+        maxY = max(maxY, ndc.y);
+        nearestZ = max(nearestZ, ndc.z);
+    }
+    if (nearestZ < 0.0 || nearestZ > 1.0) return false;
+    if (maxX < -1.0 || minX > 1.0 || maxY < -1.0 || minY > 1.0) return false;
+    minX = clamp(minX, -1.0, 1.0);
+    maxX = clamp(maxX, -1.0, 1.0);
+    minY = clamp(minY, -1.0, 1.0);
+    maxY = clamp(maxY, -1.0, 1.0);
+    const ivec2 baseSize = textureSize(hiZDepth, 0);
+    const vec2 pixelMin = vec2(minX * 0.5 + 0.5, minY * 0.5 + 0.5) * vec2(baseSize);
+    const vec2 pixelMax = vec2(maxX * 0.5 + 0.5, maxY * 0.5 + 0.5) * vec2(baseSize);
+    const uint maxMip = min(pc.indexCount - 1u, 20u);
+    uint mip = 0u;
+    ivec2 tileMin = ivec2(0);
+    ivec2 tileMax = ivec2(0);
+    for (; mip <= maxMip; ++mip) {
+        const ivec2 scale = ivec2(1 << int(mip));
+        const ivec2 mipSize = max(ivec2(1), (baseSize + scale - ivec2(1)) / scale);
+        tileMin = clamp(ivec2(floor(pixelMin / vec2(scale))), ivec2(0), mipSize - ivec2(1));
+        tileMax = clamp(ivec2(floor(pixelMax / vec2(scale))), ivec2(0), mipSize - ivec2(1));
+        if (tileMax.x - tileMin.x <= 1 && tileMax.y - tileMin.y <= 1) break;
+    }
+    if (mip > maxMip) return false;
+    float tileDepth = 1.0;
+    for (int y = tileMin.y; y <= tileMax.y; ++y) {
+        for (int x = tileMin.x; x <= tileMax.x; ++x) {
+            tileDepth = min(tileDepth, texelFetch(hiZDepth, ivec2(x, y), int(mip)).r);
+        }
+    }
+    return nearestZ + 1e-5 < tileDepth;
 }
 
 void main() {
@@ -135,6 +196,10 @@ void main() {
                 normal.y >= 0.0 ? boundsMax.y : boundsMin.y,
                 normal.z >= 0.0 ? boundsMax.z : boundsMin.z);
             if (dot(normal, furthest) + pc.planes[plane].w < 0.0) return;
+        }
+        if (pc.inputKind == 5u && HiZOccluded(boundsMin, boundsMax)) {
+            atomicAdd(hiZCounter[0], 1u);
+            return;
         }
 
         const uint tiers = min(meta.lodCount, 3u);
