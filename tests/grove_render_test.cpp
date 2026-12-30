@@ -4,8 +4,10 @@
 #include <crescendo/GroveProcedural.hpp>
 #include "deps/stb/stb_image_write.h"
 #include "servers/interface/EditorUI.hpp"
+#include "servers/rendering/GrovePreview.hpp"
 #include "servers/rendering/RenderingServer.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -28,6 +30,79 @@ RenderingServer* NativeRenderer(Engine& engine) {
     return dynamic_cast<RenderingServer*>(engine.renderer.get());
 }
 
+void TestPreviewGeometryMapping() {
+    const auto definition = Grove::MakeProceduralPreset(Grove::ProceduralPreset::Birch);
+    const auto generated = Grove::GenerateProceduralLod(definition, 0, 0);
+    Expect(bool(generated), "Birch preview geometry fixture did not generate");
+    const auto& lod = *generated.lod;
+    std::vector<std::string> groupNames;
+    for (const auto& mesh : lod.meshes) {
+        for (const auto& range : mesh.groupRanges) {
+            if (!range.group.empty() && std::find(groupNames.begin(), groupNames.end(), range.group) == groupNames.end())
+                groupNames.push_back(range.group);
+        }
+    }
+    std::sort(groupNames.begin(), groupNames.end());
+    std::vector<bool> groupIsFoliage(groupNames.size(), false);
+    for (const auto& [groupId, stats] : lod.groupStats) {
+        const auto it = std::find(groupNames.begin(), groupNames.end(), groupId);
+        if (it != groupNames.end()) groupIsFoliage[static_cast<std::size_t>(it - groupNames.begin())] = stats.foliage;
+    }
+    GrovePreviewGeometry geometry;
+    std::string error;
+    Expect(BuildGrovePreviewGeometry(lod.meshes, definition.materials, groupNames, groupIsFoliage, geometry, &error),
+           ("preview geometry builder failed: " + error).c_str());
+    Expect(geometry.vertices.size() == lod.stats.vertices && geometry.indices.size() == lod.stats.indices,
+           "preview geometry builder lost vertices or indices");
+    std::size_t drawCursor = 0;
+    std::size_t expectedIndexCursor = 0;
+    std::size_t meshVertexBase = 0;
+    bool sawNonZeroRangeBase = false;
+    for (const auto& mesh : lod.meshes) {
+        if (mesh.vertices.empty() || mesh.indices.empty()) continue;
+        for (const auto& range : mesh.groupRanges) {
+            if (range.indexCount == 0 || range.vertexCount == 0) continue;
+            if (range.baseVertex > 0) sawNonZeroRangeBase = true;
+            Expect(drawCursor < geometry.draws.size(), "preview geometry builder emitted too few draws");
+            const auto& draw = geometry.draws[drawCursor++];
+            Expect(draw.firstIndex == expectedIndexCursor && draw.indexCount == range.indexCount &&
+                   draw.vertexOffset == 0, "preview draw range is not mapped to the combined index buffer");
+            Expect(draw.materialIndex < definition.materials.size() &&
+                   definition.materials[draw.materialIndex].id == mesh.material,
+                   "preview draw material index is wrong");
+            const auto groupIt = std::find(groupNames.begin(), groupNames.end(), range.group);
+            Expect(groupIt != groupNames.end() &&
+                   draw.groupIndex == static_cast<uint32_t>(groupIt - groupNames.begin()),
+                   "preview draw group provenance is wrong");
+            const bool expectedFoliage = groupIsFoliage[draw.groupIndex];
+            Expect(draw.foliage == expectedFoliage, "preview draw foliage flag is wrong");
+            for (uint32_t i = 0; i < range.indexCount; ++i) {
+                const uint32_t sourceIndex = mesh.indices[range.firstIndex + i];
+                Expect(sourceIndex >= range.baseVertex && sourceIndex < range.baseVertex + range.vertexCount,
+                       "source range references a vertex outside its batch slice");
+                const uint32_t combinedIndex = geometry.indices[draw.firstIndex + i];
+                Expect(combinedIndex == meshVertexBase + sourceIndex,
+                       "preview index remapping applied the wrong vertex base");
+                Expect(geometry.vertices[combinedIndex].pos == mesh.vertices[sourceIndex].position,
+                       "preview index remapping resolved the wrong source vertex");
+            }
+            expectedIndexCursor += range.indexCount;
+        }
+        meshVertexBase += mesh.vertices.size();
+    }
+    Expect(drawCursor == geometry.draws.size() && expectedIndexCursor == geometry.indices.size(),
+           "preview draw ranges do not cover the combined index buffer");
+    Expect(sawNonZeroRangeBase, "Birch preview fixture did not exercise a later group range offset");
+    auto invalidIndex = lod;
+    invalidIndex.meshes.back().indices.front() = static_cast<uint32_t>(invalidIndex.meshes.back().vertices.size());
+    Expect(!BuildGrovePreviewGeometry(invalidIndex.meshes, definition.materials, groupNames, groupIsFoliage,
+                                      geometry, &error), "preview geometry builder accepted an out-of-range index");
+    auto invalidMaterial = definition.materials;
+    invalidMaterial.erase(invalidMaterial.begin() + 1);
+    Expect(!BuildGrovePreviewGeometry(lod.meshes, invalidMaterial, groupNames, groupIsFoliage, geometry, &error),
+           "preview geometry builder accepted an unknown material reference");
+}
+
 struct FixtureCleanup {
     fs::path root;
     ~FixtureCleanup() {
@@ -38,6 +113,7 @@ struct FixtureCleanup {
 } // namespace
 
 int main() {
+    TestPreviewGeometryMapping();
     const fs::path project = std::filesystem::weakly_canonical(CRESCENDO_GROVE_RENDER_FIXTURE);
     Expect(fs::is_regular_file(project / "scene.json"), "Grove render fixture project is missing");
     const auto cacheRoot = fs::temp_directory_path() / ("crescendo-grove-render-" +
@@ -290,6 +366,10 @@ int main() {
     previewOptions.showGrid = false;
     previewOptions.windStrength = 0.0f;
     previewOptions.highlightGroup.clear();
+    previewOptions.foliageOnly = false;
+    previewOptions.branchesOnly = false;
+    previewOptions.cardWireframe = false;
+    previewOptions.showDebugMarkers = false;
     const auto resizedDescriptor = renderer->requestGroveTreePreview(
         3, &previewLod, &previewDefinition.materials, 0.8f, 0.3f, 14.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
     Expect(resizedDescriptor != VK_NULL_HANDLE, "resized Grove preview did not allocate a display texture");
@@ -298,6 +378,48 @@ int main() {
     Expect(previewResources.grovePreviewWidth == 640 && previewResources.grovePreviewHeight == 360 &&
            previewResources.grovePreviewResizes >= 2,
            "Grove preview resize did not replace render targets frame-safely");
+
+    // Phase 11C foliage/branch isolation, card wireframe overlay and debug markers.
+    previewOptions.width = 384;
+    previewOptions.height = 256;
+    previewOptions.foliageOnly = true;
+    previewOptions.cardWireframe = true;
+    previewOptions.showDebugMarkers = true;
+    previewOptions.highlightGroup = highlightGroup;
+    const auto foliageOverlayDescriptor = renderer->requestGroveTreePreview(
+        30, &previewLod, &previewDefinition.materials, 0.7f, 0.25f, 13.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    Expect(foliageOverlayDescriptor != VK_NULL_HANDLE,
+           "foliage-only/card-wireframe/marker preview did not allocate a display texture");
+    engine.Render();
+    previewResources = renderer->GetProjectResourceStats();
+    Expect(previewResources.grovePreviewWidth == 384 && previewResources.grovePreviewHeight == 256,
+           "foliage overlay preview did not apply requested dimensions");
+    previewOptions.foliageOnly = false;
+    previewOptions.branchesOnly = true;
+    previewOptions.cardWireframe = false;
+    previewOptions.showDebugMarkers = false;
+    previewOptions.highlightGroup.clear();
+    const auto branchOnlyDescriptor = renderer->requestGroveTreePreview(
+        31, &previewLod, &previewDefinition.materials, 0.7f, 0.25f, 13.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    Expect(branchOnlyDescriptor != VK_NULL_HANDLE,
+           "branch-only preview did not keep a display texture");
+    engine.Render();
+    previewOptions.branchesOnly = false;
+    previewOptions.foliageOnly = false;
+    previewOptions.cardWireframe = false;
+    previewOptions.showDebugMarkers = false;
+    previewOptions.isolateGroup = highlightGroup;
+    const auto isolatedDescriptor = renderer->requestGroveTreePreview(
+        33, &previewLod, &previewDefinition.materials, 0.7f, 0.25f, 13.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    Expect(isolatedDescriptor != VK_NULL_HANDLE, "isolated-group preview did not keep a display texture");
+    engine.Render();
+    previewOptions.isolateGroup.clear();
+    previewOptions.width = 640;
+    previewOptions.height = 360;
+    const auto restoredPreviewDescriptor = renderer->requestGroveTreePreview(
+        32, &previewLod, &previewDefinition.materials, 0.7f, 0.25f, 13.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    Expect(restoredPreviewDescriptor != VK_NULL_HANDLE, "restored preview did not allocate a display texture");
+    engine.Render();
 
     // Oversized requests clamp to the bounded allocation limit while preserving aspect.
     previewOptions.width = 8192;

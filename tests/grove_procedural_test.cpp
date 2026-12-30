@@ -1,4 +1,5 @@
 #include <crescendo/Grove.hpp>
+#include <crescendo/GroveFoliageAtlas.hpp>
 #include <crescendo/GroveImpostor.hpp>
 #include <crescendo/GroveProcedural.hpp>
 #include <crescendo/VirtualFileSystem.hpp>
@@ -14,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -145,12 +147,139 @@ void ValidateMeshVertices(const ProceduralLodData& lod) {
             Require(std::isfinite(vertex.normal.x) && std::isfinite(vertex.normal.y) && std::isfinite(vertex.normal.z),
                     "non-finite normal");
             Require(std::fabs(glm::length(vertex.normal) - 1.0f) < 1e-3f, "normal is not normalized");
-            Require(std::isfinite(vertex.tangent.w) && (vertex.tangent.w == 1.0f || vertex.tangent.w == -1.0f),
-                    "tangent handedness is invalid");
+            Require(std::isfinite(vertex.tangent.x) && std::isfinite(vertex.tangent.y) &&
+                    std::isfinite(vertex.tangent.z) && std::isfinite(vertex.tangent.w) &&
+                    (vertex.tangent.w == 1.0f || vertex.tangent.w == -1.0f),
+                    "tangent is non-finite or has invalid handedness");
             Require(std::isfinite(vertex.windWeight) && vertex.windWeight >= 0.0f && vertex.windWeight <= 1.0f,
                     "wind weight is outside [0, 1]");
             Require(vertex.position.z >= -1e-5f, "generated geometry extends below ground");
         }
+    }
+}
+
+double DistanceToBounds(const glm::vec3& point, const Bounds& bounds) {
+    const glm::vec3 clamped = glm::clamp(point, bounds.min, bounds.max);
+    return glm::length(point - clamped);
+}
+
+void ValidateGeometryInvariants(const ProceduralTreeDefinition& definition, const ProceduralLodData& lod) {
+    std::map<std::string, const ProceduralGroup*> groups;
+    for (const auto& group : definition.groups) groups.emplace(group.id, &group);
+    std::map<std::string, std::size_t> rangeTriangles;
+    std::map<std::string, std::size_t> rangeVertices;
+    for (const auto& mesh : lod.meshes) {
+        std::size_t indexCursor = 0;
+        std::size_t vertexCursor = 0;
+        for (const auto& range : mesh.groupRanges) {
+            Require(!range.group.empty(), "geometry range has no group provenance");
+            const auto groupIt = groups.find(range.group);
+            Require(groupIt != groups.end(), "geometry range references an unknown group");
+            const ProceduralGroup& group = *groupIt->second;
+            Require(range.firstIndex == indexCursor && range.baseVertex == vertexCursor,
+                    "group ranges do not partition the material batch contiguously");
+            Require(range.firstIndex % 3 == 0 && range.indexCount % 3 == 0,
+                    "group range is not triangle-aligned");
+            Require(range.firstIndex + range.indexCount <= mesh.indices.size() &&
+                    range.baseVertex + range.vertexCount <= mesh.vertices.size(),
+                    "group range exceeds material batch bounds");
+            if (group.kind == ProceduralGroupKind::Foliage) {
+                Require(mesh.material == group.material && mesh.material == "foliage",
+                        "foliage group geometry was routed to the wrong material batch");
+            } else {
+                Require(mesh.material == group.material && mesh.material == "bark",
+                        "stem group geometry was routed to the wrong material batch");
+            }
+            const auto statsIt = lod.groupStats.find(range.group);
+            Require(statsIt != lod.groupStats.end() &&
+                    statsIt->second.foliage == (group.kind == ProceduralGroupKind::Foliage) &&
+                    statsIt->second.stem != (group.kind == ProceduralGroupKind::Foliage),
+                    "group provenance flags disagree with the authored group kind");
+            const uint32_t rangeEnd = range.baseVertex + range.vertexCount;
+            const double maxEdgeAllowed = group.kind == ProceduralGroupKind::Foliage
+                ? 2.2 * std::max(group.cardWidth, group.cardHeight) + 1.0
+                : 2.5 * group.length.max + 2.0 * group.baseRadius;
+            for (std::size_t i = range.firstIndex; i < range.firstIndex + range.indexCount; i += 3) {
+                const uint32_t ia = mesh.indices[i];
+                const uint32_t ib = mesh.indices[i + 1];
+                const uint32_t ic = mesh.indices[i + 2];
+                Require(ia >= range.baseVertex && ia < rangeEnd &&
+                        ib >= range.baseVertex && ib < rangeEnd &&
+                        ic >= range.baseVertex && ic < rangeEnd,
+                        "group range references vertices outside its own slice");
+                const MeshVertex& a = mesh.vertices[ia];
+                const MeshVertex& b = mesh.vertices[ib];
+                const MeshVertex& c = mesh.vertices[ic];
+                const glm::dvec3 pa(a.position);
+                const glm::dvec3 pb(b.position);
+                const glm::dvec3 pc(c.position);
+                const glm::dvec3 cross = glm::cross(pb - pa, pc - pa);
+                const double area = glm::length(cross) * 0.5;
+                Require(area > 1e-10, "generated triangle is degenerate");
+                const double maxEdge = std::max({glm::length(pb - pa), glm::length(pc - pb), glm::length(pa - pc)});
+                Require(std::isfinite(maxEdge) && maxEdge > 1e-6 && maxEdge <= maxEdgeAllowed,
+                        "generated triangle has an invalid or excessively long edge");
+                const glm::dvec3 averageNormal = glm::dvec3(a.normal) + glm::dvec3(b.normal) + glm::dvec3(c.normal);
+                if (glm::length(averageNormal) > 1e-6) {
+                    const glm::dvec3 faceNormal = glm::normalize(cross);
+                    Require(glm::dot(faceNormal, glm::normalize(averageNormal)) > -0.2,
+                            "generated triangle winding opposes its vertex normals");
+                }
+            }
+            indexCursor += range.indexCount;
+            vertexCursor += range.vertexCount;
+            rangeTriangles[range.group] += range.indexCount / 3;
+            rangeVertices[range.group] += range.vertexCount;
+        }
+        Require(indexCursor == mesh.indices.size() && vertexCursor == mesh.vertices.size(),
+                "group ranges do not cover the full material batch");
+    }
+    std::size_t totalTriangles = 0;
+    std::size_t totalVertices = 0;
+    for (const auto& [groupId, stats] : lod.groupStats) {
+        Require(rangeTriangles[groupId] == stats.triangles && rangeVertices[groupId] == stats.vertices,
+                "group stats disagree with material range geometry");
+        totalTriangles += stats.triangles;
+        totalVertices += stats.vertices;
+    }
+    Require(totalTriangles == lod.stats.triangles && totalVertices == lod.stats.vertices,
+            "tree stats disagree with group geometry");
+    for (const auto& group : definition.groups) {
+        if (group.kind != ProceduralGroupKind::Foliage) continue;
+        const auto statsIt = lod.groupStats.find(group.id);
+        if (statsIt == lod.groupStats.end()) continue;
+        std::size_t pivots = 0;
+        std::size_t normals = 0;
+        for (const auto& marker : lod.debugMarkers) {
+            if (marker.group != group.id) continue;
+            Require(std::isfinite(marker.position.x) && std::isfinite(marker.position.y) &&
+                    std::isfinite(marker.position.z) && std::isfinite(marker.direction.x) &&
+                    std::isfinite(marker.direction.y) && std::isfinite(marker.direction.z),
+                    "foliage debug marker is not finite");
+            if (marker.kind == 0) ++pivots;
+            if (marker.kind == 1) {
+                ++normals;
+                Require(std::fabs(glm::length(marker.direction) - 1.0f) < 1e-3f,
+                        "foliage normal debug marker is not normalized");
+            }
+            const auto parentBounds = lod.groupBounds.find(group.parent);
+            if (parentBounds != lod.groupBounds.end()) {
+                const double tolerance = std::max(0.5, std::max(group.cardWidth, group.cardHeight));
+                Require(DistanceToBounds(marker.position, parentBounds->second) <= tolerance,
+                        "foliage debug marker is detached from its parent group bounds");
+            }
+        }
+        if (statsIt->second.foliageCards <= 512) {
+            Require(pivots == statsIt->second.foliageCards && normals == statsIt->second.foliageCards,
+                    "foliage attachment/normal marker counts do not match generated cards");
+        }
+    }
+    const auto rootsBounds = lod.groupBounds.find("roots");
+    if (rootsBounds != lod.groupBounds.end()) {
+        Require(rootsBounds->second.min.z >= -1e-5f,
+                "root geometry extends below ground");
+        Require(rangeTriangles["roots"] > 0 && rangeVertices["roots"] > 0,
+                "root provenance range is empty");
     }
 }
 
@@ -181,17 +310,39 @@ void TestPresetsAndDeterminism() {
         for (std::size_t l = 0; l < first.variant->lods.size(); ++l) {
             Require(SameMesh(first.variant->lods[l], again.variant->lods[l]), "procedural generation is not deterministic");
             ValidateMeshVertices(first.variant->lods[l]);
+            ValidateGeometryInvariants(definition, first.variant->lods[l]);
             Require(first.variant->lods[l].stats.triangles <= definition.budget.maxTriangles,
                     "preset exceeded its triangle budget");
         }
         Require(first.variant->lods[0].stats.triangles >= first.variant->lods[1].stats.triangles &&
                 first.variant->lods[1].stats.triangles >= first.variant->lods.back().stats.triangles,
                 "preset LODs do not reduce triangle count");
-        if (definition.variants > 1) {
-            const auto second = GenerateProceduralVariant(definition, 1);
-            Require(bool(second), "variant 1 generation failed");
-            Require(!SameMesh(first.variant->lods[0], second.variant->lods[0]),
+        for (uint32_t variant = 1; variant < definition.variants; ++variant) {
+            const auto generated = GenerateProceduralVariant(definition, variant);
+            Require(bool(generated), "preset variant generation failed: " + generated.error);
+            for (std::size_t l = 0; l < generated.variant->lods.size(); ++l) {
+                ValidateMeshVertices(generated.variant->lods[l]);
+                ValidateGeometryInvariants(definition, generated.variant->lods[l]);
+                Require(generated.variant->lods[l].stats.triangles <= definition.budget.maxTriangles,
+                        "preset variant exceeded its triangle budget");
+                if (l > 0) {
+                    Require(generated.variant->lods[l].stats.triangles <=
+                            generated.variant->lods[l - 1].stats.triangles,
+                            "preset variant LOD triangle count increased");
+                }
+            }
+            Require(!SameMesh(first.variant->lods[0], generated.variant->lods[0]),
                     "procedural variants are identical");
+        }
+        for (uint64_t seedSalt : {uint64_t{0x1234567ULL}, uint64_t{0xfedcba98ULL}}) {
+            auto reseeded = definition;
+            reseeded.seed ^= seedSalt;
+            const auto generated = GenerateProceduralVariant(reseeded, 0);
+            Require(bool(generated), "reseeded preset generation failed: " + generated.error);
+            ValidateMeshVertices(generated.variant->lods[0]);
+            ValidateGeometryInvariants(reseeded, generated.variant->lods[0]);
+            Require(generated.variant->lods[0].stats.triangles <= reseeded.budget.maxTriangles,
+                    "reseeded preset exceeded its triangle budget");
         }
     }
 }
@@ -345,6 +496,13 @@ void TestSerializationAndCompile() {
     definition.variants = 2;
     definition.budget.maxTriangles = 12000;
     definition.budget.maxVertices = 24000;
+    {
+        std::string textureError;
+        Require(WritePresetPlaceholderTextures(ProceduralPreset::Pine, "assets/grove/textures", &textureError),
+                "placeholder atlas generation failed: " + textureError);
+        Require(fs::is_regular_file(root / "assets/grove/textures/pine.groveatlas.json"),
+                "preset foliage atlas metadata was not written");
+    }
     WriteTestPng(root / "assets/grove/textures/pine_bark.png", false);
     WriteTestPng(root / "assets/grove/textures/pine_foliage.png", true);
     std::string error;
@@ -400,6 +558,29 @@ void TestSerializationAndCompile() {
             prepared.species->variants[0].lods[2].meshes[0].indices.size() <
             prepared.species->variants[0].lods[0].meshes[0].indices.size(),
             "compiled LOD2 did not reduce the trunk/bark geometry");
+    const auto cpuVariant = GenerateProceduralVariant(definition, 0);
+    Require(bool(cpuVariant), "CPU comparison generation failed: " + cpuVariant.error);
+    for (std::size_t l = 0; l < cpuVariant.variant->lods.size(); ++l) {
+        const auto& cpuLod = cpuVariant.variant->lods[l];
+        const auto& compiledLod = prepared.species->variants[0].lods[l];
+        Require(compiledLod.meshes.size() == cpuLod.meshes.size(),
+                "compiled GLB primitive count differs from CPU material batches");
+        std::size_t compiledVertices = 0;
+        std::size_t compiledIndices = 0;
+        for (std::size_t m = 0; m < cpuLod.meshes.size(); ++m) {
+            Require(compiledLod.meshes[m].vertices.size() == cpuLod.meshes[m].vertices.size() &&
+                    compiledLod.meshes[m].indices.size() == cpuLod.meshes[m].indices.size(),
+                    "compiled GLB vertex/index topology differs from CPU generation");
+            compiledVertices += compiledLod.meshes[m].vertices.size();
+            compiledIndices += compiledLod.meshes[m].indices.size();
+        }
+        Require(compiledVertices == cpuLod.stats.vertices && compiledIndices == cpuLod.stats.indices,
+                "compiled GLB geometry totals differ from CPU generation");
+        const glm::vec3 cpuExtent = cpuLod.bounds.max - cpuLod.bounds.min;
+        const glm::vec3 compiledExtent = compiledLod.bounds.max - compiledLod.bounds.min;
+        Require(glm::length(cpuExtent - compiledExtent) < 1e-4f,
+                "compiled GLB bounds differ from CPU generation");
+    }
     const auto& variantA = prepared.species->variants[0].lods.front();
     const auto& variantB = prepared.species->variants[1].lods.front();
     bool variantsDiffer = !SameBounds(variantA.bounds, variantB.bounds);
@@ -444,11 +625,449 @@ void TestSerializationAndCompile() {
             "compiled impostor metadata is incorrect");
 
     auto missingTexture = definition;
-    missingTexture.materials[1].baseColorTexture = "assets/grove/textures/does_not_exist.png";
+    missingTexture.materials[0].baseColorTexture = "assets/grove/textures/does_not_exist.png";
     missingTexture.id = "procedural_missing_texture";
     const auto failedCompile = CompileProceduralRuntime(missingTexture, options);
     Require(!failedCompile && failedCompile.error.find("texture") != std::string::npos,
             "missing material texture was not rejected by the compiler");
+
+    vfs.SetProjectRoot({});
+    std::error_code ignored;
+    fs::remove_all(root, ignored);
+}
+
+void WriteAtlasPng(const fs::path& path, int width, int height) {
+    std::vector<unsigned char> rgba(static_cast<std::size_t>(width) * height * 4, 0);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            const std::size_t offset = (static_cast<std::size_t>(y) * width + x) * 4;
+            rgba[offset + 0] = static_cast<unsigned char>((x * 255) / std::max(1, width - 1));
+            rgba[offset + 1] = static_cast<unsigned char>((y * 255) / std::max(1, height - 1));
+            rgba[offset + 2] = 120;
+            rgba[offset + 3] = ((x + y) % 3 == 0) ? 0 : 255;
+        }
+    }
+    std::vector<unsigned char> png;
+    Require(stbi_write_png_to_func(AppendPng, &png, width, height, 4, rgba.data(), width * 4) != 0 && !png.empty(),
+            "could not encode custom test PNG");
+    WriteBytes(path, png.data(), png.size());
+}
+
+ProceduralTreeDefinition MakeCardTestDefinition(const std::string& atlasPath) {
+    ProceduralTreeDefinition definition;
+    definition.id = "card_test";
+    definition.name = "Card Test";
+    definition.seed = 2026;
+    definition.variants = 1;
+    definition.materials = {
+        ProceduralMaterial{"bark", {0.4f, 0.3f, 0.2f, 1.0f}, "", 0.9f, 0.0f, false, false, 0.5f},
+        ProceduralMaterial{"foliage", {0.2f, 0.5f, 0.2f, 1.0f}, "", 0.9f, 0.0f, true, true, 0.45f},
+    };
+    ProceduralGroup tree;
+    tree.id = "tree";
+    tree.kind = ProceduralGroupKind::Tree;
+    definition.groups.push_back(tree);
+    ProceduralGroup trunk;
+    trunk.id = "trunk";
+    trunk.kind = ProceduralGroupKind::Trunk;
+    trunk.parent = "tree";
+    trunk.length = {4.0, 4.0};
+    trunk.baseRadius = 0.25;
+    trunk.tipRadius = 0.08;
+    trunk.taper = 0.8;
+    trunk.radialResolution = 6;
+    trunk.longitudinalResolution = 3;
+    trunk.count = {1.0, 1.0};
+    trunk.material = "bark";
+    trunk.windStart = 0.02;
+    trunk.windEnd = 0.2;
+    definition.groups.push_back(trunk);
+    ProceduralGroup leaves;
+    leaves.id = "leaves";
+    leaves.kind = ProceduralGroupKind::Foliage;
+    leaves.parent = "trunk";
+    leaves.count = {5.0, 5.0};
+    leaves.attachStart = 0.45;
+    leaves.attachEnd = 1.0;
+    leaves.growthCurve = DistributionCurve::Linear(1.0, 0.8);
+    leaves.azimuth = {0.0, 360.0};
+    leaves.scaleVariation = {1.0, 1.0};
+    leaves.orientationVariation = 0.0;
+    leaves.cardWidth = 1.2;
+    leaves.cardHeight = 0.9;
+    leaves.foliageAtlas = atlasPath;
+    leaves.cardMode = FoliageCardMode::SingleQuad;
+    leaves.cardSegments = 3;
+    leaves.bendAmount = 0.25;
+    leaves.foldAngle = 45.0;
+    leaves.preserveAspect = false;
+    leaves.randomRotation = true;
+    leaves.horizontalMirror = false;
+    leaves.surfaceAlignment = 0.85;
+    leaves.attachmentPivotU = 0.5;
+    leaves.attachmentPivotV = 1.0;
+    leaves.overrideAtlasPivot = false;
+    leaves.arrangement = FoliageArrangement::Random;
+    leaves.tipClustering = 0.1;
+    leaves.radialSpread = 0.1;
+    leaves.spacingJitter = 0.1;
+    leaves.upwardBias = 0.1;
+    leaves.gravity = 0.1;
+    leaves.windStart = 0.6;
+    leaves.windEnd = 1.0;
+    leaves.material = "foliage";
+    definition.groups.push_back(leaves);
+    definition.budget.maxTriangles = 50000;
+    definition.budget.maxVertices = 120000;
+    return definition;
+}
+
+void TestFoliageAtlasAndCards() {
+    const fs::path root = fs::temp_directory_path() / ("crescendo-grove-atlas-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(root / "assets/atlas");
+    auto& vfs = VirtualFileSystem::Get();
+    vfs.SetProjectRoot(root.string());
+
+    WriteAtlasPng(root / "assets/atlas/test.png", 64, 32);
+    FoliageAtlas atlas;
+    atlas.id = "test_atlas";
+    atlas.name = "Test Foliage Atlas";
+    atlas.texture = "assets/atlas/test.png";
+    atlas.textureWidth = 64;
+    atlas.textureHeight = 32;
+    atlas.alphaCutoff = 0.35f;
+    atlas.doubleSided = true;
+    atlas.paddingPixels = 2;
+    atlas.uvInset = 0.02;
+    atlas.regions = {
+        FoliageAtlasRegion{"a", 0.0, 0.0, 0.5, 0.5, 0.5, 1.0, 1.2, 1.0, true, true, true},
+        FoliageAtlasRegion{"b", 0.5, 0.0, 1.0, 0.5, 0.25, 0.75, 1.0, 1.0, 3.0, true, true, true},
+        FoliageAtlasRegion{"disabled", 0.0, 0.5, 0.5, 1.0, 0.5, 1.0, 1.0, 1.0, 20.0, true, true, false},
+    };
+    std::string error;
+    Require(atlas.Validate(&error), "valid foliage atlas did not validate: " + error);
+    Require(atlas.Save("assets/atlas/test.groveatlas.json", &error), "atlas save failed: " + error);
+    const auto loaded = LoadFoliageAtlas("assets/atlas/test.groveatlas.json");
+    Require(bool(loaded) && loaded.atlas->ToJson() == atlas.ToJson(), "atlas save/load did not round-trip");
+    uint32_t width = 0;
+    uint32_t height = 0;
+    Require(ReadFoliageAtlasTextureInfo(atlas.texture, width, height, &error) && width == 64 && height == 32,
+            "atlas texture dimensions were not read: " + error);
+    Require(!ReadFoliageAtlasTextureInfo("assets/atlas/missing.png", width, height, &error),
+            "missing atlas texture header was accepted");
+
+    {
+        const auto invalid = ParseFoliageAtlas("{ malformed");
+        Require(!invalid, "malformed atlas JSON was accepted");
+        Json document = Json::parse(atlas.ToJson());
+        document["unknown_field"] = 1;
+        Require(!ParseFoliageAtlas(document.dump()), "unknown atlas JSON field was accepted");
+    }
+    {
+        FoliageAtlas duplicate = atlas;
+        duplicate.regions[1].id = duplicate.regions[0].id;
+        Require(!duplicate.Validate(&error), "duplicate atlas region id was accepted");
+        FoliageAtlas outOfBounds = atlas;
+        outOfBounds.regions[0].u1 = 1.2;
+        Require(!outOfBounds.Validate(&error), "out-of-bounds atlas region was accepted");
+        FoliageAtlas tooSmall = atlas;
+        tooSmall.uvInset = 0.05;
+        tooSmall.regions[0] = FoliageAtlasRegion{"tiny", 0.1, 0.1, 0.15, 0.15, 0.5, 1.0, 1.0, 1.0, 1.0, true, true, true};
+        Require(!tooSmall.Validate(&error), "atlas region smaller than uv inset was accepted");
+        Require(!ResolveFoliageAtlasUv(tooSmall, tooSmall.regions[0]).has_value(),
+                "UV inset resolution accepted a tiny region");
+        FoliageAtlas zeroWeight = atlas;
+        for (auto& region : zeroWeight.regions) region.weight = 0.0;
+        Require(!zeroWeight.Validate(&error), "atlas with no positive selection weight was accepted");
+        FoliageAtlas badTexture = atlas;
+        badTexture.texture = "assets/atlas/test.bmp";
+        Require(!badTexture.Validate(&error), "non-PNG/JPEG atlas texture extension was accepted");
+        Require(!ParseFoliageCardMode("not_a_mode").has_value() && !ParseFoliageArrangement("not_an_arrangement").has_value(),
+                "invalid foliage card mode or arrangement name was parsed");
+        Require(FoliageCardModeName(FoliageCardMode::FoldedCard) == "folded_card" &&
+                ParseFoliageCardMode("triple_crossed_cards") == FoliageCardMode::TripleCrossedCards &&
+                FoliageArrangementName(FoliageArrangement::TipClusters) == "tip_clusters" &&
+                ParseFoliageArrangement("alternating") == FoliageArrangement::Alternating,
+                "foliage mode/arrangement name parsing is inconsistent");
+    }
+    {
+        const auto rect = ResolveFoliageAtlasUv(atlas, atlas.regions[0]);
+        Require(rect && std::fabs(rect->u0 - 0.02) < 1e-9 && std::fabs(rect->v0 - 0.02) < 1e-9 &&
+                std::fabs(rect->u1 - 0.48) < 1e-9 && std::fabs(rect->v1 - 0.48) < 1e-9,
+                "atlas UV inset resolution is incorrect");
+        const auto secondRow = ResolveFoliageAtlasUv(atlas, atlas.regions[2]);
+        Require(secondRow && secondRow->u0 == 0.0 + 0.02 && secondRow->v0 == 0.5 + 0.02,
+                "second-row atlas UV inset resolution is incorrect");
+        Require(std::fabs(FoliageAtlasRegionAspect(atlas, atlas.regions[0]) - 2.0) < 1e-9,
+                "atlas region pixel aspect is incorrect");
+        int counts[3] = {0, 0, 0};
+        for (uint64_t seed = 0; seed < 4096; ++seed) {
+            const auto* first = SelectFoliageAtlasRegion(atlas, seed);
+            const auto* second = SelectFoliageAtlasRegion(atlas, seed);
+            Require(first && first == second, "weighted atlas selection is not deterministic");
+            Require(first->id != "disabled", "disabled atlas region was selected");
+            if (first->id == "a") ++counts[0];
+            else if (first->id == "b") ++counts[1];
+            else ++counts[2];
+        }
+        Require(counts[0] > 0 && counts[1] > counts[0] && counts[2] == 0,
+                "weighted atlas selection did not respect weights/disabled regions");
+    }
+
+    const std::string textureDirectory = "assets/grove/procedural/textures";
+    for (const auto preset : {ProceduralPreset::Pine, ProceduralPreset::Birch, ProceduralPreset::Maple,
+                              ProceduralPreset::Bush, ProceduralPreset::Grass}) {
+        Require(WritePresetPlaceholderTextures(preset, textureDirectory, &error),
+                std::string(ProceduralPresetName(preset)) + " placeholder textures failed: " + error);
+    }
+    {
+        const std::string pineAtlasPath = textureDirectory + "/pine.groveatlas.json";
+        const auto pineAtlas = LoadFoliageAtlas(pineAtlasPath);
+        Require(bool(pineAtlas) && pineAtlas.atlas->regions.size() == 4,
+                "starter pine foliage atlas was not written/loaded");
+        auto definition = MakeProceduralPreset(ProceduralPreset::Pine, textureDirectory);
+        std::vector<ProceduralMaterial> resolved;
+        for (auto& material : definition.materials) {
+            if (material.id == "foliage") {
+                material.baseColorTexture = "assets/atlas/stale.png";
+                material.alphaMasked = false;
+                material.doubleSided = false;
+                material.alphaCutoff = 0.9f;
+            }
+        }
+        definition.budget.maxTriangles = 2000;
+        Require(ResolveProceduralFoliageMaterials(definition, definition.materials, resolved, &error),
+                "atlas material resolution failed: " + error);
+        Require(resolved.size() == definition.materials.size(), "resolved material count changed");
+        for (const auto& material : resolved) {
+            if (material.id == "foliage") {
+                Require(material.baseColorTexture == pineAtlas.atlas->texture && material.alphaMasked &&
+                        material.doubleSided &&
+                        std::fabs(material.alphaCutoff - pineAtlas.atlas->alphaCutoff) < 1e-6f,
+                        "atlas did not override foliage material texture/alpha/double-sided state");
+            } else {
+                Require(material.baseColorTexture == textureDirectory + "/pine_bark.png",
+                        "atlas resolution modified the bark material");
+            }
+        }
+        auto missingAtlas = definition;
+        for (auto& group : missingAtlas.groups) {
+            if (group.kind == ProceduralGroupKind::Foliage) group.foliageAtlas = "assets/missing.groveatlas.json";
+        }
+        Require(!ResolveProceduralFoliageMaterials(missingAtlas, missingAtlas.materials, resolved, &error),
+                "missing foliage atlas was not rejected during material resolution");
+        auto nonFoliageAtlas = definition;
+        for (auto& group : nonFoliageAtlas.groups) {
+            if (group.kind == ProceduralGroupKind::Trunk) group.foliageAtlas = pineAtlasPath;
+        }
+        Require(!nonFoliageAtlas.Validate(&error), "non-foliage group atlas reference was accepted");
+        auto missingMaterial = definition;
+        for (auto& group : missingMaterial.groups) {
+            if (group.kind == ProceduralGroupKind::Foliage) group.material = "missing_material";
+        }
+        Require(!ResolveProceduralFoliageMaterials(missingMaterial, missingMaterial.materials, resolved, &error),
+                "missing foliage material was not rejected");
+
+        const struct {
+            ProceduralPreset preset;
+            uint32_t budget;
+        } targets[] = {
+            {ProceduralPreset::Pine, 2000}, {ProceduralPreset::Birch, 1500},
+            {ProceduralPreset::Maple, 2000}, {ProceduralPreset::Bush, 400},
+            {ProceduralPreset::Grass, 32},
+        };
+        for (const auto& target : targets) {
+            const auto preset = MakeProceduralPreset(target.preset, textureDirectory);
+            Require(preset.budget.maxTriangles == target.budget,
+                    std::string(ProceduralPresetName(target.preset)) + " budget target is wrong");
+            for (uint32_t variant = 0; variant < preset.variants; ++variant) {
+                const auto generated = GenerateProceduralVariant(preset, variant);
+                Require(bool(generated), std::string(ProceduralPresetName(target.preset)) + " atlas generation failed: " +
+                        generated.error);
+                Require(generated.variant->lods.front().stats.triangles <= target.budget,
+                        std::string(ProceduralPresetName(target.preset)) + " exceeded its LOD0 target budget");
+                for (std::size_t i = 1; i < generated.variant->lods.size(); ++i) {
+                    Require(generated.variant->lods[i].stats.triangles <= generated.variant->lods[i - 1].stats.triangles,
+                            std::string(ProceduralPresetName(target.preset)) + " LOD triangle count increased");
+                }
+            }
+        }
+        const auto grass = MakeProceduralPreset(ProceduralPreset::Grass, textureDirectory);
+        const auto bush = MakeProceduralPreset(ProceduralPreset::Bush, textureDirectory);
+        bool grassFolded = false;
+        for (const auto& group : grass.groups) if (group.cardMode == FoliageCardMode::FoldedCard) grassFolded = true;
+        bool bushCrossed = false, bushBent = false;
+        for (const auto& group : bush.groups) {
+            bushCrossed |= group.cardMode == FoliageCardMode::CrossedCards;
+            bushBent |= group.cardMode == FoliageCardMode::BentCard;
+        }
+        Require(grassFolded && bushCrossed && bushBent, "starter species do not demonstrate the requested card modes");
+    }
+
+    {
+        const std::string atlasPath = textureDirectory + "/pine.groveatlas.json";
+        const auto pineAtlas = LoadFoliageAtlas(atlasPath);
+        Require(bool(pineAtlas), "card test atlas missing");
+        std::vector<FoliageAtlasUvRect> sampleRects;
+        for (const auto& region : pineAtlas.atlas->regions) {
+            if (region.enabled && region.weight > 0.0) {
+                const auto rect = ResolveFoliageAtlasUv(*pineAtlas.atlas, region);
+                Require(rect.has_value(), "pine atlas region UV inset resolution failed");
+                sampleRects.push_back(*rect);
+            }
+        }
+        struct ModeExpectation {
+            FoliageCardMode mode;
+            uint32_t triangles[3];
+            uint32_t vertices[3];
+        };
+        const ModeExpectation expectations[] = {
+            {FoliageCardMode::SingleQuad, {2, 2, 2}, {4, 4, 4}},
+            {FoliageCardMode::BentCard, {6, 4, 2}, {8, 6, 4}},
+            {FoliageCardMode::CrossedCards, {4, 4, 2}, {8, 8, 4}},
+            {FoliageCardMode::TripleCrossedCards, {6, 4, 2}, {12, 8, 4}},
+            {FoliageCardMode::FoldedCard, {12, 8, 4}, {12, 9, 6}},
+        };
+        for (const auto& expectation : expectations) {
+            for (uint32_t lod = 0; lod < 3; ++lod) {
+                Require(FoliageCardTriangleCount(expectation.mode, 3, lod) == expectation.triangles[lod] &&
+                        FoliageCardVertexCount(expectation.mode, 3, lod) == expectation.vertices[lod],
+                        "foliage card count helpers disagree with expected LOD geometry");
+            }
+            auto definition = MakeCardTestDefinition(atlasPath);
+            definition.groups[2].cardMode = expectation.mode;
+            const auto generated = GenerateProceduralVariant(definition, 0);
+            Require(bool(generated), "foliage card mode generation failed: " + generated.error);
+            uint32_t previousTriangles = std::numeric_limits<uint32_t>::max();
+            for (uint32_t lod = 0; lod < 3; ++lod) {
+                const auto& data = generated.variant->lods[lod];
+                ValidateMeshVertices(data);
+                const uint32_t cards = lod == 0 ? 5 : (lod == 1 ? 3 : 2);
+                Require(data.stats.foliageCards == cards, "foliage card count did not follow LOD retention");
+                const auto leavesIt = data.groupStats.find("leaves");
+                const auto trunkIt = data.groupStats.find("trunk");
+                Require(leavesIt != data.groupStats.end() && leavesIt->second.foliage && !leavesIt->second.stem &&
+                        trunkIt != data.groupStats.end() && !trunkIt->second.foliage && trunkIt->second.stem,
+                        "group provenance foliage/stem flags are incorrect");
+                Require(leavesIt->second.triangles == expectation.triangles[lod] * cards &&
+                        leavesIt->second.vertices == expectation.vertices[lod] * cards,
+                        "generated foliage card triangles/vertices disagree with card mode counts");
+                Require(data.stats.triangles <= previousTriangles, "card mode LOD triangle count increased");
+                previousTriangles = static_cast<uint32_t>(data.stats.triangles);
+                uint32_t regionCards = 0;
+                for (const auto& entry : data.foliageRegionCards) {
+                    regionCards += entry.second;
+                    Require(pineAtlas.atlas->regions.size() == 4 && entry.second > 0,
+                            "foliage region card provenance contains an unknown region");
+                }
+                Require(regionCards == cards && !data.foliageRegionCards.empty() &&
+                        data.foliageRegionCards.size() <= 4,
+                        "foliage region card provenance is incomplete");
+                Require(data.debugMarkers.size() == static_cast<std::size_t>(cards) * 2,
+                        "foliage debug marker count is incorrect");
+                uint32_t pivotMarkers = 0;
+                uint32_t normalMarkers = 0;
+                for (const auto& marker : data.debugMarkers) {
+                    Require(marker.group == "leaves" && glm::length(marker.direction) > 0.5f,
+                            "foliage debug marker provenance/direction is invalid");
+                    if (marker.kind == 0) ++pivotMarkers;
+                    else if (marker.kind == 1) ++normalMarkers;
+                }
+                Require(pivotMarkers == cards && normalMarkers == cards, "foliage pivot/normal marker kinds are wrong");
+                const ProceduralMeshData* foliageMesh = nullptr;
+                const ProceduralGroupRange* leafRange = nullptr;
+                for (const auto& mesh : data.meshes) {
+                    if (mesh.material != "foliage") continue;
+                    foliageMesh = &mesh;
+                    for (const auto& range : mesh.groupRanges) {
+                        if (range.group == "leaves") leafRange = &range;
+                    }
+                }
+                Require(foliageMesh && leafRange, "foliage group range was not generated");
+                for (uint32_t i = 0; i < leafRange->vertexCount; ++i) {
+                    const auto& uv = foliageMesh->vertices[leafRange->baseVertex + i].uv0;
+                    bool inside = false;
+                    for (const auto& rect : sampleRects) {
+                        inside |= uv.x >= static_cast<float>(rect.u0) - 1e-4f &&
+                                  uv.x <= static_cast<float>(rect.u1) + 1e-4f &&
+                                  uv.y >= static_cast<float>(rect.v0) - 1e-4f &&
+                                  uv.y <= static_cast<float>(rect.v1) + 1e-4f;
+                    }
+                    Require(inside, "foliage card UV escaped resolved atlas region inset bounds");
+                }
+            }
+        }
+    }
+
+    {
+        const std::string atlasPath = textureDirectory + "/pine.groveatlas.json";
+        auto base = MakeCardTestDefinition(atlasPath);
+        base.groups[2].randomRotation = false;
+        auto random = base;
+        random.groups[2].arrangement = FoliageArrangement::Random;
+        const auto randomA = GenerateProceduralVariant(random, 0);
+        const auto randomB = GenerateProceduralVariant(random, 0);
+        Require(bool(randomA) && bool(randomB) && SameMesh(randomA.variant->lods[0], randomB.variant->lods[0]),
+                "foliage card generation is not deterministic");
+        auto alternating = base;
+        alternating.groups[2].arrangement = FoliageArrangement::Alternating;
+        auto spiral = base;
+        spiral.groups[2].arrangement = FoliageArrangement::Spiral;
+        auto clusters = base;
+        clusters.groups[2].arrangement = FoliageArrangement::TipClusters;
+        const auto altGenerated = GenerateProceduralVariant(alternating, 0);
+        const auto spiralGenerated = GenerateProceduralVariant(spiral, 0);
+        const auto clusterGenerated = GenerateProceduralVariant(clusters, 0);
+        Require(bool(altGenerated) && bool(spiralGenerated) && bool(clusterGenerated),
+                "foliage arrangement generation failed");
+        Require(!SameMesh(randomA.variant->lods[0], spiralGenerated.variant->lods[0]) &&
+                !SameMesh(randomA.variant->lods[0], clusterGenerated.variant->lods[0]) &&
+                !SameMesh(altGenerated.variant->lods[0], spiralGenerated.variant->lods[0]),
+                "foliage arrangement modes produced identical distributions");
+        auto spread = base;
+        spread.groups[2].radialSpread = 0.0;
+        auto spreadOut = base;
+        spreadOut.groups[2].radialSpread = 1.0;
+        auto biased = base;
+        biased.groups[2].upwardBias = 1.0;
+        auto mirrored = base;
+        mirrored.groups[2].horizontalMirror = true;
+        const auto spreadA = GenerateProceduralVariant(spread, 0);
+        const auto spreadB = GenerateProceduralVariant(spreadOut, 0);
+        const auto biasedGenerated = GenerateProceduralVariant(biased, 0);
+        const auto mirroredGenerated = GenerateProceduralVariant(mirrored, 0);
+        Require(bool(spreadA) && bool(spreadB) && bool(biasedGenerated) && bool(mirroredGenerated),
+                "foliage distribution controls failed to generate");
+        Require(!SameMesh(spreadA.variant->lods[0], spreadB.variant->lods[0]) &&
+                !SameMesh(spreadA.variant->lods[0], biasedGenerated.variant->lods[0]) &&
+                !SameMesh(spreadA.variant->lods[0], mirroredGenerated.variant->lods[0]),
+                "radial spread, upward bias or mirror controls had no geometric effect");
+
+        auto capped = base;
+        capped.groups[2].count = {600.0, 600.0};
+        capped.groups[2].cardMode = FoliageCardMode::CrossedCards;
+        const auto cappedGenerated = GenerateProceduralVariant(capped, 0);
+        Require(bool(cappedGenerated) && cappedGenerated.variant->lods[0].debugMarkers.size() == 1024 &&
+                cappedGenerated.variant->lods[0].stats.foliageCards == 600,
+                "foliage debug markers were not capped at 1024");
+
+        auto invalid = base;
+        invalid.groups[2].bendAmount = 1.5;
+        Require(!invalid.Validate(&error), "invalid bend amount was accepted");
+        invalid = base;
+        invalid.groups[2].cardSegments = 0;
+        Require(!invalid.Validate(&error), "zero card segments was accepted");
+        invalid = base;
+        invalid.groups[2].surfaceAlignment = 2.0;
+        Require(!invalid.Validate(&error), "invalid surface alignment was accepted");
+        invalid = base;
+        invalid.groups[2].upwardBias = 2.0;
+        Require(!invalid.Validate(&error), "invalid upward bias was accepted");
+        invalid = base;
+        invalid.groups[2].attachmentPivotV = 2.0;
+        Require(!invalid.Validate(&error), "invalid attachment pivot was accepted");
+    }
 
     vfs.SetProjectRoot({});
     std::error_code ignored;
@@ -534,6 +1153,7 @@ int main() {
         TestHierarchyAndIndependentStreams();
         TestInvalidAndBudgets();
         TestSerializationAndCompile();
+        TestFoliageAtlasAndCards();
         TestImportedMeshAttachment();
         std::cout << "Grove procedural definitions, generation, validation and runtime compilation passed\n";
         return 0;

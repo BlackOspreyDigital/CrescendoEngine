@@ -1,8 +1,11 @@
+#include "servers/interface/CurveEditor.hpp"
+#include "servers/interface/GroveFoliageAtlasEditor.hpp"
 #include "servers/interface/GroveTreeEditor.hpp"
 #include <crescendo/VirtualFileSystem.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -367,6 +370,13 @@ int main() {
         Require(layoutEditor.NodePosition("trunk", savedX, savedY), "position lookup failed");
         Require(layoutEditor.SetNodePosition("trunk", 222.0f, 77.0f), "sidecar node move failed");
         Require(layoutEditor.SetNodePosition("tree", 11.0f, 22.0f), "sidecar root node move failed");
+        GrovePreviewSettings layoutPreview = layoutEditor.PreviewSettings();
+        layoutPreview.foliageOnly = true;
+        layoutPreview.branchesOnly = false;
+        layoutPreview.cardWireframe = true;
+        layoutPreview.showDebugMarkers = true;
+        layoutPreview.isolateSelected = true;
+        layoutEditor.SetPreviewSettings(layoutPreview);
         Require(layoutEditor.SaveDefinition(layoutPath), layoutEditor.LastStatus());
         Require(ReadTextFile(root / layoutPath) == treeBytesBefore,
                 "graph layout persistence altered the .gtree source bytes");
@@ -381,6 +391,207 @@ int main() {
                 "tree root node layout did not round-trip through the sidecar");
         Require(layoutReloaded.GroupDisplayName("trunk") == "Leader",
                 "display name did not round-trip through the sidecar");
+        const GrovePreviewSettings reloadedPreviewSettings = layoutReloaded.PreviewSettings();
+        Require(reloadedPreviewSettings.foliageOnly && !reloadedPreviewSettings.branchesOnly &&
+                reloadedPreviewSettings.cardWireframe && reloadedPreviewSettings.showDebugMarkers &&
+                reloadedPreviewSettings.isolateSelected,
+                "preview isolation/debug settings did not round-trip through the sidecar");
+
+        // Reusable curve editor helpers and Grove editor API integration.
+        {
+            std::vector<glm::dvec2> points;
+            std::string curveError;
+            ApplyCurvePreset(points, CurvePreset::Linear);
+            Require(ValidateCurve(points, &curveError) && points.size() == 2 &&
+                    std::fabs(EvaluateCurve(points, 0.5) - 0.5) < 1e-9,
+                    "linear curve preset failed validation/evaluation");
+            ApplyCurvePreset(points, CurvePreset::Constant, 0.35);
+            Require(ValidateCurve(points) && std::fabs(EvaluateCurve(points, 0.75) - 0.35) < 1e-9,
+                    "constant curve preset failed");
+            for (const auto preset : {CurvePreset::EaseIn, CurvePreset::EaseOut, CurvePreset::Bell}) {
+                ApplyCurvePreset(points, preset);
+                Require(ValidateCurve(points) && points.size() >= 5, "curve preset did not validate");
+            }
+            ApplyCurvePreset(points, CurvePreset::Linear);
+            Require(AddCurvePoint(points, 0.5, 0.8) && points.size() == 3 && points[1].y == 0.8,
+                    "curve point insertion failed");
+            Require(!AddCurvePoint(points, 0.50001, 0.2) && !AddCurvePoint(points, 0.0, 0.5),
+                    "curve accepted a duplicate/out-of-range point");
+            Require(!RemoveCurvePoint(points, 0) && !RemoveCurvePoint(points, 2) && RemoveCurvePoint(points, 1) &&
+                    points.size() == 2, "curve endpoint removal or interior removal is wrong");
+            Require(!MoveCurvePoint(points, 0, 0.4, 0.0) && points[0].x == 0.0 &&
+                    MoveCurvePoint(points, 0, 0.4, 2.0) && points[0].y == 1.0,
+                    "curve point move did not lock endpoint X or clamp Y");
+            points = {{0.0, 0.0}, {0.5, 0.2}, {0.5, 0.4}, {1.0, 1.0}};
+            Require(!ValidateCurve(points, &curveError), "non-increasing curve passed validation");
+            points.clear();
+            for (int i = 0; i <= 40; ++i) points.push_back({static_cast<double>(i) / 40.0, 0.5});
+            Require(!ValidateCurve(points, &curveError), "oversized curve passed validation");
+        }
+        {
+            GroveTreeEditor apiEditor;
+            apiEditor.LoadPreset(ProceduralPreset::Pine, "assets/grove/procedural/textures");
+            Require(apiEditor.EnsurePreview() && apiEditor.PreviewValid(), apiEditor.PreviewError());
+            const std::string atlasPath = "assets/grove/procedural/textures/pine.groveatlas.json";
+            const auto* needles = Find(apiEditor.Definition(), "needles");
+            Require(needles && needles->kind == ProceduralGroupKind::Foliage && !needles->foliageAtlas.empty(),
+                    "Pine preset did not load with a foliage atlas reference");
+            DistributionCurve invalidCurve;
+            invalidCurve.points = {{0.5, 0.0}, {1.0, 1.0}};
+            Require(!apiEditor.SetGroupGrowthCurve("needles", invalidCurve),
+                    "invalid growth curve was accepted by the editor");
+            DistributionCurve bellCurve;
+            ApplyCurvePreset(bellCurve.points, CurvePreset::Bell);
+            const std::string beforeCurve = apiEditor.Definition().ToJson();
+            Require(apiEditor.SetGroupGrowthCurve("needles", bellCurve) &&
+                    Find(apiEditor.Definition(), "needles")->growthCurve.points == bellCurve.points,
+                    "valid growth curve was not applied");
+            Require(apiEditor.PreviewDirty(), "growth curve edit did not dirty the preview");
+            Require(apiEditor.Undo() && apiEditor.Definition().ToJson() == beforeCurve,
+                    "growth curve undo did not restore the definition");
+            Require(apiEditor.Redo() && Find(apiEditor.Definition(), "needles")->growthCurve.points == bellCurve.points,
+                    "growth curve redo did not restore the curve");
+            Require(!apiEditor.SetGroupFoliageAtlas("trunk", atlasPath),
+                    "non-foliage group accepted an atlas reference");
+            Require(!apiEditor.SetGroupFoliageAtlas("needles", "assets/missing.groveatlas.json"),
+                    "missing atlas was accepted by the editor");
+            Require(apiEditor.SetGroupFoliageAtlas("needles", "") &&
+                    Find(apiEditor.Definition(), "needles")->foliageAtlas.empty(),
+                    "clearing foliage atlas failed");
+            Require(apiEditor.EnsurePreview() && apiEditor.PreviewValid(), apiEditor.PreviewError());
+            Require(apiEditor.Undo() && Find(apiEditor.Definition(), "needles")->foliageAtlas == atlasPath,
+                    "undo did not restore foliage atlas assignment");
+            Require(apiEditor.Redo() && Find(apiEditor.Definition(), "needles")->foliageAtlas.empty(),
+                    "redo did not clear foliage atlas assignment again");
+            Require(apiEditor.Undo() && apiEditor.EnsurePreview() && apiEditor.PreviewValid(),
+                    "atlas-assigned preview failed to regenerate");
+        }
+        // Grove foliage atlas authoring operations, validation, undo/redo and save/load.
+        {
+            Require(WritePresetPlaceholderTextures(ProceduralPreset::Pine, "assets/grove/procedural/textures"),
+                    "could not write Pine atlas/placeholder assets for editor test");
+            const std::string sourceTexture = "assets/grove/procedural/textures/pine_foliage.png";
+            const std::string sourceTextureBytes = ReadTextFile(root / sourceTexture);
+            GroveFoliageAtlasEditor atlasEditor;
+            std::string atlasError;
+            Require(!atlasEditor.NewFromTexture("assets/missing.png", &atlasError) &&
+                    !atlasEditor.NewFromTexture("assets/not_an_image.txt", &atlasError),
+                    "invalid texture paths were accepted by the atlas editor");
+            Require(atlasEditor.NewFromTexture(sourceTexture, &atlasError),
+                    "atlas editor could not create an atlas from the Pine texture: " + atlasError);
+            Require(atlasEditor.HasAtlas() && atlasEditor.Dirty() && atlasEditor.Atlas()->regions.size() == 1 &&
+                    atlasEditor.TextureWidth() == 256 && atlasEditor.TextureHeight() == 256 &&
+                    atlasEditor.TextureError().empty(),
+                    "new atlas state is incorrect");
+            Require(atlasEditor.SetTexturePath("assets/grove/procedural/textures/pine_bark.png", &atlasError) &&
+                    atlasEditor.TextureWidth() == 64 && atlasEditor.TextureHeight() == 64,
+                    "atlas texture swap did not refresh dimensions");
+            Require(atlasEditor.SetTexturePath(sourceTexture, &atlasError), "atlas texture restore failed");
+            Require(!atlasEditor.SetAtlasProperties("bad id", "Name", 0.4f, true, 4, 0.01, &atlasError) &&
+                    !atlasEditor.SetAtlasProperties("ok_id", "Name", 0.0f, true, 4, 0.01, &atlasError) &&
+                    !atlasEditor.SetAtlasProperties("ok_id", "Name", 0.4f, true, 65, 0.01, &atlasError),
+                    "invalid atlas metadata was accepted");
+            Require(atlasEditor.SetAtlasProperties("studio_pine", "Studio Pine Atlas", 0.42f, true, 4, 0.01, &atlasError) &&
+                    atlasEditor.Atlas()->id == "studio_pine" &&
+                    std::fabs(atlasEditor.Atlas()->alphaCutoff - 0.42f) < 1e-6f,
+                    "valid atlas metadata update failed");
+            Require(atlasEditor.CreateRegionFromPixels(0, 0, 128, 128, &atlasError) &&
+                    atlasEditor.Atlas()->regions.size() == 2 && atlasEditor.SelectedRegionIndex() == 1,
+                    "pixel region creation failed");
+            const int newRegion = atlasEditor.SelectedRegionIndex();
+            Require(atlasEditor.MoveRegion(newRegion, -100.0, -100.0, &atlasError),
+                    "region move clamp failed");
+            Require(atlasEditor.SelectedRegion()->u0 == 0.0 && atlasEditor.SelectedRegion()->v0 == 0.0,
+                    "region move did not clamp to the top-left texture edge");
+            Require(atlasEditor.MoveRegion(newRegion, 100.0, 100.0, &atlasError) &&
+                    atlasEditor.SelectedRegion()->u1 <= 1.0 && atlasEditor.SelectedRegion()->v1 <= 1.0,
+                    "region move did not clamp to the bottom-right texture edge");
+            Require(!atlasEditor.SetRegionBounds(newRegion, 0.5, 0.5, 0.5, 0.5, &atlasError) &&
+                    !atlasEditor.SetRegionBounds(newRegion, 0.1, 0.1, 0.1 + 0.001, 0.5, &atlasError),
+                    "zero/sub-minimum region bounds were accepted");
+            Require(atlasEditor.SetRegionBounds(newRegion, -1.0, -1.0, 0.4, 0.4, &atlasError) &&
+                    atlasEditor.SelectedRegion()->u0 == 0.0 && atlasEditor.SelectedRegion()->v0 == 0.0 &&
+                    std::fabs(atlasEditor.SelectedRegion()->u1 - 0.4) < 1e-9,
+                    "out-of-bounds region bounds were not clamped");
+            Require(atlasEditor.ResizeRegion(newRegion, 2, 5.0, 5.0, &atlasError) &&
+                    atlasEditor.SelectedRegion()->u1 == 1.0 && atlasEditor.SelectedRegion()->v1 == 1.0,
+                    "resize did not clamp to texture bounds");
+            Require(atlasEditor.SetRegionPivot(newRegion, -1.0, 2.0, &atlasError) &&
+                    atlasEditor.SelectedRegion()->pivotU == 0.0 && atlasEditor.SelectedRegion()->pivotV == 1.0,
+                    "pivot coordinates were not clamped to the region");
+            Require(!atlasEditor.RenameRegion(newRegion, "default", &atlasError) &&
+                    !atlasEditor.RenameRegion(newRegion, "bad name", &atlasError) &&
+                    atlasEditor.RenameRegion(newRegion, "upper_left", &atlasError) &&
+                    atlasEditor.SelectedRegion()->id == "upper_left",
+                    "region rename validation failed");
+            Require(!atlasEditor.SetRegionProperties(newRegion, 0.0, 1.0, 1.0, true, true, true, &atlasError) &&
+                    atlasEditor.SetRegionProperties(newRegion, 0.75, 0.5, 2.5, true, true, true, &atlasError) &&
+                    atlasEditor.SelectedRegion()->weight == 2.5,
+                    "region property validation failed");
+            const std::size_t beforeDuplicate = atlasEditor.Atlas()->regions.size();
+            Require(atlasEditor.DuplicateRegion(newRegion, &atlasError) &&
+                    atlasEditor.Atlas()->regions.size() == beforeDuplicate + 1 &&
+                    atlasEditor.SelectedRegion()->id != atlasEditor.Atlas()->regions[static_cast<std::size_t>(newRegion)].id,
+                    "region duplication failed");
+            Require(atlasEditor.DeleteRegion(atlasEditor.SelectedRegionIndex(), &atlasError) &&
+                    atlasEditor.Atlas()->regions.size() == beforeDuplicate,
+                    "region deletion failed");
+            Require(atlasEditor.SliceGrid(2, 2, 4, true, &atlasError) &&
+                    atlasEditor.Atlas()->regions.size() == 4,
+                    "2x2 grid slicing failed: " + atlasError);
+            const auto& grid = atlasEditor.Atlas()->regions;
+            const double expectedGapU = 4.0 / 256.0;
+            Require(grid[1].u0 - grid[0].u1 >= expectedGapU - 1e-9 &&
+                    grid[2].v0 - grid[0].v1 >= expectedGapU - 1e-9 &&
+                    grid[0].id != grid[1].id && grid[1].id != grid[2].id && grid[3].pivotV == 1.0,
+                    "grid slicing layout/padding/ids are incorrect");
+            Require(!atlasEditor.SliceGrid(9, 2, 0, false, &atlasError) &&
+                    !atlasEditor.SliceGrid(0, 2, 0, false, &atlasError),
+                    "invalid grid slicing dimensions were accepted");
+            const std::size_t beforeGridUndo = atlasEditor.Atlas()->regions.size();
+            Require(atlasEditor.Undo() && atlasEditor.Atlas()->regions.size() == beforeDuplicate &&
+                    atlasEditor.Redo() && atlasEditor.Atlas()->regions.size() == beforeGridUndo,
+                    "atlas undo/redo around grid slicing failed");
+            const int selected = atlasEditor.SelectedRegionIndex();
+            const auto beforeInteraction = *atlasEditor.SelectedRegion();
+            atlasEditor.BeginInteraction();
+            Require(atlasEditor.MoveRegion(selected, 0.02, 0.03, &atlasError) &&
+                    atlasEditor.MoveRegion(selected, 0.02, 0.0, &atlasError),
+                    "interactive region move failed");
+            atlasEditor.EndInteraction();
+            Require(atlasEditor.Undo() && std::fabs(atlasEditor.SelectedRegion()->u0 - beforeInteraction.u0) < 1e-9 &&
+                    std::fabs(atlasEditor.SelectedRegion()->v0 - beforeInteraction.v0) < 1e-9,
+                    "interaction coalescing did not create a single undo step");
+            Require(atlasEditor.Redo(), "interaction redo failed");
+            Require(atlasEditor.CreateRegion(0.0, 0.0, 0.3, 0.3, &atlasError),
+                    "overlapping region creation failed");
+            const auto diagnostics = atlasEditor.Diagnostics();
+            bool overlapWarning = false;
+            for (const auto& line : diagnostics) overlapWarning |= line.find("overlap") != std::string::npos;
+            Require(overlapWarning, "overlapping regions did not produce a validation warning");
+            Require(!atlasEditor.SaveAs("assets/atlas/studio.txt", &atlasError),
+                    "atlas SaveAs accepted a non-.groveatlas.json path");
+            const std::string savedAtlasPath = "assets/atlas/studio.groveatlas.json";
+            Require(atlasEditor.SaveAs(savedAtlasPath, &atlasError) && !atlasEditor.Dirty() &&
+                    atlasEditor.AtlasPath() == savedAtlasPath && fs::is_regular_file(root / savedAtlasPath),
+                    "atlas SaveAs failed: " + atlasError);
+            const auto reloadedAtlas = LoadFoliageAtlas(savedAtlasPath);
+            Require(bool(reloadedAtlas) && reloadedAtlas.atlas->ToJson() == atlasEditor.Atlas()->ToJson(),
+                    "saved atlas did not round-trip through LoadFoliageAtlas");
+            Require(ReadTextFile(root / sourceTexture) == sourceTextureBytes,
+                    "atlas editing modified the original texture file");
+            GroveFoliageAtlasEditor reloadedEditor;
+            Require(reloadedEditor.Load(savedAtlasPath, &atlasError) && !reloadedEditor.Dirty() &&
+                    reloadedEditor.Atlas()->regions.size() == atlasEditor.Atlas()->regions.size() &&
+                    reloadedEditor.Diagnostics().front().find("ERROR") == std::string::npos,
+                    "reloaded atlas editor state is invalid");
+            Require(!reloadedEditor.Load("assets/atlas/missing.groveatlas.json", &atlasError),
+                    "missing atlas file was accepted by the editor");
+            GroveFoliageAtlasEditor singleRegion;
+            Require(singleRegion.NewFromTexture(sourceTexture, &atlasError) &&
+                    !singleRegion.DeleteRegion(0, &atlasError),
+                    "atlas editor allowed deleting the final region");
+        }
 
         // Workspace layout persistence/reset.
         GroveWorkspaceLayout workspace = layoutReloaded.WorkspaceLayout();
@@ -388,6 +599,7 @@ int main() {
         workspace.inspectorWidth = 411.0f;
         workspace.graphFraction = 0.55f;
         workspace.materialsFraction = 0.25f;
+        workspace.showAtlasEditor = true;
         workspace.hierarchyMode = true;
         layoutReloaded.SetWorkspaceLayout(workspace);
         const std::string workspacePath = "assets/grove/trees/studio_workspace.json";
@@ -397,10 +609,12 @@ int main() {
         Require(std::fabs(workspaceReloaded.WorkspaceLayout().leftWidth - 321.0f) < 0.01f &&
                 std::fabs(workspaceReloaded.WorkspaceLayout().inspectorWidth - 411.0f) < 0.01f &&
                 std::fabs(workspaceReloaded.WorkspaceLayout().graphFraction - 0.55f) < 0.001f &&
+                workspaceReloaded.WorkspaceLayout().showAtlasEditor &&
                 workspaceReloaded.WorkspaceLayout().hierarchyMode,
                 "workspace layout did not round-trip");
         workspaceReloaded.ResetWorkspaceLayout();
         Require(workspaceReloaded.WorkspaceLayout().showGraph &&
+                !workspaceReloaded.WorkspaceLayout().showAtlasEditor &&
                 std::fabs(workspaceReloaded.WorkspaceLayout().leftWidth - 232.0f) < 0.01f &&
                 !workspaceReloaded.WorkspaceLayout().hierarchyMode,
                 "reset workspace layout did not restore defaults");

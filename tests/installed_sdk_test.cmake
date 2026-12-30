@@ -172,6 +172,7 @@ foreach(_required
     include/crescendo/GroveVegetation.hpp
     include/crescendo/GroveImpostor.hpp
     include/crescendo/GroveProcedural.hpp
+    include/crescendo/GroveFoliageAtlas.hpp
     bin/CrescendoGrove
     include/crescendo/vendor/vk_mem_alloc.h
     include/crescendo/third_party/imgui/imgui.h
@@ -368,6 +369,7 @@ file(WRITE "${_consumer_dir}/src/main.cpp" [=[
 #include <crescendo/SpectraHost.hpp>
 #include <crescendo/ProjectSession.hpp>
 #include <crescendo/AssetLoader.hpp>
+#include <crescendo/GroveFoliageAtlas.hpp>
 #include <imgui.h>
 #include <memory>
 
@@ -392,6 +394,9 @@ std::unique_ptr<Crescendo::ProjectSession> CreateSession(const Crescendo::Scene&
 }
 
 int main(int argc, char* argv[]) {
+    Crescendo::Grove::FoliageAtlas installedAtlasProbe;
+    installedAtlasProbe.id = "installed_sdk_probe";
+    (void)installedAtlasProbe;
     Crescendo::SpectraHostOptions options;
     options.windowWidth = 640;
     options.windowHeight = 480;
