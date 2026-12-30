@@ -38,7 +38,7 @@ A scene may contain one optional `Vegetation` object alongside `Entities`. The s
 
 `Species` lists canonical project `.tree` paths. A placement's `Id` is stable, unique, at most 128 characters using ASCII letters, digits, `_` or `-`; `Species` must resolve to a listed species, `Variant` is a zero-based prepared variant index, and `Position` is world-space meters in Crescendo's Z-up frame. `YawDegrees` rotates around +Z and `Scale` is a positive uniform scale. `Tint` is an RGB multiplier on stock vertex/material color; alpha is currently reserved. The optional `collision` recipe in the `.tree` file is not turned into a physics body by this layer.
 
-All `LodDistances` are ascending positive meters; at most two boundaries are accepted because `.tree` supports three tiers. The renderer selects tier 0 below the first boundary, tier 1 below the second, and the last available tier thereafter. If a variant has fewer tiers than the configured boundaries, extra boundaries are ignored; if it has more tiers than supplied boundaries, the last boundary is reused. `HysteresisMeters` prevents tier flapping: moving farther requires crossing the next boundary plus the hysteresis margin, and moving closer requires crossing the previous boundary minus the margin. `MaxVisibleInstances` and `MaxShadowInstances` are capped at the native renderer's 16,384-instance upload capacity. Shadow distance is also capped by the engine's cascade shadow distance. `CastShadows: false` skips the shadow pass.
+All `LodDistances` are ascending positive meters; at most two boundaries are accepted because `.tree` supports three tiers. The renderer selects tier 0 below the first boundary, tier 1 below the second, and the last available tier thereafter. If a variant has fewer tiers than the configured boundaries, extra boundaries are ignored; if it has more tiers than supplied boundaries, the last boundary is reused. `HysteresisMeters` prevents tier flapping: moving farther requires crossing the next boundary plus the hysteresis margin, and moving closer requires crossing the previous boundary minus the margin. `MaxVisibleInstances` and `MaxShadowInstances` are capped at the native renderer's 131,072-reference per-view selection capacity. Shadow distance is also capped by the engine's cascade shadow distance. `CastShadows: false` skips the shadow pass.
 
 Use `CrescendoGrove` to write a ready-to-open 3×3 instanced scene from a species:
 
@@ -71,9 +71,23 @@ Per frame the renderer:
 4. Draws opaque/masked vegetation with an instanced vertex stage feeding the stock `material.frag`/`material_surface.glsl` fragment path. Dynamic back-face culling follows each source material's `doubleSided` flag; back-facing normals are handled by the stock `gl_FrontFacing` path.
 5. Repeats the same instance streams in each cascade/area shadow pass through the stock `shadow_mask.frag` cutout path for `MASK` materials and the solid depth-only path for opaque materials. The separate shadow list is not restricted to the color frustum.
 
-This is CPU culling and batched instancing, not GPU culling. Every tree/part/card is still part of a prepared variant mesh; the number of draw calls is proportional to the number of visible `(species, variant, LOD, material)` batches, not the number of trees or cards. Only `Opaque` and `MASK` source materials are rendered by the instanced path; `BLEND` or unsupported materials are skipped with a diagnostic so they cannot silently inherit cutout semantics. Wind deformation, alpha-to-coverage transitions, impostors and GPU indirect draws are intentionally not part of Phase 2. `GetGroveStats()` reports the selected/uploaded counts, draw counts, culled cells/placements, per-tier counts, bytes uploaded and material-buffer overflow.
+CPU `Select` remains the authoritative visible/shadow reference list and LOD/impostor chooser. The native renderer uploads selected references into per-batch GPU input lists, runs `grove_cull.comp` to compact frustum-visible entries and write indirect draw counts, and then draws instanced color/shadow batches. Only `Opaque` and `MASK` source materials are rendered by the instanced path; `BLEND` or unsupported materials are skipped with a diagnostic so they cannot silently inherit cutout semantics. Wind deformation, LOD dither crossfade, impostors, GPU culling and indirect draws are implemented in later phases; see [Phase 6](grove-forest-editor.md), [Phase 4](grove-wind-lod.md) and [Phase 5](grove-impostors-streaming.md). `GetGroveStats()` reports the selected/uploaded counts, draw counts, culled cells/placements, per-tier counts, bytes uploaded, resident/overflow/retirement state and GPU phase timing.
 
 Prepared meshes, material records and the species cache are project-scoped. `ReleaseProjectResources` and `shutdown` wait for idle, clear the Grove cache and normal mesh resources, and destroy the color/shadow pipelines; frame-owned instance buffers are destroyed with view frame resources. `SetMSAASamples` rebuilds the color pipeline alongside the other MSAA-dependent scene pipelines; shadow pipelines stay 1×.
+
+## GPU-resident instance storage and timing (Phase 11E)
+
+Phase 11E adds an opt-in native renderer path for persistent GPU instance storage. `Grove::GpuResidentSettings` lives in `Grove::VegetationSettings::gpuResident` and defaults to disabled:
+
+- `enabled` — use persistent device-local records; requires GPU culling.
+- `maxResidentInstances` — logical active-slot budget (default 65,536, maximum 131,072).
+- `maxResidentBytes` — logical record budget (default 8 MiB; validated above 0 and at most 1 GiB).
+
+The scene layer accepts an optional `Vegetation.GPUResident` object (`Enabled`, `MaxResidentInstances`, `MaxResidentBytes`) while preserving scenes without it. The renderer owns a 112 B persistent record per placement (model, tint, wind, 256 m-aligned world anchor), a per-frame 8 B `slot/fade` selection list, dirty-range staging buffers and a device-local resident buffer. Camera-relative matrices are reconstructed from split camera/anchor origins, so large-world precision does not require re-uploading records when only the camera moves. Retired slots wait for the completed submit serial before reuse; capacity exhaustion falls back to the legacy per-frame upload path rather than dropping geometry.
+
+`RenderStats` reports resident allocation/upload/overflow/retirement fields, CPU selection/preparation/render-call timings, and GPU timestamp phase fields (`gpuUploadMs`, `gpuShadowCullMs`, `gpuShadowFinalizeMs`, `gpuShadowRenderMs`, `gpuColorCullMs`, `gpuColorFinalizeMs`, `gpuColorRenderMs`, `gpuImpostorMs`, `gpuTotalMs`, `gpuTimingAvailable`). Timestamps are collected after the existing frame fence at slot reuse without a synchronous readback or device wait. Procedural `foliageOverdraw` remains an area-ratio estimate, distinct from GPU timing and wall frame time.
+
+See [Grove Phase 11E validation](grove-phase11e-validation.md) for the CPU/GPU audit, schema, compute integration, Release benchmark matrix, Turismo validation and remaining limits.
 
 ## SDK example
 
@@ -91,7 +105,7 @@ scene.vegetation.AddPlacement({
 scene.vegetation.RebuildCells(&error);
 ```
 
-The native renderer is selected through Vulkan; other renderer implementations return default `Grove::RenderStats` unless they add an instanced backend. The native limits and diagnostics are intentionally conservative until Profiling establishes a need for GPU culling, streaming or indirect submission.
+The native renderer is selected through Vulkan; other renderer implementations return default `Grove::RenderStats` unless they add an instanced backend. The CPU selection/reference path remains available for compatibility and fallback; the opt-in Phase 11E resident path keeps instance records device-local and only uploads dirty records plus small selection entries.
 
 ## Validation and next phases
 

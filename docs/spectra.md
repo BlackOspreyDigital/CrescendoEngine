@@ -65,6 +65,8 @@ inspector, material controls and live statistics/diagnostics. The editor keeps a
 
 The `.gtree` format, presets, deterministic generation, imported-mesh attachments, and CLI workflows are documented in [Grove procedural tree authoring](grove-procedural-authoring.md). See [Grove Phase 11 validation](grove-phase11-validation.md) for the workspace/node-graph baseline, [Grove Phase 11C validation](grove-phase11c-validation.md) for the atlas schema, foliage card authoring, reusable curve editor, preview overlays, visual correctness audit, before/after screenshots and validation record, [Grove Phase 11D validation](grove-phase11d-validation.md) for branch distributions/curves, canopy envelopes, forks, foliage coverage, ground clumps/multi-stem shrubs, branch identities and biological/runtime visual evidence, and [Phase 10 validation](grove-phase10-validation.md) for the original baseline.
 
+See [Grove Phase 11E validation](grove-phase11e-validation.md) for GPU-resident vegetation storage, dirty-range uploads, culling/finalize timestamp instrumentation, Release 1k–250k benchmarks, parity captures and remaining limits.
+
 ## Audition and export procedural audio
 
 Open **Window → Audio Synthesizer** to choose a sound preset, edit oscillator, envelope, and effects controls, and use **Play / Audition** to hear the result. The waveform display and 16-step note sequencer are preview tools. With a project open, set **Export Filepath** and choose **Save to File** to write a WAV. **Preset File Manager** saves and loads the editable JSON parameters separately; the WAV does not store those parameters. See [Tags and Lemur](assets.md#tags-and-lemur) for where preset files belong.
