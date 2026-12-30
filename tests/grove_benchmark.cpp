@@ -3,6 +3,7 @@
 #include "servers/rendering/RenderingServer.hpp"
 #include <crescendo/Camera.hpp>
 #include <crescendo/GroveVegetation.hpp>
+#include <SDL2/SDL.h>
 
 #include <algorithm>
 #include <chrono>
@@ -70,11 +71,16 @@ struct Options {
     int warmup = 2;
     bool gpuCulling = true;
     bool resident = false;
+    bool hiZ = false;
+    int width = 640;
+    int height = 480;
+    int msaa = 1;
     bool windEnabled = true;
     bool vsync = false;
     double windTime = -1.0;
     std::string scenario = "stationary";
     std::string layout = "dense";
+    std::string scene;
 };
 
 struct Pose {
@@ -156,6 +162,19 @@ int main(int argc, char** argv) {
             if (mode == "1" || mode == "on" || mode == "true") options.resident = true;
             else if (mode == "0" || mode == "off" || mode == "false") options.resident = false;
             else Fail("--resident expects 0 or 1");
+        } else if (arg == "--hiz" && i + 1 < argc) {
+            const std::string mode = argv[++i];
+            if (mode == "1" || mode == "on" || mode == "true") options.hiZ = true;
+            else if (mode == "0" || mode == "off" || mode == "false") options.hiZ = false;
+            else Fail("--hiz expects 0 or 1");
+        } else if (arg == "--width" && i + 1 < argc) {
+            if (!ParseInt(argv[++i], options.width) || options.width < 64) Fail("invalid --width");
+        } else if (arg == "--height" && i + 1 < argc) {
+            if (!ParseInt(argv[++i], options.height) || options.height < 64) Fail("invalid --height");
+        } else if (arg == "--msaa" && i + 1 < argc) {
+            if (!ParseInt(argv[++i], options.msaa) ||
+                (options.msaa != 1 && options.msaa != 2 && options.msaa != 4 && options.msaa != 8))
+                Fail("invalid --msaa");
         } else if (arg == "--wind" && i + 1 < argc) {
             options.windEnabled = ParseBool(argv[++i]);
         } else if (arg == "--vsync" && i + 1 < argc) {
@@ -175,16 +194,20 @@ int main(int argc, char** argv) {
         } else if (arg == "--layout" && i + 1 < argc) {
             options.layout = argv[++i];
             layoutExplicit = true;
+        } else if (arg == "--scene" && i + 1 < argc) {
+            options.scene = argv[++i];
         } else {
             Fail("usage: crescendo_grove_benchmark --project DIR --instances N [--frames F] [--warmup W] "
-                 "[--gpu 0|1] [--resident 0|1] [--wind 0|1] [--vsync 0|1] [--wind-time SECONDS] "
+                 "[--gpu 0|1] [--resident 0|1] [--hiz 0|1] [--width W] [--height H] [--msaa 1|2|4|8] "
+                 "[--wind 0|1] [--vsync 0|1] [--wind-time SECONDS] "
                  "[--scenario stationary|slow|traverse100|traverse200|traverse300|rotation|teleport|dense|sparse|shadow] "
-                 "[--layout dense|roadside]");
+                 "[--layout dense|roadside] [--scene FILE]");
         }
     }
     if (options.project.empty() || !fs::is_regular_file(options.project / "species.tree"))
         Fail("--project must point at a fixture directory containing species.tree");
     if (options.resident && !options.gpuCulling) Fail("--resident 1 requires GPU culling");
+    if (options.hiZ && !options.resident) Fail("--hiz 1 requires --resident 1");
     const std::vector<std::string> scenarios{"stationary", "slow", "traverse100", "traverse200",
         "traverse300", "rotation", "teleport", "dense", "sparse", "shadow"};
     if (std::find(scenarios.begin(), scenarios.end(), options.scenario) == scenarios.end())
@@ -198,14 +221,25 @@ int main(int argc, char** argv) {
     SDL_setenv("XDG_CACHE_HOME", (cacheRoot + "/cache").c_str(), 1);
 
     Engine engine(nullptr, nullptr);
-    if (!engine.Initialize("Grove Forest Benchmark", 640, 480, options.project.lexically_normal().string(),
+    if (!engine.Initialize("Grove Forest Benchmark", options.width, options.height,
+                           options.project.lexically_normal().string(),
                            std::make_unique<RenderingServer>(std::make_unique<EditorUI>())))
         Fail("engine did not initialize");
     auto* renderer = dynamic_cast<RenderingServer*>(engine.renderer.get());
     if (!renderer) Fail("no native renderer");
-    renderer->SetMSAASamples(VK_SAMPLE_COUNT_1_BIT);
+    if (SDL_Window* window = engine.displayServer.get_window()) {
+        SDL_SetWindowSize(window, options.width, options.height);
+        SDL_PumpEvents();
+    }
+    renderer->SetMSAASamples(options.msaa == 8 ? VK_SAMPLE_COUNT_8_BIT
+        : (options.msaa == 4 ? VK_SAMPLE_COUNT_4_BIT
+        : (options.msaa == 2 ? VK_SAMPLE_COUNT_2_BIT : VK_SAMPLE_COUNT_1_BIT)));
     renderer->SetVSyncEnabled(options.vsync);
     if (options.windTime >= 0.0) renderer->SetSimulationTimeOverride(options.windTime);
+    if (!options.scene.empty()) {
+        if (!engine.OpenProject((options.project / options.scene).string(), options.project.string()))
+            Fail("could not open benchmark scene: " + options.scene);
+    }
     auto& vegetation = engine.scene.vegetation;
     std::string error;
     if (!vegetation.LoadSpecies("species.tree", &error))
@@ -261,7 +295,9 @@ int main(int argc, char** argv) {
     const uint32_t maxSelection = static_cast<uint32_t>(
         std::min<std::size_t>(static_cast<std::size_t>(options.instances), Grove::MaxGroveInstances));
     // Leave room for off-frustum shadow casters in the bounded resident pool.
-    const uint32_t visibleBudget = maxSelection > 4096u ? maxSelection - 4096u : maxSelection;
+    const uint32_t visibleBudget = options.resident
+        ? maxSelection
+        : (maxSelection > 4096u ? maxSelection - 4096u : maxSelection);
     const double spatialExtent = std::max(extentX, extentY);
     vegetation.settings.cull.gpuCulling = options.gpuCulling;
     vegetation.settings.cull.maxVisibleInstances = visibleBudget;
@@ -275,6 +311,9 @@ int main(int argc, char** argv) {
     vegetation.settings.cull.castShadows = true;
     vegetation.settings.impostorDistance = 0.0;
     vegetation.settings.gpuResident.enabled = options.resident;
+    vegetation.settings.gpuResident.gpuDrivenSelection = options.resident;
+    vegetation.settings.cull.hiZOcclusion = options.hiZ;
+    vegetation.settings.cull.hysteresisMeters = 0.0;
     vegetation.settings.gpuResident.maxResidentInstances = maxSelection;
     vegetation.settings.gpuResident.maxResidentBytes =
         std::max<uint64_t>(1ULL, static_cast<uint64_t>(maxSelection) * 112ULL);
@@ -285,6 +324,22 @@ int main(int argc, char** argv) {
     camera->fov = 70.0f;
     camera->nearClip = 0.3f;
     camera->farClip = static_cast<float>(spatialExtent * 4.0 + 500.0);
+    if (!roadside && (options.scene == "occluded_scene.json" || options.scene == "partial_scene.json")) {
+        const double wallY = -extentY * 0.5 - 2.0;
+        const double wallGap = std::max(1.0, cameraDistance - std::abs(wallY));
+        const double halfViewWidth = wallGap * std::tan(glm::radians(70.0 * 0.5)) *
+            (static_cast<double>(options.width) / options.height);
+        for (auto* ent : engine.scene.entities) {
+            if (!ent) continue;
+            if (ent->targetName == "BenchmarkFullWall") {
+                ent->origin.y = wallY;
+            } else if (ent->targetName == "BenchmarkPartialWall") {
+                ent->origin.y = wallY;
+                ent->origin.x = -halfViewWidth * 0.5;
+                ent->scale.x = static_cast<float>(halfViewWidth / 26.0);
+            }
+        }
+    }
     const auto applyCamera = [&](int frame) {
         const Pose pose = ScenarioPose(options, frame, extentX, extentY, cameraDistance, roadside);
         camera->Position = pose.position;
@@ -303,6 +358,7 @@ int main(int argc, char** argv) {
     std::vector<double> uploadedShadowBytes;
     std::vector<double> uploadedResidentBytes;
     std::vector<double> uploadedSelectionBytes;
+    std::vector<double> uploadedBatchParamsBytes;
     std::vector<double> gpuUploadMs;
     std::vector<double> gpuShadowCullMs;
     std::vector<double> gpuShadowFinalizeMs;
@@ -310,6 +366,9 @@ int main(int argc, char** argv) {
     std::vector<double> gpuColorCullMs;
     std::vector<double> gpuColorFinalizeMs;
     std::vector<double> gpuColorRenderMs;
+    std::vector<double> gpuOpaqueMs;
+    std::vector<double> gpuHiZBuildMs;
+    std::vector<double> gpuFrameMs;
     std::vector<double> gpuImpostorMs;
     std::vector<double> gpuTotalMs;
     frameMs.reserve(static_cast<std::size_t>(options.frames));
@@ -328,6 +387,7 @@ int main(int argc, char** argv) {
         uploadedShadowBytes.push_back(stats.uploadedShadowBytes);
         uploadedResidentBytes.push_back(stats.uploadedResidentBytes);
         uploadedSelectionBytes.push_back(stats.uploadedSelectionBytes);
+        uploadedBatchParamsBytes.push_back(stats.uploadedGpuBatchParamsBytes);
         gpuUploadMs.push_back(stats.gpuUploadMs);
         gpuShadowCullMs.push_back(stats.gpuShadowCullMs);
         gpuShadowFinalizeMs.push_back(stats.gpuShadowFinalizeMs);
@@ -335,6 +395,9 @@ int main(int argc, char** argv) {
         gpuColorCullMs.push_back(stats.gpuColorCullMs);
         gpuColorFinalizeMs.push_back(stats.gpuColorFinalizeMs);
         gpuColorRenderMs.push_back(stats.gpuColorRenderMs);
+        gpuOpaqueMs.push_back(stats.gpuOpaqueMs);
+        gpuHiZBuildMs.push_back(stats.gpuHiZBuildMs);
+        gpuFrameMs.push_back(stats.gpuFrameMs);
         gpuImpostorMs.push_back(stats.gpuImpostorMs);
         gpuTotalMs.push_back(stats.gpuTotalMs);
     }
@@ -358,14 +421,29 @@ int main(int argc, char** argv) {
     std::cout << "{\"instances\":" << options.instances
               << ",\"layout\":\"" << options.layout << "\""
               << ",\"scenario\":\"" << options.scenario << "\""
+              << ",\"scene\":\"" << options.scene << "\""
               << ",\"lod0_triangles\":" << lod0Triangles
               << ",\"gpu_culling\":" << (options.gpuCulling ? "true" : "false")
               << ",\"resident\":" << (options.resident ? "true" : "false")
+              << ",\"hiz\":" << (options.hiZ ? "true" : "false")
+              << ",\"hiz_active\":" << (stats.hiZOcclusion ? "true" : "false")
+              << ",\"hiz_fallback\":" << (stats.hiZOcclusionFallback ? "true" : "false")
+              << ",\"hiz_levels\":" << stats.hiZPyramidLevels
+              << ",\"hiz_build_dispatches\":" << stats.hiZBuildDispatches
+              << ",\"hiz_culled_candidate_batch_tests\":" << stats.hiZCulledCandidates
+              << ",\"width\":" << options.width
+              << ",\"height\":" << options.height
+              << ",\"msaa\":" << options.msaa
               << ",\"vsync\":" << (options.vsync ? "true" : "false")
               << ",\"wind_time\":" << options.windTime
               << ",\"frames\":" << options.frames
               << ",\"warmup\":" << options.warmup
               << ",\"visible_instances\":" << stats.visibleInstances
+              << ",\"gpu_driven_selection\":" << (stats.gpuDrivenSelection ? "true" : "false")
+              << ",\"gpu_driven_fallback\":" << (stats.gpuDrivenFallback ? "true" : "false")
+              << ",\"gpu_driven_candidates\":" << stats.gpuDrivenCandidates
+              << ",\"gpu_driven_batches\":" << stats.gpuDrivenBatches
+              << ",\"uploaded_gpu_batch_params_bytes_p50\":" << p50(uploadedBatchParamsBytes)
               << ",\"shadow_instances\":" << stats.shadowInstances
               << ",\"visible_before_budget\":" << stats.culling.visibleBeforeBudget
               << ",\"dropped_visible\":" << stats.culling.droppedVisible
@@ -412,14 +490,29 @@ int main(int argc, char** argv) {
               << ",\"max_frame_ms\":" << maxFrameMs
               << ",\"streaming_spikes\":" << streamingSpikes
               << ",\"complete_frame_ms_p50\":" << p50(completeFrameMs)
+              << ",\"complete_frame_ms_p95\":" << p95(completeFrameMs)
+              << ",\"complete_frame_ms_p99\":" << Percentile(completeFrameMs, 0.99)
               << ",\"gpu_timing_available\":" << (stats.gpuTimingAvailable ? "true" : "false")
               << ",\"gpu_upload_ms_p50\":" << p50(gpuUploadMs)
               << ",\"gpu_shadow_cull_ms_p50\":" << p50(gpuShadowCullMs)
               << ",\"gpu_shadow_finalize_ms_p50\":" << p50(gpuShadowFinalizeMs)
               << ",\"gpu_shadow_render_ms_p50\":" << p50(gpuShadowRenderMs)
               << ",\"gpu_color_cull_ms_p50\":" << p50(gpuColorCullMs)
+              << ",\"gpu_color_cull_ms_p95\":" << p95(gpuColorCullMs)
+              << ",\"gpu_color_cull_ms_p99\":" << Percentile(gpuColorCullMs, 0.99)
               << ",\"gpu_color_finalize_ms_p50\":" << p50(gpuColorFinalizeMs)
               << ",\"gpu_color_render_ms_p50\":" << p50(gpuColorRenderMs)
+              << ",\"gpu_color_render_ms_p95\":" << p95(gpuColorRenderMs)
+              << ",\"gpu_color_render_ms_p99\":" << Percentile(gpuColorRenderMs, 0.99)
+              << ",\"gpu_opaque_ms_p50\":" << p50(gpuOpaqueMs)
+              << ",\"gpu_opaque_ms_p95\":" << p95(gpuOpaqueMs)
+              << ",\"gpu_opaque_ms_p99\":" << Percentile(gpuOpaqueMs, 0.99)
+              << ",\"gpu_hiz_build_ms_p50\":" << p50(gpuHiZBuildMs)
+              << ",\"gpu_hiz_build_ms_p95\":" << p95(gpuHiZBuildMs)
+              << ",\"gpu_hiz_build_ms_p99\":" << Percentile(gpuHiZBuildMs, 0.99)
+              << ",\"gpu_frame_ms_p50\":" << p50(gpuFrameMs)
+              << ",\"gpu_frame_ms_p95\":" << p95(gpuFrameMs)
+              << ",\"gpu_frame_ms_p99\":" << Percentile(gpuFrameMs, 0.99)
               << ",\"gpu_impostor_ms_p50\":" << p50(gpuImpostorMs)
               << ",\"gpu_total_ms_p50\":" << p50(gpuTotalMs)
               << ",\"rss_before_mb\":" << rssBefore

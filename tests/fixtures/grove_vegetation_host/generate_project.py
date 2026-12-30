@@ -10,6 +10,7 @@ from runpy import run_path
 
 def main():
     root = Path(sys.argv[1])
+    fixture_mode = sys.argv[2] if len(sys.argv) > 2 else ""
     helpers = run_path(Path(__file__).resolve().parent.parent / "grove_foliage_host" / "generate_project.py")
     geometry = helpers["make_geometry"]()
     buffer_type = helpers["GltfBuffer"]
@@ -103,20 +104,44 @@ def main():
         {"TargetName": "Spawn", "ClassName": "spawn_point",
          "Transform": {"Position": [0, -22, 1], "Rotation": [0, 0, 0], "Scale": [1, 1, 1]}},
     ]
+    def occluder(name, position, rotation, scale):
+        return {
+            "TargetName": name,
+            "ClassName": "prop_static",
+            "ModelPath": "assets/stage.gltf",
+            "Mesh": 0,
+            "Primitive": 0,
+            "Transform": {"Position": position, "Rotation": rotation, "Scale": scale},
+        }
+
+    if fixture_mode == "hiz_occluders":
+        # Two opaque panels leave a narrow 1 m gap at x=0 so the centre tree
+        # remains visible while side trees are fully occluded.
+        entities.extend([
+            occluder("HiZ_WallLeft", [-6.25, -10.0, 4.0], [0, 0, 180],
+                     [11.5 / 26.0, 8.0 / 24.0, 1.0]),
+            occluder("HiZ_WallRight", [6.25, -10.0, 4.0], [0, 0, 180],
+                     [11.5 / 26.0, 8.0 / 24.0, 1.0]),
+            occluder("HiZ_ThinPost", [7.75, -8.0, 3.0], [0, 0, 180],
+                     [0.18 / 26.0, 6.0 / 24.0, 1.0]),
+            occluder("HiZ_Diagonal", [-7.0, -6.0, 3.0], [0, 28, 180],
+                     [2.2 / 26.0, 5.0 / 24.0, 1.0]),
+        ])
     placements = []
-    for index in range(9):
-        x = (index % 3 - 1) * 8.0
-        y = (index // 3 - 1) * 8.0
-        placements.append({
-            "Id": "tree_%d" % index,
-            "Species": "assets/oak.tree",
-            "Variant": index % 3,
-            "Position": [x, y, 0],
-            "YawDegrees": (index * 37) % 360,
-            "Scale": 1.0,
-            "Tint": [1, 1, 1, 1],
-            "WindPhase": (index * 0.7) % 6.283185307,
-        })
+    if fixture_mode != "benchmark":
+        for index in range(9):
+            x = (index % 3 - 1) * 8.0
+            y = (index // 3 - 1) * 8.0
+            placements.append({
+                "Id": "tree_%d" % index,
+                "Species": "assets/oak.tree",
+                "Variant": index % 3,
+                "Position": [x, y, 0],
+                "YawDegrees": (index * 37) % 360,
+                "Scale": 1.0,
+                "Tint": [1, 1, 1, 1],
+                "WindPhase": (index * 0.7) % 6.283185307,
+            })
     vegetation = {
         "SchemaVersion": 1,
         "CellSize": 64.0,
@@ -164,12 +189,37 @@ def main():
             ],
         }],
     }
-    write_json(root / "scene.json", {
-        "SceneName": "Grove Vegetation Render Test",
-        "Entities": entities,
-        "Vegetation": vegetation,
-    })
-    (root / "project.crescendo").write_text('[Project]\nname = "Grove Vegetation Render Test"\nstartup_scene = "scene.json"\n')
+    if fixture_mode == "benchmark":
+        (root / "species.tree").write_text((assets / "oak.tree").read_text())
+        open_entities = [e for e in entities if e["TargetName"] not in ("HiZ_WallLeft", "HiZ_WallRight",
+            "HiZ_ThinPost", "HiZ_Diagonal")]
+        full_wall = occluder("BenchmarkFullWall", [0.0, -20.0, 400.0], [0, 0, 180],
+                             [4000.0 / 26.0, 1.0, 800.0 / 24.0])
+        partial_wall = occluder("BenchmarkPartialWall", [-150.0, -20.0, 400.0], [0, 0, 180],
+                                [300.0 / 26.0, 1.0, 800.0 / 24.0])
+        write_json(root / "open_scene.json", {
+            "SceneName": "Grove Benchmark Open Landscape",
+            "Entities": open_entities,
+            "Vegetation": vegetation,
+        })
+        write_json(root / "occluded_scene.json", {
+            "SceneName": "Grove Benchmark Occluded Forest",
+            "Entities": list(open_entities) + [full_wall],
+            "Vegetation": vegetation,
+        })
+        write_json(root / "partial_scene.json", {
+            "SceneName": "Grove Benchmark Partial Occlusion",
+            "Entities": list(open_entities) + [partial_wall],
+            "Vegetation": vegetation,
+        })
+        (root / "project.crescendo").write_text('[Project]\nname = "Grove Benchmark"\nstartup_scene = "open_scene.json"\n')
+    else:
+        write_json(root / "scene.json", {
+            "SceneName": "Grove Vegetation Render Test",
+            "Entities": entities,
+            "Vegetation": vegetation,
+        })
+        (root / "project.crescendo").write_text('[Project]\nname = "Grove Vegetation Render Test"\nstartup_scene = "scene.json"\n')
 
 
 if __name__ == "__main__":

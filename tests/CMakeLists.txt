@@ -30,6 +30,14 @@ target_compile_features(crescendo_grove_procedural_test PRIVATE cxx_std_17)
 add_test(NAME crescendo_grove_procedural_test COMMAND crescendo_grove_procedural_test)
 set_tests_properties(crescendo_grove_procedural_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+add_executable(crescendo_grove_hiz_test grove_hiz_test.cpp)
+target_include_directories(crescendo_grove_hiz_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/include)
+target_compile_features(crescendo_grove_hiz_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_grove_hiz_test PRIVATE -Wall)
+target_compile_definitions(crescendo_grove_hiz_test PRIVATE GLM_FORCE_DEPTH_ZERO_TO_ONE GLM_FORCE_RADIANS)
+add_test(NAME crescendo_grove_hiz_test COMMAND crescendo_grove_hiz_test)
+set_tests_properties(crescendo_grove_hiz_test PROPERTIES LABELS "unit")
+
 add_executable(crescendo_grove_test grove_test.cpp)
 target_link_libraries(crescendo_grove_test PRIVATE Crescendo::Core)
 target_include_directories(crescendo_grove_test PRIVATE ${CMAKE_SOURCE_DIR})
@@ -276,6 +284,47 @@ if (CRESCENDO_BUILD_GPU_TESTS)
         VERBATIM)
     add_custom_target(crescendo_grove_render_fixture ALL DEPENDS "${_grove_render_fixture}/scene.json")
 
+    set(_grove_hiz_fixture "${CMAKE_CURRENT_BINARY_DIR}/grove_hiz_fixture")
+    add_custom_command(
+        OUTPUT "${_grove_hiz_fixture}/scene.json"
+        COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/grove_vegetation_host/generate_project.py"
+                "${_grove_hiz_fixture}" "hiz_occluders"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/grove_vegetation_host/generate_project.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/grove_foliage_host/generate_project.py"
+        VERBATIM)
+    add_custom_target(crescendo_grove_hiz_fixture ALL DEPENDS "${_grove_hiz_fixture}/scene.json")
+
+    set(_grove_bench_fixture "${CMAKE_CURRENT_BINARY_DIR}/grove_bench_fixture")
+    add_custom_command(
+        OUTPUT "${_grove_bench_fixture}/species.tree"
+        COMMAND "${PYTHON3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/grove_vegetation_host/generate_project.py"
+                "${_grove_bench_fixture}" "benchmark"
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/grove_vegetation_host/generate_project.py"
+            "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/grove_foliage_host/generate_project.py"
+        VERBATIM)
+    add_custom_target(crescendo_grove_bench_fixture ALL DEPENDS "${_grove_bench_fixture}/species.tree")
+
+    add_executable(crescendo_grove_hiz_parity_test grove_hiz_parity_test.cpp)
+    target_link_libraries(crescendo_grove_hiz_parity_test PRIVATE Crescendo::SpectraHost)
+    target_include_directories(crescendo_grove_hiz_parity_test PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/src)
+    target_compile_features(crescendo_grove_hiz_parity_test PRIVATE cxx_std_17)
+    target_compile_options(crescendo_grove_hiz_parity_test PRIVATE -Wall)
+    target_compile_definitions(crescendo_grove_hiz_parity_test PRIVATE
+        CRESCENDO_GROVE_HIZ_FIXTURE="${_grove_hiz_fixture}")
+    set_target_properties(crescendo_grove_hiz_parity_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    add_dependencies(crescendo_grove_hiz_parity_test SpectraResources crescendo_grove_hiz_fixture)
+    add_test(NAME crescendo_grove_hiz_parity_test COMMAND crescendo_grove_hiz_parity_test)
+    set_tests_properties(crescendo_grove_hiz_parity_test PROPERTIES
+        LABELS "gpu;integration"
+        ENVIRONMENT "CRESCENDO_ENGINE_ROOT=$<TARGET_FILE_DIR:crescendo_grove_hiz_parity_test>"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 180)
+
     add_executable(crescendo_grove_render_test grove_render_test.cpp)
     target_link_libraries(crescendo_grove_render_test PRIVATE Crescendo::SpectraHost)
     target_include_directories(crescendo_grove_render_test PRIVATE
@@ -303,7 +352,7 @@ if (CRESCENDO_BUILD_GPU_TESTS)
     target_compile_options(crescendo_grove_benchmark PRIVATE -Wall)
     set_target_properties(crescendo_grove_benchmark PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
-    add_dependencies(crescendo_grove_benchmark SpectraResources)
+    add_dependencies(crescendo_grove_benchmark SpectraResources crescendo_grove_bench_fixture)
 
     add_executable(crescendo_auxiliary_view_test auxiliary_view_test.cpp)
     target_link_libraries(crescendo_auxiliary_view_test PRIVATE Crescendo::SpectraHost)

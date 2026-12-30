@@ -373,6 +373,7 @@ file(WRITE "${_consumer_dir}/src/main.cpp" [=[
 #include <crescendo/GroveFoliageAtlas.hpp>
 #include <crescendo/GroveProcedural.hpp>
 #include <crescendo/GroveVegetation.hpp>
+#include <crescendo/GroveHiZ.hpp>
 #include <crescendo/Surface.hpp>
 #include <imgui.h>
 #include <memory>
@@ -417,12 +418,17 @@ int main(int argc, char* argv[]) {
     Crescendo::Grove::VegetationSettings installedVegetationProbe;
     installedVegetationProbe.gpuResident = installedResidentProbe;
     Crescendo::Grove::RenderStats installedRenderStatsProbe;
+    const auto installedHiZProbe = Crescendo::Grove::BuildHiZPyramidCPU({0.5f, 0.25f, 0.75f, 0.0f}, 2, 2);
+    if (installedHiZProbe.mipCount != 2 || installedHiZProbe.levels.back().front() != 0.0f) return 3;
     installedRenderStatsProbe.gpuResident = true;
     installedRenderStatsProbe.gpuDrivenSelection = true;
     installedRenderStatsProbe.gpuDrivenCandidates = 9;
     installedRenderStatsProbe.hiZOcclusion = true;
     installedRenderStatsProbe.hiZPyramidLevels = 10;
     installedRenderStatsProbe.hiZCulledCandidates = 4;
+    installedRenderStatsProbe.gpuOpaqueMs = 0.5;
+    installedRenderStatsProbe.gpuHiZBuildMs = 0.25;
+    installedRenderStatsProbe.gpuFrameMs = 4.0;
     installedRenderStatsProbe.residentMetadataBytes = 48ULL * 131072ULL;
     installedVegetationProbe.cull.hiZOcclusion = true;
     installedRenderStatsProbe.uploadedResidentBytes = 112;

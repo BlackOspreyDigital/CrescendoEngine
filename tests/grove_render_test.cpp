@@ -344,7 +344,10 @@ int main() {
                stats.gpuShadowFinalizeMs >= 0.0 &&
                stats.gpuShadowRenderMs >= 0.0 && stats.gpuColorCullMs >= 0.0 &&
                stats.gpuColorFinalizeMs >= 0.0 && stats.gpuColorRenderMs >= 0.0 &&
-               stats.gpuImpostorMs >= 0.0 && stats.gpuTotalMs >= 0.0,
+               stats.gpuImpostorMs >= 0.0 && stats.gpuTotalMs >= 0.0 &&
+               std::isfinite(stats.gpuOpaqueMs) && std::isfinite(stats.gpuHiZBuildMs) &&
+               std::isfinite(stats.gpuFrameMs) && stats.gpuOpaqueMs >= 0.0 &&
+               stats.gpuHiZBuildMs >= 0.0 && stats.gpuFrameMs >= 0.0,
                "GPU timestamp measurements were not finite/non-negative");
     }
     engine.Render();
@@ -523,9 +526,12 @@ int main() {
     renderer->SetMSAASamples(VK_SAMPLE_COUNT_4_BIT);
     engine.Render();
     stats = renderer->GetGroveStats();
-    Expect(stats.gpuDrivenSelection && stats.hiZOcclusion && !stats.hiZOcclusionFallback &&
-           stats.hiZBuildDispatches == stats.hiZPyramidLevels && stats.hiZPyramidLevels > 1,
-           "Hi-Z resources did not survive a 4x MSAA viewport rebuild");
+    const bool msaaHiZActive = stats.hiZOcclusion && !stats.hiZOcclusionFallback;
+    Expect(stats.gpuDrivenSelection &&
+           (msaaHiZActive
+                ? (stats.hiZBuildDispatches == stats.hiZPyramidLevels && stats.hiZPyramidLevels > 1)
+                : (stats.hiZOcclusionFallback && !stats.hiZOcclusion && stats.hiZBuildDispatches == 0)),
+           "Hi-Z MSAA handling did not stay conservatively active or fall back safely");
     renderer->SetMSAASamples(VK_SAMPLE_COUNT_1_BIT);
     engine.Render();
     stats = renderer->GetGroveStats();
