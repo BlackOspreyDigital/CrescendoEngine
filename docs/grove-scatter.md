@@ -64,6 +64,7 @@ The optional `Vegetation` object now accepts `Collision` and `Scatter`:
 - Road exclusion uses the committed road-spline samples, the paved half width, and `RoadShoulder + RoadSafetySetback + TreeRadius`. When `IncludeRoadBarriers` is true and the road has barriers, `turnBarrierOffset` is added too. Imported tracks without a road spline need explicit circle or polygon exclusion shapes; the engine does not infer track semantics.
 - `MinRoadEdgeDistance` and `MaxRoadEdgeDistance` define an optional band measured from the paved road edge (`centerline distance - half width`), not from the centerline. `MaxRoadEdgeDistance: 0` means no upper bound; `0/0` disables band filtering. If a scene has no committed road spline, the band is not applied. Existing `RoadShoulder`/`RoadSafetySetback`/`TreeRadius` clearances and explicit barriers still apply.
 - `DensityVariation` in `[0, 1]` scales per-cell candidate density with deterministic smooth value noise sampled at `ClusterScale` meters, producing coherent patches without changing the recipe seed stream. `0` keeps uniform per-cell density.
+- Optional `Surface` object (Phase 11E.1): `Enabled`, `AllowedLayers`, `ExcludedLayers`, `MinAllowedWeight`, `ExcludedThreshold`, `DensityFromWeight` and `EdgeClearance`. Layer names resolve to stable landscape layer identifiers (`base`, `grass`, `dirt` for heightfield terrain) sampled through `Surface.hpp`; see [Phase 11E.1 validation](grove-phase11e1-validation.md). Disabled/missing `Surface` objects preserve legacy output.
 - Polygon points are a closed world-XY ring. A candidate inside the ring or within `Margin` of an edge is excluded. Circle exclusions exclude within `Radius + Margin`.
 - Recipe IDs and manual placement IDs are unique and limited to ASCII letters, digits, `_` and `-`. Scatter recipe IDs are limited to 64 characters so deterministic generated placement IDs stay within the 128-character placement limit.
 
@@ -80,7 +81,8 @@ Rebuilds are dirty-cell based. `Vegetation::RebuildScatter(scene, rebuildAll=fal
 
 Terrain and road edits mark affected cells dirty without moving unaffected cells:
 
-- `TerrainComponent::Commit` marks the old and new committed tile footprints with `MarkScatterDirtyBounds`; the extra terrain-normal sampling margin is included.
+- `TerrainComponent::Commit` compares the old/new grids, marks only the smallest changed sample rectangle expanded by one grid cell (or the full old/new footprints on layout changes), increments `TerrainComponent::SurfaceRevision()`, and expands bounds by each recipe's surface edge clearance. `MarkScatterDirtyBounds`/`MarkScatterDirtyPoint` remain available to custom tools.
+- When surface filtering is enabled, candidates sample the scene landscape through `Surface.hpp` and reject missing/invalid data, disallowed allowed/excluded weight, edge-clearance ring failures and deterministic density modulation rolls. Pending async jobs whose vegetation revision no longer matches the edited surface are discarded before publishing.
 - `RoadSplineComponent::Commit` marks the old and new centerline corridors with `MarkScatterRoadDirty`, using each recipe's shoulder/setback/radius/barrier margin.
 - Road deletion also marks its old corridor dirty.
 - Dirty state is exposed by `HasDirtyScatter()` and can be resolved explicitly with **Rebuild Dirty** in Spectra or `RebuildScatter`. Dirty cells do not reshuffle unrelated cells.
@@ -97,7 +99,7 @@ Prepared species may carry the `.tree` capsule recipe `{ "radius": r, "height": 
 - bodies use the `NON_MOVING` layer and friction `0.0` (matching existing static terrain/road handling);
 - a cap of 1,024 vegetation bodies protects the physics scene budget; excess placements are skipped with a warning.
 
-Collision bodies are owned by `Scene`, cached against `Vegetation::Revision()` plus the collision toggle, destroyed and rebuilt when worth placing changes, and destroyed by project close/scene clear before physics teardown. Collision is evaluated at the authored rest pose and is independent of LOD selection, scatter preview state and future wind deformation. Trunk capsules are not per-branch or per-card.
+Collision bodies are owned by `Scene`, cached against `Vegetation::Revision()` plus the collision toggle, and destroyed by project close/scene clear before physics teardown. Sync matches placements by stable ID: bodies for unchanged placements are retained, while moved, removed or species-changed placements destroy/recreate only their own capsule. Collision is evaluated at the authored rest pose and is independent of LOD selection, scatter preview state and future wind deformation. Trunk capsules are not per-branch or per-card.
 
 ## Spectra authoring
 
@@ -105,7 +107,7 @@ Open `Window → Grove Vegetation` in the editor. The window provides:
 
 - **Species**: load a project-relative `.tree` (or `project://` path) and inspect loaded species and variant counts.
 - **Manual Placements**: choose species/variant, enter a unique ID, yaw and scale, then press **Place at Terrain (Camera Ray)**. The editor raycasts the committed terrain collider under the viewport centre. Manual placements are listed with **Remove** buttons. Manual add/remove is recorded in the editor command history, so Ctrl+Z/Ctrl+Y and the Edit menu undo/redo restore them and resync collision bodies.
-- **Scatter Recipes**: select an existing recipe or start a new draft, edit seed, density, cell size, spacing, slope/height limits, road margins, scale range, barrier handling, enabled state and circle exclusions, then **Add Recipe**, **Update Recipe** or **Remove Recipe**. Polygon exclusions are supported by the scene format and scatter runtime; the current window edits circle exclusions directly. **Rebuild Dirty** and **Rebuild All** invoke controlled baking and resync collision.
+- **Scatter Recipes**: select an existing recipe or start a new draft, edit seed, density, cell size, spacing, slope/height limits, road margins, scale range, barrier handling, enabled state, **Surface Filtering** and circle exclusions, then **Add Recipe**, **Update Recipe** or **Remove Recipe**. Surface Filtering lists the scene's actual landscape layer names, mutually exclusive allowed/excluded toggles, weight thresholds, layer-weight density modulation, edge clearance, missing-layer diagnostics and an optional viewport **Surface Eligibility Overlay**. Polygon exclusions are supported by the scene format and scatter runtime; the current window edits circle exclusions directly. **Rebuild Dirty** and **Rebuild All** invoke controlled baking and resync collision; committed terrain paint strokes and terrain undo/redo automatically run an incremental rebuild.
 - **Collision & Stats**: toggle static trunk collision, inspect body count, last scatter statistics and live native renderer statistics (`GetGroveStats`), including selected visible/shadow instances, draw counts, uploaded bytes and culling counts.
 
 Changes appear in the viewport on the next editor frame (preview is the live scene). Save Scene writes manual placements plus scatter recipes; generated placements are never duplicated into JSON. The existing manual placement records and editor UI remain compatible with scenes without `Vegetation`.
@@ -127,10 +129,17 @@ recipe.densityPerHectare = 35.0;
 recipe.cellSize = 64.0;
 recipe.minSpacing = 4.0;
 recipe.roadShoulder = 2.0;
-recipe.roadSafetySetback = 1.0;
-recipe.treeRadius = 0.75;
-recipe.exclusions.push_back({Grove::ScatterExclusion::Shape::Circle,
-                             {10.0, 5.0}, 8.0, {}, 1.0});
+ recipe.roadSafetySetback = 1.0;
+ recipe.treeRadius = 0.75;
+ recipe.surface.enabled = true;
+ recipe.surface.allowedLayers = {"grass"};
+ recipe.surface.excludedLayers = {"base"};
+ recipe.surface.minAllowedWeight = 0.5;
+ recipe.surface.excludedThreshold = 0.05;
+ recipe.surface.densityFromWeight = 0.25;
+ recipe.surface.edgeClearance = 0.75;
+ recipe.exclusions.push_back({Grove::ScatterExclusion::Shape::Circle,
+                              {10.0, 5.0}, 8.0, {}, 1.0});
 
 std::string error;
 scene.vegetation.AddScatterRecipe(recipe, &error);
@@ -140,11 +149,11 @@ const Grove::ScatterStats& stats = scene.vegetation.LastScatterStats();
 const Grove::RenderStats renderStats = renderer.GetGroveStats();
 ```
 
-`Vegetation::MarkScatterDirtyBounds`, `MarkScatterDirtyPoint` and `MarkScatterRoadDirty` are available to custom authoring tools. `Vegetation::RemovePlacement` and `UpdatePlacement` invalidate nearby scatter cells. `Scene::GroveCollisionBodyCount()` reports the scene-owned body count.
+`Vegetation::MarkScatterDirtyBounds`, `MarkScatterDirtyPoint` and `MarkScatterRoadDirty` are available to custom authoring tools. `Vegetation::RemovePlacement` and `UpdatePlacement` invalidate nearby scatter cells. `Scene::GroveCollisionBodyCount()` reports the scene-owned body count. Custom tools can query landscape layers and surface samples with `Scene::SurfaceLayerNames()`, `Scene::SampleSurface()` and `Grove::EvaluateScatterSurfaceFilter()`.
 
 ## Validation and constraints
 
-- Unit coverage: `crescendo_grove_scatter_test` exercises deterministic order, terrain height/slope, road/barrier corridors, circle/polygon exclusions, seam spacing, manual preservation, incremental dirty rebuilds and recipe disable/remove. `crescendo_grove_collision_test` exercises vertical/scaled capsules, raycasts, collision toggle, stale body cleanup and scene teardown.
+- Unit coverage: `crescendo_grove_scatter_test` exercises deterministic order, terrain height/slope, road/barrier corridors, circle/polygon exclusions, seam spacing, manual preservation, incremental dirty rebuilds and recipe disable/remove. `crescendo_grove_surface_scatter_test` covers surface sampling/transforms, allowed/excluded layers, missing layers/asphalt rejection, density modulation, edge clearance, paint/undo/redo determinism and stale async invalidation. `crescendo_grove_collision_test` exercises vertical/scaled capsules, raycasts, collision toggle, incremental body updates, stale body cleanup and scene teardown.
 - Integration coverage: the GPU Grove fixture loads a scene with a scatter recipe, exclusions and collision, and checks scene serialization round-trip, collision lifecycle, instanced draw/culling stats, LOD changes and MSAA rebuilds.
 - Limits: scatter requires committed terrain (`TerrainComponent`); scatter does not create terrain. Road exclusion requires committed road-spline samples or authored exclusion shapes. No streaming, collision from branch/cards, wind deformation, impostors or production-project integration is added in Phase 3.
 - The production SteelMileTurismo and Arcanum projects are not modified by this phase.

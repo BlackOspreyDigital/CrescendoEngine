@@ -33,6 +33,7 @@ Streaming remains CPU residency scheduling over deterministic scatter cells; it 
 
 - **Manual Placements**: click a manual placement to select it, edit position/yaw/scale/wind phase and apply the edit with undo/redo history. Collision is resynced after each edit; scatter cells near moved placements are dirtied.
 - **Impostors & Forest Streaming**: enable streaming, enable **Async Worker Rebuild**, edit load/unload and residency budgets, trigger an update, and read pending-job/resident/dirty state.
+- **Surface Filtering** (Phase 11E.1): enable material-aware scatter, choose allowed/excluded scene landscape layers (`base`, `grass`, `dirt`), adjust allowed/excluded weight thresholds, layer-weight density modulation and edge clearance, see missing-layer diagnostics and toggle the viewport surface eligibility overlay.
 - **GPU Culling & Forest Overview**: toggle GPU-driven instance culling and opt-in **GPU-Resident Instance Storage** (with resident instance/byte budgets), inspect per-recipe cell/resident/dirty counts and GPU culling/resident fallback diagnostics.
 - **Collision & Stats**: existing collision, scatter, renderer, impostor, wind, crossfade and upload statistics remain visible, with legacy versus resident upload bytes, deferred retirement/overflow counts, split CPU preparation/selection timing and per-phase GPU timestamp measurements added. Estimated procedural foliage overdraw remains a separate CPU-side estimate.
 

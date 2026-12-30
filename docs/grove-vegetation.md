@@ -89,6 +89,8 @@ The scene layer accepts an optional `Vegetation.GPUResident` object (`Enabled`, 
 
 See [Grove Phase 11E validation](grove-phase11e-validation.md) for the CPU/GPU audit, schema, compute integration, Release benchmark matrix, Turismo validation and remaining limits.
 
+Phase 11E.1 adds landscape material-aware scatter through the renderer-neutral [`Surface.hpp`](../include/crescendo/Surface.hpp) sampler and optional `ScatterRecipe::surface` filters. Heightfield samples expose position, normal, local up, revision and normalized `base`/`grass`/`dirt` weights matching the terrain shader; filtered recipes reject unpainted/asphalt material and missing layer data, support layer-weight density modulation and edge clearance, and regenerate only affected scatter cells after paint/undo/redo or mesh edits. See [Phase 11E.1 validation](grove-phase11e1-validation.md).
+
 ## SDK example
 
 ```cpp
