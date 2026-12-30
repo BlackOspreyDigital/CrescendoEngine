@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -132,7 +133,10 @@ void PrintProceduralStats(const Grove::ProceduralTreeDefinition& definition) {
     std::cout << definition.id << " (schema " << definition.schemaVersion << ", generator "
               << definition.generatorVersion << ", groups " << definition.groups.size() << ")\n";
     for (uint32_t v = 0; v < definition.variants; ++v) {
+        const auto start = std::chrono::steady_clock::now();
         const auto generated = Grove::GenerateProceduralVariant(definition, v);
+        const double elapsedMs = std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - start).count();
         if (!generated) throw std::runtime_error(generated.error);
         const auto& variant = *generated.variant;
         for (std::size_t l = 0; l < variant.lods.size(); ++l) {
@@ -141,9 +145,15 @@ void PrintProceduralStats(const Grove::ProceduralTreeDefinition& definition) {
             const auto& max = lod.bounds.max;
             std::cout << "Variant " << v << " LOD " << l << ": triangles=" << lod.stats.triangles
                       << " vertices=" << lod.stats.vertices << " instances=" << lod.stats.instances
+                      << " branches=" << lod.stats.branchInstances
+                      << " foliage=" << lod.stats.foliageCards
+                      << " overdraw=" << std::fixed << std::setprecision(2) << lod.stats.foliageOverdraw
+                      << std::setprecision(6)
                       << " groups=" << lod.stats.groups << " depth=" << lod.stats.maxDepth
                       << " bounds=[(" << min.x << ", " << min.y << ", " << min.z << "), ("
-                      << max.x << ", " << max.y << ", " << max.z << ")]\n";
+                      << max.x << ", " << max.y << ", " << max.z << ")]";
+            if (l == 0) std::cout << " variant_gen_ms=" << elapsedMs;
+            std::cout << '\n';
         }
     }
 }

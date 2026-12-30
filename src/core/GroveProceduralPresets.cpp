@@ -59,7 +59,6 @@ FoliageAtlasRegion AtlasRegion(std::string id, double u0, double v0, double u1, 
 std::optional<FoliageAtlas> MakePresetFoliageAtlas(ProceduralPreset preset, std::string_view texturePath) {
     if (texturePath.empty()) return std::nullopt;
     const auto name = ProceduralPresetName(preset);
-    if (preset == ProceduralPreset::Broadleaf) return std::nullopt;
     FoliageAtlas atlas;
     atlas.id = "preset_" + std::string(name) + "_foliage";
     atlas.name = std::string(name) + " foliage cards";
@@ -88,7 +87,8 @@ std::optional<FoliageAtlas> MakePresetFoliageAtlas(ProceduralPreset preset, std:
             width = 0.42; height = 0.78; weights = {{1.3, 0.7, 1.0, 0.9}};
             break;
         case ProceduralPreset::Broadleaf:
-            return std::nullopt;
+            width = 1.55; height = 1.35; weights = {{1.15, 0.9, 1.0, 1.1}};
+            break;
     }
     const std::string prefix = std::string(name) + "_";
     atlas.regions.push_back(AtlasRegion(prefix + "a", 0.0, 0.0, 0.5, 0.5, width, height, weights[0]));
@@ -241,9 +241,9 @@ ProceduralGroup MakeRoots(double lengthMin = 0.9, double lengthMax = 1.8,
 void SetCommonLodAndBudget(ProceduralTreeDefinition& definition, uint32_t variants, uint32_t triangles) {
     definition.variants = variants;
     definition.lod.count = 3;
-    definition.lod.branchRetain = {{1.0, 0.65, 0.35}};
-    definition.lod.twigRetain = {{1.0, 0.55, 0.25}};
-    definition.lod.foliageRetain = {{1.0, 0.6, 0.3}};
+    definition.lod.branchRetain = {{1.0, 0.72, 0.50}};
+    definition.lod.twigRetain = {{1.0, 0.62, 0.38}};
+    definition.lod.foliageRetain = {{1.0, 0.68, 0.45}};
     definition.lod.minRadial = {{4, 3, 3}};
     definition.lod.minLongitudinal = {{2, 1, 1}};
     definition.budget.maxTriangles = triangles;
@@ -264,8 +264,7 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
     definition.groups.push_back(Group(ProceduralGroupKind::Tree, "tree", ""));
     definition.windStiffness = 1.0f;
     definition.castShadows = true;
-    const std::string atlasPath = preset == ProceduralPreset::Broadleaf
-        ? std::string{} : AtlasPath(textureDirectory, name);
+    const std::string atlasPath = AtlasPath(textureDirectory, name);
 
     switch (preset) {
         case ProceduralPreset::Pine: {
@@ -274,50 +273,111 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
             definition.windStiffness = 1.25f;
             definition.collision = TrunkCapsule{0.28, 12.0};
             SetCommonLodAndBudget(definition, 3, 2000);
-            definition.groups.push_back(MakeTrunk(11.5, 0.26, 0.045, 0.12, 0.18));
-            definition.groups.push_back(MakeRoots(0.7, 1.3, 0.08, 0.02, 3, 4, 5, 2));
-            definition.groups.push_back(MakeBranches("branches", "trunk", 6, 7, 0.18, 0.56, 2.8, 3.6,
-                                                     0.052, 0.013, 74, 98, 0.12, 0.24, 0.30, 0.62));
-            definition.groups.push_back(MakeBranches("branches_upper", "trunk", 6, 7, 0.56, 0.94, 1.5, 2.5,
-                                                     0.040, 0.009, 56, 84, 0.12, 0.20, 0.30, 0.62));
-            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.35, 1.0, 0.65, 1.10,
-                                                     0.016, 0.004, 38, 68, 0.1, 0.12, 0.52, 0.80,
-                                                     ProceduralGroupKind::Twig));
-            definition.groups.push_back(MakeBranches("twigs_upper", "branches_upper", 2, 3, 0.35, 1.0, 0.50, 0.90,
-                                                     0.013, 0.003, 36, 64, 0.1, 0.10, 0.52, 0.80,
-                                                     ProceduralGroupKind::Twig));
-            auto needles = MakeFoliage("needles", "twigs", 2, 3, 0.25, 1.0, 1.15, 1.35, 1.0);
+            definition.canopy.shape = CanopyEnvelopeShape::Conical;
+            definition.canopy.startHeight = 2.2;
+            definition.canopy.height = 9.0;
+            definition.canopy.radius = 3.2;
+            definition.canopy.lowerClearance = 0.25;
+            definition.canopy.density = 0.95;
+            definition.canopy.irregularity = 0.10;
+            definition.canopy.branchExtension = 0.65;
+            definition.canopy.outerVariation = 0.20;
+            definition.canopy.asymmetry = {0.02, 0.0};
+            definition.groups.push_back(MakeTrunk(11.5, 0.26, 0.024, 0.10, 0.14));
+            definition.groups.push_back(MakeRoots(0.7, 1.3, 0.075, 0.018, 3, 4, 4, 2));
+            auto lower = MakeBranches("branches_lower", "trunk", 4, 4, 0.28, 0.54, 2.6, 3.5,
+                                      0.045, 0.011, 78, 98, 0.12, 0.30, 0.30, 0.62);
+            lower.branchDistribution = BranchDistribution::Whorled;
+            lower.branchesPerWhorl = 4;
+            lower.whorlCount = 3;
+            lower.verticalSpacing = 0.11;
+            lower.angularOffset = 45.0;
+            lower.azimuthVariation = 8.0;
+            lower.growthDirection = -0.35;
+            lower.lengthCurve = DistributionCurve::Linear(1.0, 0.78);
+            lower.thicknessCurve = DistributionCurve::Linear(1.0, 0.74);
+            lower.angleCurve = DistributionCurve::Linear(1.0, 0.92);
+            lower.radialResolution = 4;
+            lower.longitudinalResolution = 2;
+            definition.groups.push_back(lower);
+            auto upper = MakeBranches("branches_upper", "trunk", 3, 3, 0.56, 0.94, 1.0, 1.8,
+                                      0.032, 0.007, 52, 78, 0.12, 0.12, 0.30, 0.62);
+            upper.branchDistribution = BranchDistribution::Whorled;
+            upper.branchesPerWhorl = 3;
+            upper.whorlCount = 4;
+            upper.verticalSpacing = 0.11;
+            upper.angularOffset = 50.0;
+            upper.azimuthVariation = 8.0;
+            upper.growthDirection = 0.10;
+            upper.lengthCurve = DistributionCurve::Linear(1.0, 0.60);
+            upper.thicknessCurve = DistributionCurve::Linear(1.0, 0.65);
+            upper.angleCurve = DistributionCurve::Linear(1.0, 0.95);
+            upper.radialResolution = 4;
+            upper.longitudinalResolution = 2;
+            definition.groups.push_back(upper);
+            auto twigsLower = MakeBranches("twigs_lower", "branches_lower", 2, 3, 0.30, 1.0, 0.45, 0.85,
+                                           0.010, 0.003, 35, 64, 0.10, 0.12, 0.42, 0.72,
+                                           ProceduralGroupKind::Twig);
+            twigsLower.branchDistribution = BranchDistribution::Spiral;
+            twigsLower.angularOffset = 60.0;
+            twigsLower.azimuthVariation = 18.0;
+            twigsLower.radialResolution = 3;
+            twigsLower.longitudinalResolution = 1;
+            definition.groups.push_back(twigsLower);
+            auto twigsUpper = MakeBranches("twigs_upper", "branches_upper", 2, 2, 0.30, 1.0, 0.35, 0.65,
+                                           0.008, 0.0022, 34, 62, 0.10, 0.08, 0.42, 0.72,
+                                           ProceduralGroupKind::Twig);
+            twigsUpper.branchDistribution = BranchDistribution::Spiral;
+            twigsUpper.angularOffset = 55.0;
+            twigsUpper.azimuthVariation = 18.0;
+            twigsUpper.radialResolution = 3;
+            twigsUpper.longitudinalResolution = 1;
+            definition.groups.push_back(twigsUpper);
+            auto needles = MakeFoliage("needles", "twigs_lower", 3, 4, 0.20, 1.0, 1.10, 1.30, 1.0);
             needles.foliageAtlas = atlasPath;
             needles.cardMode = FoliageCardMode::CrossedCards;
-            needles.bendAmount = 0.18;
-            needles.foldAngle = 35.0;
-            needles.surfaceAlignment = 0.78;
             needles.arrangement = FoliageArrangement::Spiral;
-            needles.tipClustering = 0.55;
-            needles.radialSpread = 0.18;
+            needles.tipClustering = 0.45;
+            needles.branchTipCoverage = 0.55;
+            needles.outerCanopyBias = 0.45;
+            needles.interiorDensity = 0.60;
+            needles.foliageClustering = 0.35;
+            needles.clusterRadius = 0.18;
+            needles.clusterOrientation = 0.25;
+            needles.cardScaleCurve = DistributionCurve::Linear(0.82, 1.0);
+            needles.densityVariation = 0.20;
+            needles.minimumSpacing = 0.06;
+            needles.radialSpread = 0.14;
             needles.spacingJitter = 0.30;
             needles.upwardBias = 0.28;
             needles.gravity = 0.16;
             definition.groups.push_back(needles);
-            auto upperNeedles = MakeFoliage("needles_upper", "twigs_upper", 2, 3, 0.25, 1.0, 1.00, 1.25, 1.0);
+            auto upperNeedles = MakeFoliage("needles_upper", "twigs_upper", 3, 4, 0.20, 1.0, 0.94, 1.14, 1.0);
             upperNeedles.foliageAtlas = atlasPath;
             upperNeedles.cardMode = FoliageCardMode::CrossedCards;
-            upperNeedles.bendAmount = 0.18;
-            upperNeedles.surfaceAlignment = 0.78;
             upperNeedles.arrangement = FoliageArrangement::Spiral;
-            upperNeedles.tipClustering = 0.55;
-            upperNeedles.radialSpread = 0.16;
+            upperNeedles.tipClustering = 0.45;
+            upperNeedles.branchTipCoverage = 0.55;
+            upperNeedles.outerCanopyBias = 0.45;
+            upperNeedles.interiorDensity = 0.55;
+            upperNeedles.foliageClustering = 0.35;
+            upperNeedles.clusterRadius = 0.16;
+            upperNeedles.clusterOrientation = 0.25;
+            upperNeedles.cardScaleCurve = DistributionCurve::Linear(0.82, 1.0);
+            upperNeedles.densityVariation = 0.20;
+            upperNeedles.minimumSpacing = 0.06;
+            upperNeedles.radialSpread = 0.12;
             upperNeedles.spacingJitter = 0.30;
             upperNeedles.upwardBias = 0.28;
             upperNeedles.gravity = 0.14;
             definition.groups.push_back(upperNeedles);
-            auto crown = MakeFoliage("crown", "trunk", 3, 4, 0.84, 1.0, 1.20, 1.15, 1.0);
+            auto crown = MakeFoliage("crown", "trunk", 3, 4, 0.80, 0.88, 1.0, 1.20, 1.0);
             crown.foliageAtlas = atlasPath;
             crown.cardMode = FoliageCardMode::BentCard;
             crown.cardSegments = 2;
             crown.bendAmount = 0.24;
-            crown.arrangement = FoliageArrangement::Random;
             crown.tipClustering = 0.35;
+            crown.branchTipCoverage = 0.5;
             crown.radialSpread = 0.16;
             crown.upwardBias = 0.34;
             crown.gravity = 0.12;
@@ -328,36 +388,84 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
             definition.materials = {Bark(textureDirectory, name, {0.86f, 0.84f, 0.78f, 1.0f}),
                                     Foliage(textureDirectory, name, {0.38f, 0.57f, 0.22f, 1.0f})};
             definition.windStiffness = 0.85f;
-            definition.collision = TrunkCapsule{0.16, 9.5};
-            SetCommonLodAndBudget(definition, 3, 1500);
-            definition.groups.push_back(MakeTrunk(9.5, 0.16, 0.035, 0.16, 0.20));
-            definition.groups.push_back(MakeRoots(0.55, 1.1, 0.06, 0.015, 3, 4, 4, 2));
-            definition.groups.push_back(MakeBranches("branches", "trunk", 8, 10, 0.28, 0.92, 1.5, 2.7,
-                                                     0.032, 0.008, 30, 58, 0.16, 0.18, 0.30, 0.60));
-            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.3, 1.0, 0.5, 0.95,
-                                                     0.011, 0.003, 32, 58, 0.10, 0.10, 0.52, 0.80,
-                                                     ProceduralGroupKind::Twig));
-            auto leaves = MakeFoliage("leaves", "twigs", 3, 4, 0.30, 1.0, 0.90, 0.90, 1.0);
+            definition.collision = TrunkCapsule{0.15, 9.5};
+            SetCommonLodAndBudget(definition, 3, 1800);
+            definition.canopy.shape = CanopyEnvelopeShape::Ellipsoidal;
+            definition.canopy.startHeight = 2.8;
+            definition.canopy.height = 6.5;
+            definition.canopy.radius = 2.3;
+            definition.canopy.lowerClearance = 0.35;
+            definition.canopy.density = 0.85;
+            definition.canopy.irregularity = 0.28;
+            definition.canopy.branchExtension = 0.55;
+            definition.canopy.outerVariation = 0.35;
+            definition.canopy.asymmetry = {0.08, -0.04};
+            auto trunk = MakeTrunk(9.5, 0.14, 0.022, 0.14, 0.16);
+            trunk.radialResolution = 7;
+            trunk.longitudinalResolution = 5;
+            definition.groups.push_back(trunk);
+            definition.groups.push_back(MakeRoots(0.55, 1.1, 0.055, 0.014, 3, 4, 4, 2));
+            auto branches = MakeBranches("branches", "trunk", 9, 11, 0.34, 0.92, 1.3, 2.4,
+                                         0.025, 0.006, 34, 58, 0.16, 0.14, 0.30, 0.60);
+            branches.branchDistribution = BranchDistribution::Alternating;
+            branches.angularOffset = 55.0;
+            branches.azimuthVariation = 18.0;
+            branches.growthDirection = 0.25;
+            branches.lengthCurve = DistributionCurve::Linear(1.0, 0.72);
+            branches.thicknessCurve = DistributionCurve::Linear(1.0, 0.68);
+            branches.angleCurve = DistributionCurve::Linear(1.0, 0.92);
+            branches.forkProbability = 0.10;
+            branches.maxForkDepth = 1;
+            branches.forkAngle = 34.0;
+            branches.childRadiusRatio = 0.60;
+            branches.childLengthRatio = 0.60;
+            branches.radialResolution = 4;
+            branches.longitudinalResolution = 2;
+            definition.groups.push_back(branches);
+            auto twigs = MakeBranches("twigs", "branches", 2, 3, 0.25, 1.0, 0.45, 0.90,
+                                      0.010, 0.0025, 30, 56, 0.10, 0.10, 0.42, 0.72,
+                                      ProceduralGroupKind::Twig);
+            twigs.branchDistribution = BranchDistribution::Opposite;
+            twigs.angularOffset = 40.0;
+            twigs.azimuthVariation = 12.0;
+            twigs.radialResolution = 3;
+            twigs.longitudinalResolution = 1;
+            twigs.terminalTwigFormation = true;
+            twigs.terminalTwigCount = 1;
+            definition.groups.push_back(twigs);
+            auto leaves = MakeFoliage("leaves", "twigs", 4, 4, 0.25, 1.0, 0.92, 0.92, 1.0);
             leaves.foliageAtlas = atlasPath;
             leaves.cardMode = FoliageCardMode::BentCard;
             leaves.cardSegments = 2;
             leaves.bendAmount = 0.22;
             leaves.arrangement = FoliageArrangement::Alternating;
             leaves.tipClustering = 0.30;
+            leaves.branchTipCoverage = 0.40;
+            leaves.outerCanopyBias = 0.35;
+            leaves.interiorDensity = 0.65;
+            leaves.foliageClustering = 0.40;
+            leaves.clusterRadius = 0.22;
+            leaves.clusterOrientation = 0.25;
+            leaves.cardScaleCurve = DistributionCurve::Linear(0.82, 1.0);
+            leaves.densityVariation = 0.20;
+            leaves.minimumSpacing = 0.05;
             leaves.spacingJitter = 0.45;
-            leaves.radialSpread = 0.15;
+            leaves.radialSpread = 0.14;
             leaves.upwardBias = 0.28;
             leaves.gravity = 0.18;
             definition.groups.push_back(leaves);
-            auto crown = MakeFoliage("crown", "trunk", 4, 5, 0.58, 1.0, 0.95, 0.95, 1.0);
+            auto crown = MakeFoliage("crown", "trunk", 4, 5, 0.62, 1.0, 0.94, 0.94, 1.0);
             crown.foliageAtlas = atlasPath;
             crown.cardMode = FoliageCardMode::BentCard;
             crown.cardSegments = 2;
             crown.bendAmount = 0.25;
-            crown.arrangement = FoliageArrangement::Random;
-            crown.spacingJitter = 0.35;
             crown.tipClustering = 0.45;
-            crown.radialSpread = 0.18;
+            crown.branchTipCoverage = 0.50;
+            crown.outerCanopyBias = 0.30;
+            crown.interiorDensity = 0.70;
+            crown.cardScaleCurve = DistributionCurve::Linear(0.85, 1.0);
+            crown.spacingJitter = 0.35;
+            crown.radialSpread = 0.16;
             crown.upwardBias = 0.30;
             crown.gravity = 0.16;
             definition.groups.push_back(crown);
@@ -367,31 +475,74 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
             definition.materials = {Bark(textureDirectory, name, {0.42f, 0.34f, 0.25f, 1.0f}),
                                     Foliage(textureDirectory, name, {0.38f, 0.51f, 0.20f, 1.0f})};
             definition.windStiffness = 0.90f;
-            definition.collision = TrunkCapsule{0.25, 8.5};
+            definition.collision = TrunkCapsule{0.24, 8.5};
             SetCommonLodAndBudget(definition, 3, 2000);
-            definition.groups.push_back(MakeTrunk(8.5, 0.24, 0.055, 0.20, 0.20));
-            definition.groups.push_back(MakeRoots(0.7, 1.4, 0.08, 0.02, 3, 4, 5, 2));
-            definition.groups.push_back(MakeBranches("branches", "trunk", 10, 12, 0.24, 0.90, 2.2, 3.9,
-                                                     0.048, 0.012, 45, 76, 0.22, 0.22, 0.30, 0.60));
-            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.25, 1.0, 0.7, 1.2,
-                                                     0.015, 0.004, 35, 62, 0.12, 0.14, 0.52, 0.82,
-                                                     ProceduralGroupKind::Twig));
-            auto leaves = MakeFoliage("leaves", "twigs", 3, 4, 0.20, 1.0, 1.35, 1.20, 1.0);
+            definition.canopy.shape = CanopyEnvelopeShape::Spreading;
+            definition.canopy.startHeight = 2.3;
+            definition.canopy.height = 5.8;
+            definition.canopy.radius = 4.0;
+            definition.canopy.lowerClearance = 0.25;
+            definition.canopy.density = 0.95;
+            definition.canopy.irregularity = 0.22;
+            definition.canopy.branchExtension = 0.60;
+            definition.canopy.outerVariation = 0.25;
+            definition.canopy.asymmetry = {0.04, 0.03};
+            auto trunk = MakeTrunk(8.5, 0.22, 0.04, 0.18, 0.16);
+            trunk.longitudinalResolution = 5;
+            definition.groups.push_back(trunk);
+            definition.groups.push_back(MakeRoots(0.7, 1.4, 0.075, 0.018, 3, 4, 4, 2));
+            auto branches = MakeBranches("branches", "trunk", 12, 14, 0.28, 0.86, 2.5, 3.7,
+                                         0.040, 0.010, 42, 70, 0.22, 0.20, 0.30, 0.60);
+            branches.branchDistribution = BranchDistribution::Forked;
+            branches.angularOffset = 30.0;
+            branches.azimuthVariation = 10.0;
+            branches.growthDirection = 0.12;
+            branches.lengthCurve = DistributionCurve::Linear(1.0, 0.72);
+            branches.thicknessCurve = DistributionCurve::Linear(1.0, 0.65);
+            branches.angleCurve = DistributionCurve::Linear(1.0, 0.90);
+            branches.forkProbability = 0.15;
+            branches.maxForkDepth = 1;
+            branches.forkAngle = 36.0;
+            branches.childRadiusRatio = 0.62;
+            branches.childLengthRatio = 0.62;
+            branches.radialResolution = 4;
+            branches.longitudinalResolution = 2;
+            definition.groups.push_back(branches);
+            auto twigs = MakeBranches("twigs", "branches", 3, 4, 0.20, 1.0, 0.65, 1.15,
+                                      0.012, 0.0035, 32, 60, 0.12, 0.14, 0.42, 0.72,
+                                      ProceduralGroupKind::Twig);
+            twigs.branchDistribution = BranchDistribution::Spiral;
+            twigs.angularOffset = 47.0;
+            twigs.azimuthVariation = 14.0;
+            twigs.radialResolution = 3;
+            twigs.longitudinalResolution = 1;
+            definition.groups.push_back(twigs);
+            auto leaves = MakeFoliage("leaves", "twigs", 4, 5, 0.20, 1.0, 1.25, 1.10, 1.0);
             leaves.foliageAtlas = atlasPath;
             leaves.cardMode = FoliageCardMode::CrossedCards;
             leaves.arrangement = FoliageArrangement::Spiral;
             leaves.tipClustering = 0.35;
-            leaves.radialSpread = 0.22;
+            leaves.branchTipCoverage = 0.50;
+            leaves.outerCanopyBias = 0.45;
+            leaves.interiorDensity = 0.70;
+            leaves.foliageClustering = 0.35;
+            leaves.clusterRadius = 0.24;
+            leaves.clusterOrientation = 0.25;
+            leaves.cardScaleCurve = DistributionCurve::Linear(0.85, 1.0);
+            leaves.densityVariation = 0.20;
+            leaves.minimumSpacing = 0.05;
+            leaves.radialSpread = 0.20;
             leaves.spacingJitter = 0.25;
             leaves.upwardBias = 0.26;
             leaves.gravity = 0.16;
             definition.groups.push_back(leaves);
-            auto crown = MakeFoliage("crown", "trunk", 5, 7, 0.55, 1.0, 1.50, 1.35, 1.0);
+            auto crown = MakeFoliage("crown", "trunk", 4, 5, 0.50, 1.0, 1.30, 1.15, 1.0);
             crown.foliageAtlas = atlasPath;
             crown.cardMode = FoliageCardMode::CrossedCards;
-            crown.arrangement = FoliageArrangement::Random;
             crown.tipClustering = 0.35;
-            crown.radialSpread = 0.25;
+            crown.branchTipCoverage = 0.50;
+            crown.outerCanopyBias = 0.40;
+            crown.radialSpread = 0.22;
             crown.spacingJitter = 0.30;
             crown.upwardBias = 0.30;
             crown.gravity = 0.14;
@@ -402,17 +553,74 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
             definition.materials = {Bark(textureDirectory, name, {0.39f, 0.31f, 0.23f, 1.0f}),
                                     Foliage(textureDirectory, name, {0.26f, 0.43f, 0.17f, 1.0f})};
             definition.windStiffness = 1.0f;
-            definition.collision = TrunkCapsule{0.45, 14.0};
-            SetCommonLodAndBudget(definition, 3, 14000);
-            definition.groups.push_back(MakeTrunk(14.0, 0.45, 0.11, 0.26, 0.22));
-            definition.groups.push_back(MakeRoots());
-            definition.groups.push_back(MakeBranches("branches", "trunk", 14, 18, 0.22, 0.92, 3.0, 5.2,
-                                                     0.085, 0.020, 38, 72, 0.24, 0.26, 0.30, 0.60));
-            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.25, 1.0, 1.2, 2.2,
-                                                     0.024, 0.007, 35, 68, 0.14, 0.16, 0.54, 0.84,
-                                                     ProceduralGroupKind::Twig));
-            definition.groups.push_back(MakeFoliage("leaves", "twigs", 3, 5, 0.2, 1.0, 2.2, 1.8, 1.0));
-            definition.groups.push_back(MakeFoliage("crown", "trunk", 5, 7, 0.58, 1.0, 2.4, 2.0, 1.0));
+            definition.collision = TrunkCapsule{0.38, 13.0};
+            SetCommonLodAndBudget(definition, 3, 3500);
+            definition.canopy.shape = CanopyEnvelopeShape::Rounded;
+            definition.canopy.startHeight = 2.8;
+            definition.canopy.height = 9.5;
+            definition.canopy.radius = 5.0;
+            definition.canopy.lowerClearance = 0.25;
+            definition.canopy.density = 1.0;
+            definition.canopy.irregularity = 0.18;
+            definition.canopy.branchExtension = 0.55;
+            definition.canopy.outerVariation = 0.28;
+            definition.canopy.asymmetry = {0.06, 0.02};
+            auto trunk = MakeTrunk(13.0, 0.38, 0.08, 0.25, 0.20);
+            trunk.longitudinalResolution = 6;
+            definition.groups.push_back(trunk);
+            definition.groups.push_back(MakeRoots(0.8, 1.6, 0.10, 0.022, 3, 5, 5, 2));
+            auto branches = MakeBranches("branches", "trunk", 17, 19, 0.24, 0.90, 3.0, 4.8,
+                                         0.065, 0.015, 42, 70, 0.24, 0.23, 0.30, 0.60);
+            branches.lengthCurve = DistributionCurve::Linear(1.0, 0.75);
+            branches.thicknessCurve = DistributionCurve::Linear(1.0, 0.70);
+            branches.angleCurve = DistributionCurve::Linear(1.0, 0.92);
+            branches.forkProbability = 0.20;
+            branches.maxForkDepth = 1;
+            branches.forkAngle = 38.0;
+            branches.childRadiusRatio = 0.62;
+            branches.childLengthRatio = 0.62;
+            branches.radialResolution = 4;
+            branches.longitudinalResolution = 2;
+            definition.groups.push_back(branches);
+            auto twigs = MakeBranches("twigs", "branches", 2, 3, 0.25, 1.0, 0.9, 1.5,
+                                      0.018, 0.005, 35, 64, 0.14, 0.16, 0.42, 0.72,
+                                      ProceduralGroupKind::Twig);
+            twigs.branchDistribution = BranchDistribution::Spiral;
+            twigs.angularOffset = 42.0;
+            twigs.azimuthVariation = 15.0;
+            twigs.radialResolution = 3;
+            twigs.longitudinalResolution = 1;
+            definition.groups.push_back(twigs);
+            auto leaves = MakeFoliage("leaves", "twigs", 4, 5, 0.20, 1.0, 1.70, 1.40, 1.0);
+            leaves.foliageAtlas = atlasPath;
+            leaves.cardMode = FoliageCardMode::CrossedCards;
+            leaves.arrangement = FoliageArrangement::Spiral;
+            leaves.tipClustering = 0.35;
+            leaves.branchTipCoverage = 0.45;
+            leaves.outerCanopyBias = 0.40;
+            leaves.interiorDensity = 0.75;
+            leaves.foliageClustering = 0.35;
+            leaves.clusterRadius = 0.28;
+            leaves.clusterOrientation = 0.25;
+            leaves.cardScaleCurve = DistributionCurve::Linear(0.82, 1.0);
+            leaves.densityVariation = 0.20;
+            leaves.minimumSpacing = 0.045;
+            leaves.radialSpread = 0.22;
+            leaves.spacingJitter = 0.25;
+            leaves.upwardBias = 0.25;
+            leaves.gravity = 0.16;
+            definition.groups.push_back(leaves);
+            auto crown = MakeFoliage("crown", "trunk", 5, 6, 0.55, 1.0, 1.80, 1.50, 1.0);
+            crown.foliageAtlas = atlasPath;
+            crown.cardMode = FoliageCardMode::CrossedCards;
+            crown.tipClustering = 0.35;
+            crown.branchTipCoverage = 0.45;
+            crown.outerCanopyBias = 0.35;
+            crown.radialSpread = 0.24;
+            crown.spacingJitter = 0.30;
+            crown.upwardBias = 0.28;
+            crown.gravity = 0.14;
+            definition.groups.push_back(crown);
             break;
         }
         case ProceduralPreset::Bush: {
@@ -421,31 +629,60 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
             definition.windStiffness = 0.75f;
             definition.castShadows = false;
             SetCommonLodAndBudget(definition, 2, 400);
-            auto trunk = MakeTrunk(0.78, 0.045, 0.015, 0.10, 0.08);
-            trunk.radialResolution = 5;
-            trunk.longitudinalResolution = 2;
-            definition.groups.push_back(trunk);
-            definition.groups.push_back(MakeRoots(0.18, 0.38, 0.022, 0.006, 2, 3, 4, 2));
-            definition.groups.push_back(MakeBranches("branches", "trunk", 4, 5, 0.08, 0.72, 0.45, 0.85,
-                                                     0.022, 0.006, 38, 68, 0.16, 0.12, 0.32, 0.62));
-            auto leaves = MakeFoliage("leaves", "branches", 3, 4, 0.15, 1.0, 0.75, 0.65, 1.0);
+            definition.canopy.shape = CanopyEnvelopeShape::Rounded;
+            definition.canopy.startHeight = 0.2;
+            definition.canopy.height = 0.95;
+            definition.canopy.radius = 0.85;
+            definition.canopy.lowerClearance = 0.0;
+            definition.canopy.density = 0.90;
+            definition.canopy.irregularity = 0.20;
+            definition.canopy.branchExtension = 0.45;
+            definition.canopy.outerVariation = 0.25;
+            auto stems = Group(ProceduralGroupKind::MultiStem, "stems", "tree");
+            stems.count = {4, 5};
+            stems.length = {0.65, 0.95};
+            stems.baseRadius = 0.025;
+            stems.tipRadius = 0.006;
+            stems.taper = 0.8;
+            stems.radialResolution = 4;
+            stems.longitudinalResolution = 2;
+            stems.curvature = 0.10;
+            stems.directionalNoise = 0.08;
+            stems.scaleVariation = {0.80, 1.20};
+            stems.clumpRadius = 0.32;
+            stems.baseSpread = 0.65;
+            stems.leanDirection = 0.0;
+            stems.windStart = 0.05;
+            stems.windEnd = 0.35;
+            stems.material = "bark";
+            definition.groups.push_back(stems);
+            auto branches = MakeBranches("branches", "stems", 2, 3, 0.15, 0.80, 0.35, 0.60,
+                                         0.011, 0.004, 40, 72, 0.12, 0.10, 0.32, 0.62);
+            branches.radialResolution = 3;
+            branches.longitudinalResolution = 1;
+            definition.groups.push_back(branches);
+            auto leaves = MakeFoliage("leaves", "branches", 2, 3, 0.20, 1.0, 0.70, 0.62, 1.0);
             leaves.foliageAtlas = atlasPath;
             leaves.cardMode = FoliageCardMode::CrossedCards;
             leaves.arrangement = FoliageArrangement::Spiral;
             leaves.tipClustering = 0.35;
-            leaves.radialSpread = 0.20;
-            leaves.spacingJitter = 0.30;
+            leaves.branchTipCoverage = 0.45;
+            leaves.outerCanopyBias = 0.35;
+            leaves.interiorDensity = 0.70;
+            leaves.foliageClustering = 0.35;
+            leaves.clusterRadius = 0.16;
+            leaves.radialSpread = 0.16;
+            leaves.spacingJitter = 0.25;
             leaves.upwardBias = 0.35;
-            leaves.gravity = 0.18;
+            leaves.gravity = 0.16;
             definition.groups.push_back(leaves);
-            auto crown = MakeFoliage("crown", "trunk", 4, 5, 0.35, 0.85, 0.85, 0.75, 1.0);
+            auto crown = MakeFoliage("crown", "stems", 2, 2, 0.45, 1.0, 0.70, 0.62, 1.0);
             crown.foliageAtlas = atlasPath;
             crown.cardMode = FoliageCardMode::BentCard;
             crown.cardSegments = 2;
             crown.bendAmount = 0.30;
-            crown.arrangement = FoliageArrangement::Random;
             crown.tipClustering = 0.35;
-            crown.radialSpread = 0.20;
+            crown.radialSpread = 0.18;
             crown.spacingJitter = 0.25;
             crown.upwardBias = 0.35;
             crown.gravity = 0.16;
@@ -453,34 +690,44 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
             break;
         }
         case ProceduralPreset::Grass: {
-            definition.materials = {Bark(textureDirectory, name, {0.36f, 0.31f, 0.20f, 1.0f}),
-                                    Foliage(textureDirectory, name, {0.38f, 0.55f, 0.20f, 1.0f})};
+            ProceduralMaterial grassMaterial;
+            grassMaterial.id = "foliage";
+            grassMaterial.baseColor = {0.38f, 0.55f, 0.20f, 1.0f};
+            grassMaterial.baseColorTexture = std::string{}; // Procedural blades use solid base color; atlas applies when textured cards are enabled.
+            grassMaterial.roughness = 0.85f;
+            grassMaterial.metallic = 0.0f;
+            grassMaterial.doubleSided = true;
+            grassMaterial.alphaMasked = false;
+            grassMaterial.alphaCutoff = 0.45f;
+            definition.materials = {grassMaterial};
             definition.windStiffness = 0.65f;
             definition.castShadows = false;
             SetCommonLodAndBudget(definition, 2, 32);
-            auto trunk = MakeTrunk(0.45, 0.014, 0.005, 0.08, 0.05);
-            trunk.radialResolution = 3;
-            trunk.longitudinalResolution = 1;
-            definition.groups.push_back(trunk);
-            auto blades = MakeFoliage("blades", "trunk", 3, 4, 0.1, 1.0, 0.22, 0.78, 1.0);
-            blades.foliageAtlas = atlasPath;
-            blades.cardMode = FoliageCardMode::FoldedCard;
-            blades.cardSegments = 1;
-            blades.bendAmount = 0.35;
-            blades.foldAngle = 38.0;
-            blades.preserveAspect = false;
-            blades.surfaceAlignment = 0.5;
-            blades.arrangement = FoliageArrangement::TipClusters;
-            blades.tipClustering = 0.6;
-            blades.radialSpread = 0.8;
-            blades.spacingJitter = 0.4;
-            blades.upwardBias = 0.65;
-            blades.gravity = 0.12;
-            definition.groups.push_back(blades);
+            auto clump = Group(ProceduralGroupKind::GroundClump, "clump", "tree");
+            clump.material = "foliage";
+            clump.count = {7, 8};
+            clump.clumpRadius = 0.32;
+            clump.clumpShape = GroundClumpShape::Cluster;
+            clump.bladeWidth = {0.045, 0.070};
+            clump.bladeHeight = {0.30, 0.62};
+            clump.baseSpread = 0.45;
+            clump.leanDirection = 30.0;
+            clump.curvature = 0.25;
+            clump.heightVariation = 0.35;
+            clump.radialArrangement = 0.55;
+            clump.groundEmbedding = 0.01;
+            clump.windStart = 0.05;
+            clump.windEnd = 1.0;
+            clump.windFlexibility = 0.90;
+            clump.texturedCards = false;
+            clump.cardMode = FoliageCardMode::FoldedCard;
+            clump.cardSegments = 1;
+            clump.foliageAtlas = atlasPath;
+            definition.groups.push_back(clump);
             break;
         }
     }
-    definition.groups.front().material = "bark";
+    definition.groups.front().material = definition.materials.front().id;
     return definition;
 }
 
@@ -694,9 +941,19 @@ bool WritePresetPlaceholderTextures(ProceduralPreset preset, std::string_view te
     const ProceduralTreeDefinition definition = MakeProceduralPreset(preset, textureDirectory);
     auto& vfs = VirtualFileSystem::Get();
     std::string foliageTexture;
+    glm::vec4 foliageColor{0.38f, 0.55f, 0.20f, 1.0f};
+    bool foliageColorFound = false;
     for (const auto& material : definition.materials) {
-        if (material.id == "foliage") foliageTexture = material.baseColorTexture;
+        if (material.id == "foliage") {
+            foliageTexture = material.baseColorTexture;
+            foliageColor = material.baseColor;
+            foliageColorFound = true;
+        }
     }
+    // Ground clumps generated as procedural blades do not reference a material
+    // texture, but still ship an atlas for the optional textured-card mode.
+    if (foliageTexture.empty() && preset == ProceduralPreset::Grass)
+        foliageTexture = TexturePath(textureDirectory, ProceduralPresetName(preset), "foliage");
     const auto atlas = MakePresetFoliageAtlas(preset, foliageTexture);
     for (const auto& material : definition.materials) {
         if (material.baseColorTexture.empty()) continue;
@@ -727,6 +984,25 @@ bool WritePresetPlaceholderTextures(ProceduralPreset preset, std::string_view te
         }
     }
     if (atlas) {
+        if (!foliageTexture.empty() && !vfs.Exists(foliageTexture)) {
+            const uint32_t seed = static_cast<uint32_t>(preset) * 7919u + 104729u;
+            const std::vector<uint8_t> pixels = MakeFoliageAtlasTexture(
+                preset, foliageColorFound ? foliageColor : glm::vec4{0.38f, 0.55f, 0.20f, 1.0f}, seed);
+            std::vector<unsigned char> png;
+            const auto writeCallback = [](void* context, void* data, int size) {
+                auto* output = static_cast<std::vector<unsigned char>*>(context);
+                const auto* bytes = static_cast<const unsigned char*>(data);
+                output->insert(output->end(), bytes, bytes + size);
+            };
+            if (!stbi_write_png_to_func(writeCallback, &png, 256, 256, 4, pixels.data(), 256 * 4)) {
+                if (error) *error = "failed to encode preset atlas texture: " + foliageTexture;
+                return false;
+            }
+            if (!vfs.WriteFile(foliageTexture, png.data(), png.size())) {
+                if (error) *error = "failed to write preset atlas texture: " + foliageTexture;
+                return false;
+            }
+        }
         const std::string atlasPath = AtlasPath(textureDirectory, ProceduralPresetName(preset));
         if (!vfs.Exists(atlasPath)) {
             if (!atlas->Save(atlasPath, error)) return false;

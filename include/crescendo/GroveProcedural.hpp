@@ -50,10 +50,69 @@ enum class ProceduralGroupKind {
     Foliage,
     Mesh,
     Root,
+    GroundClump,
+    MultiStem,
 };
 
 std::string_view ProceduralGroupKindName(ProceduralGroupKind kind);
 std::optional<ProceduralGroupKind> ParseProceduralGroupKind(std::string_view name);
+
+enum class BranchDistribution {
+    Random,
+    Alternating,
+    Opposite,
+    Spiral,
+    Whorled,
+    Forked,
+};
+
+std::string_view BranchDistributionName(BranchDistribution distribution);
+std::optional<BranchDistribution> ParseBranchDistribution(std::string_view name);
+
+enum class GroundClumpShape {
+    Cluster,
+    Tuft,
+    Tall,
+    Spreading,
+    Fan,
+};
+
+std::string_view GroundClumpShapeName(GroundClumpShape shape);
+std::optional<GroundClumpShape> ParseGroundClumpShape(std::string_view name);
+
+enum class CanopyEnvelopeShape {
+    None,
+    Conical,
+    Rounded,
+    Ellipsoidal,
+    Columnar,
+    Spreading,
+    InvertedCone,
+    Custom,
+};
+
+std::string_view CanopyEnvelopeShapeName(CanopyEnvelopeShape shape);
+std::optional<CanopyEnvelopeShape> ParseCanopyEnvelopeShape(std::string_view name);
+
+struct DistributionCurve;
+struct ProceduralCanopy {
+    CanopyEnvelopeShape shape = CanopyEnvelopeShape::None;
+    double startHeight = 2.0;
+    double height = 6.0;
+    double radius = 2.5;
+    double lowerClearance = 0.0;
+    double density = 1.0;
+    double irregularity = 0.12;
+    double branchExtension = 0.0;
+    double outerVariation = 0.15;
+    glm::dvec2 asymmetry{0.0, 0.0};
+    DistributionCurve silhouette = DistributionCurve::Linear(1.0, 0.05);
+
+    bool Enabled() const { return shape != CanopyEnvelopeShape::None; }
+    double Profile(double normalizedHeight) const;
+    double RadiusAtHeight(double heightMeters) const;
+    glm::dvec2 CenterAtHeight(double heightMeters) const;
+};
 
 enum class FoliageCardMode {
     SingleQuad,
@@ -119,6 +178,26 @@ struct ProceduralGroup {
     Range scaleVariation{1.0, 1.0};
     double orientationVariation = 0.0; // Degrees.
 
+    // Branch distribution and natural structure.
+    BranchDistribution branchDistribution = BranchDistribution::Random;
+    uint32_t branchesPerWhorl = 3;
+    uint32_t whorlCount = 0;
+    double verticalSpacing = 0.0;     // Normalized parent interval; 0 derives from whorl/count.
+    double angularOffset = 0.0;       // Degrees per level/pattern step.
+    double azimuthVariation = 0.0;    // Degrees of deterministic azimuth jitter.
+    double growthDirection = 0.0;     // [-1, 1], negative droop, positive upward.
+    DistributionCurve lengthCurve = DistributionCurve::Linear(1.0, 1.0);
+    DistributionCurve thicknessCurve = DistributionCurve::Linear(1.0, 1.0);
+    DistributionCurve angleCurve = DistributionCurve::Linear(1.0, 1.0);
+    DistributionCurve densityCurve = DistributionCurve::Linear(1.0, 1.0);
+    uint32_t maxForkDepth = 2;
+    double forkProbability = 0.0;
+    double forkAngle = 35.0;
+    double childRadiusRatio = 0.65;
+    double childLengthRatio = 0.65;
+    bool terminalTwigFormation = false;
+    uint32_t terminalTwigCount = 2;
+
     // Foliage cards.
     double foliageDensity = 1.0;
     double cardWidth = 1.0;
@@ -141,6 +220,28 @@ struct ProceduralGroup {
     double radialSpread = 0.0;
     double spacingJitter = 0.0;
     double upwardBias = 0.0;
+    double outerCanopyBias = 0.0;
+    double branchTipCoverage = 0.0;
+    double interiorDensity = 1.0;
+    double foliageClustering = 0.0;
+    double clusterRadius = 0.0;
+    double clusterOrientation = 0.0;
+    DistributionCurve cardScaleCurve = DistributionCurve::Linear(1.0, 1.0);
+    double densityVariation = 0.0;
+    double minimumSpacing = 0.0;
+
+    // Ground clumps and multi-stem shrubs.
+    GroundClumpShape clumpShape = GroundClumpShape::Cluster;
+    double clumpRadius = 0.35;
+    double groundEmbedding = 0.0;
+    double baseSpread = 0.55;
+    double leanDirection = 0.0;  // World azimuth in degrees.
+    double heightVariation = 0.25;
+    double radialArrangement = 0.7;
+    Range bladeWidth{0.045, 0.08};
+    Range bladeHeight{0.35, 0.75};
+    bool texturedCards = false;
+    double windFlexibility = 0.85;
 
     // Wind response sampled along the generated stem/card.
     double windStart = 0.0;
@@ -187,6 +288,7 @@ struct ProceduralTreeDefinition {
     std::vector<ProceduralGroup> groups;
     ProceduralLodPolicy lod;
     ProceduralBudget budget;
+    ProceduralCanopy canopy;
 
     bool Validate(std::string* error = nullptr) const;
     std::string ToJson() const;
@@ -234,6 +336,24 @@ struct ProceduralDebugMarker {
     std::string group;
 };
 
+struct ProceduralOverlayLine {
+    glm::vec3 start{0.0f};
+    glm::vec3 end{0.0f};
+    uint8_t kind = 0; // 0 canopy envelope, 1 branch skeleton, 2 whorl level, 3 attachment, 4 ground.
+    std::string group;
+};
+
+// Deterministic, seed-derived branch identity for future per-branch authoring.
+// Identity does not depend on material ordering or unrelated foliage groups.
+struct ProceduralBranchIdentity {
+    uint64_t id = 0;
+    uint64_t parentId = 0;
+    std::string group;
+    uint32_t depth = 0;
+    uint32_t forkLevel = 0;
+    double attachT = 0.0;
+};
+
 struct ProceduralStats {
     uint32_t groups = 0;
     uint32_t instances = 0;
@@ -243,6 +363,7 @@ struct ProceduralStats {
     std::size_t vertices = 0;
     std::size_t indices = 0;
     std::size_t triangles = 0;
+    double foliageOverdraw = 0.0; // Estimated card-area sum / canopy projected area.
 };
 
 struct ProceduralLodData {
@@ -253,6 +374,8 @@ struct ProceduralLodData {
     std::map<std::string, ProceduralGroupStats> groupStats;
     std::map<std::string, uint32_t> foliageRegionCards;
     std::vector<ProceduralDebugMarker> debugMarkers; // CPU-only preview markers (capped).
+    std::vector<ProceduralOverlayLine> overlayLines; // CPU-only preview overlays (capped).
+    std::vector<ProceduralBranchIdentity> branchIdentities; // Stable per generated branch.
     ProceduralStats stats;
 };
 

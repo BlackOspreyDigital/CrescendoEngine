@@ -17,11 +17,18 @@ namespace {
 using Json = nlohmann::json;
 using OrderedJson = nlohmann::ordered_json;
 
-constexpr std::array<const char*, 7> GroupKinds{"tree", "trunk", "branch", "twig", "foliage", "mesh", "root"};
+constexpr std::array<const char*, 9> GroupKinds{"tree", "trunk", "branch", "twig", "foliage", "mesh", "root",
+                                               "ground_clump", "multi_stem"};
 constexpr std::array<const char*, 4> Pivots{"origin", "base", "center", "tip"};
 constexpr std::array<const char*, 5> CardModes{"single_quad", "bent_card", "crossed_cards",
                                                "triple_crossed_cards", "folded_card"};
 constexpr std::array<const char*, 4> Arrangements{"random", "alternating", "spiral", "tip_clusters"};
+constexpr std::array<const char*, 6> BranchDistributions{"random", "alternating", "opposite", "spiral",
+                                                         "whorled", "forked"};
+constexpr std::array<const char*, 5> GroundClumpShapes{"cluster", "tuft", "tall", "spreading", "fan"};
+constexpr std::array<const char*, 8> CanopyShapes{"none", "conical", "rounded", "ellipsoidal", "columnar",
+                                                  "spreading", "inverted_cone", "custom"};
+constexpr double kPi = 3.14159265358979323846;
 
 bool Finite(double value) { return std::isfinite(value); }
 
@@ -208,8 +215,16 @@ bool ParseGroup(const Json& value, const std::string& path, ProceduralGroup& gro
              "wind_start", "wind_end", "material", "mesh_assets", "pivot", "attachment_offset", "attachment_rotation",
              "foliage_atlas", "card_mode", "bend_amount", "fold_angle", "card_segments", "preserve_aspect",
              "random_rotation", "horizontal_mirror", "surface_alignment", "card_orientation",
-             "attachment_pivot", "override_atlas_pivot", "arrangement", "tip_clustering", "radial_spread",
-             "spacing_jitter", "upward_bias"},
+            "attachment_pivot", "override_atlas_pivot", "arrangement", "tip_clustering", "radial_spread",
+            "spacing_jitter", "upward_bias", "branch_distribution", "branches_per_whorl", "whorl_count",
+            "vertical_spacing", "angular_offset", "azimuth_variation", "growth_direction", "length_curve",
+            "thickness_curve", "angle_curve", "density_curve", "max_fork_depth", "fork_probability",
+            "fork_angle", "child_radius_ratio", "child_length_ratio", "terminal_twig_formation",
+            "terminal_twig_count", "outer_canopy_bias", "branch_tip_coverage", "interior_density",
+            "foliage_clustering", "cluster_radius", "cluster_orientation", "card_scale_curve",
+            "density_variation", "minimum_spacing", "clump_shape", "clump_radius", "ground_embedding",
+            "base_spread", "lean_direction", "height_variation", "radial_arrangement", "blade_width",
+            "blade_height", "textured_cards", "wind_flexibility"},
             {"id", "kind"}, error)) return false;
     if (!ReadString(value["id"], path + ".id", group.id, error)) return false;
     std::string kind;
@@ -311,6 +326,92 @@ bool ParseGroup(const Json& value, const std::string& path, ProceduralGroup& gro
         !ReadNumber(*it, path + ".spacing_jitter", group.spacingJitter, error)) return false;
     if (const auto it = value.find("upward_bias"); it != value.end() &&
         !ReadNumber(*it, path + ".upward_bias", group.upwardBias, error)) return false;
+    if (const auto it = value.find("branch_distribution"); it != value.end()) {
+        std::string distributionName;
+        if (!ReadString(*it, path + ".branch_distribution", distributionName, error)) return false;
+        const auto parsed = ParseBranchDistribution(distributionName);
+        if (!parsed) return Fail(error, path + ".branch_distribution", "unknown branch distribution '" + distributionName + "'");
+        group.branchDistribution = *parsed;
+    }
+    if (const auto it = value.find("branches_per_whorl"); it != value.end() &&
+        !ReadUint(*it, path + ".branches_per_whorl", group.branchesPerWhorl, error)) return false;
+    if (const auto it = value.find("whorl_count"); it != value.end() &&
+        !ReadUint(*it, path + ".whorl_count", group.whorlCount, error)) return false;
+    if (const auto it = value.find("vertical_spacing"); it != value.end() &&
+        !ReadNumber(*it, path + ".vertical_spacing", group.verticalSpacing, error)) return false;
+    if (const auto it = value.find("angular_offset"); it != value.end() &&
+        !ReadNumber(*it, path + ".angular_offset", group.angularOffset, error)) return false;
+    if (const auto it = value.find("azimuth_variation"); it != value.end() &&
+        !ReadNumber(*it, path + ".azimuth_variation", group.azimuthVariation, error)) return false;
+    if (const auto it = value.find("growth_direction"); it != value.end() &&
+        !ReadNumber(*it, path + ".growth_direction", group.growthDirection, error)) return false;
+    if (const auto it = value.find("length_curve"); it != value.end() &&
+        !ReadCurve(*it, path + ".length_curve", group.lengthCurve, error)) return false;
+    if (const auto it = value.find("thickness_curve"); it != value.end() &&
+        !ReadCurve(*it, path + ".thickness_curve", group.thicknessCurve, error)) return false;
+    if (const auto it = value.find("angle_curve"); it != value.end() &&
+        !ReadCurve(*it, path + ".angle_curve", group.angleCurve, error)) return false;
+    if (const auto it = value.find("density_curve"); it != value.end() &&
+        !ReadCurve(*it, path + ".density_curve", group.densityCurve, error)) return false;
+    if (const auto it = value.find("max_fork_depth"); it != value.end() &&
+        !ReadUint(*it, path + ".max_fork_depth", group.maxForkDepth, error)) return false;
+    if (const auto it = value.find("fork_probability"); it != value.end() &&
+        !ReadNumber(*it, path + ".fork_probability", group.forkProbability, error)) return false;
+    if (const auto it = value.find("fork_angle"); it != value.end() &&
+        !ReadNumber(*it, path + ".fork_angle", group.forkAngle, error)) return false;
+    if (const auto it = value.find("child_radius_ratio"); it != value.end() &&
+        !ReadNumber(*it, path + ".child_radius_ratio", group.childRadiusRatio, error)) return false;
+    if (const auto it = value.find("child_length_ratio"); it != value.end() &&
+        !ReadNumber(*it, path + ".child_length_ratio", group.childLengthRatio, error)) return false;
+    if (const auto it = value.find("terminal_twig_formation"); it != value.end() &&
+        !ReadBool(*it, path + ".terminal_twig_formation", group.terminalTwigFormation, error)) return false;
+    if (const auto it = value.find("terminal_twig_count"); it != value.end() &&
+        !ReadUint(*it, path + ".terminal_twig_count", group.terminalTwigCount, error)) return false;
+    if (const auto it = value.find("outer_canopy_bias"); it != value.end() &&
+        !ReadNumber(*it, path + ".outer_canopy_bias", group.outerCanopyBias, error)) return false;
+    if (const auto it = value.find("branch_tip_coverage"); it != value.end() &&
+        !ReadNumber(*it, path + ".branch_tip_coverage", group.branchTipCoverage, error)) return false;
+    if (const auto it = value.find("interior_density"); it != value.end() &&
+        !ReadNumber(*it, path + ".interior_density", group.interiorDensity, error)) return false;
+    if (const auto it = value.find("foliage_clustering"); it != value.end() &&
+        !ReadNumber(*it, path + ".foliage_clustering", group.foliageClustering, error)) return false;
+    if (const auto it = value.find("cluster_radius"); it != value.end() &&
+        !ReadNumber(*it, path + ".cluster_radius", group.clusterRadius, error)) return false;
+    if (const auto it = value.find("cluster_orientation"); it != value.end() &&
+        !ReadNumber(*it, path + ".cluster_orientation", group.clusterOrientation, error)) return false;
+    if (const auto it = value.find("card_scale_curve"); it != value.end() &&
+        !ReadCurve(*it, path + ".card_scale_curve", group.cardScaleCurve, error)) return false;
+    if (const auto it = value.find("density_variation"); it != value.end() &&
+        !ReadNumber(*it, path + ".density_variation", group.densityVariation, error)) return false;
+    if (const auto it = value.find("minimum_spacing"); it != value.end() &&
+        !ReadNumber(*it, path + ".minimum_spacing", group.minimumSpacing, error)) return false;
+    if (const auto it = value.find("clump_shape"); it != value.end()) {
+        std::string shapeName;
+        if (!ReadString(*it, path + ".clump_shape", shapeName, error)) return false;
+        const auto parsed = ParseGroundClumpShape(shapeName);
+        if (!parsed) return Fail(error, path + ".clump_shape", "unknown clump shape '" + shapeName + "'");
+        group.clumpShape = *parsed;
+    }
+    if (const auto it = value.find("clump_radius"); it != value.end() &&
+        !ReadNumber(*it, path + ".clump_radius", group.clumpRadius, error)) return false;
+    if (const auto it = value.find("ground_embedding"); it != value.end() &&
+        !ReadNumber(*it, path + ".ground_embedding", group.groundEmbedding, error)) return false;
+    if (const auto it = value.find("base_spread"); it != value.end() &&
+        !ReadNumber(*it, path + ".base_spread", group.baseSpread, error)) return false;
+    if (const auto it = value.find("lean_direction"); it != value.end() &&
+        !ReadNumber(*it, path + ".lean_direction", group.leanDirection, error)) return false;
+    if (const auto it = value.find("height_variation"); it != value.end() &&
+        !ReadNumber(*it, path + ".height_variation", group.heightVariation, error)) return false;
+    if (const auto it = value.find("radial_arrangement"); it != value.end() &&
+        !ReadNumber(*it, path + ".radial_arrangement", group.radialArrangement, error)) return false;
+    if (const auto it = value.find("blade_width"); it != value.end() &&
+        !ReadRange(*it, path + ".blade_width", group.bladeWidth, error)) return false;
+    if (const auto it = value.find("blade_height"); it != value.end() &&
+        !ReadRange(*it, path + ".blade_height", group.bladeHeight, error)) return false;
+    if (const auto it = value.find("textured_cards"); it != value.end() &&
+        !ReadBool(*it, path + ".textured_cards", group.texturedCards, error)) return false;
+    if (const auto it = value.find("wind_flexibility"); it != value.end() &&
+        !ReadNumber(*it, path + ".wind_flexibility", group.windFlexibility, error)) return false;
     if (const auto it = value.find("wind_start"); it != value.end() &&
         !ReadNumber(*it, path + ".wind_start", group.windStart, error)) return false;
     if (const auto it = value.find("wind_end"); it != value.end() &&
@@ -409,11 +510,13 @@ bool ValidateRange(const Range& range, double min, double max, const std::string
 
 bool IsStemKind(ProceduralGroupKind kind) {
     return kind == ProceduralGroupKind::Trunk || kind == ProceduralGroupKind::Branch ||
-           kind == ProceduralGroupKind::Twig || kind == ProceduralGroupKind::Root;
+           kind == ProceduralGroupKind::Twig || kind == ProceduralGroupKind::Root ||
+           kind == ProceduralGroupKind::MultiStem;
 }
 
 bool IsLeafAttachment(ProceduralGroupKind kind) {
-    return kind == ProceduralGroupKind::Foliage || kind == ProceduralGroupKind::Mesh;
+    return kind == ProceduralGroupKind::Foliage || kind == ProceduralGroupKind::Mesh ||
+           kind == ProceduralGroupKind::GroundClump;
 }
 
 bool ValidateGroup(const ProceduralGroup& group, std::size_t index, const std::set<std::string>& materialIds,
@@ -476,8 +579,6 @@ bool ValidateGroup(const ProceduralGroup& group, std::size_t index, const std::s
     if (!pivotKnown) return Fail(error, path + ".pivot", "expected origin, base, center or tip");
     if (!Finite3(group.attachmentOffset) || !Finite3(group.attachmentRotation))
         return Fail(error, path + ".attachment_rotation", "attachment transform must be finite");
-    if (!group.foliageAtlas.empty() && group.kind != ProceduralGroupKind::Foliage)
-        return Fail(error, path + ".foliage_atlas", "only foliage groups may reference a foliage atlas");
     if (!group.foliageAtlas.empty() &&
         !LooksLikeProjectFile(group.foliageAtlas, {".groveatlas.json"}))
         return Fail(error, path + ".foliage_atlas", "expected a project-relative .groveatlas.json path");
@@ -502,6 +603,72 @@ bool ValidateGroup(const ProceduralGroup& group, std::size_t index, const std::s
         return Fail(error, path + ".spacing_jitter", "expected a value in [0, 1]");
     if (!Finite(group.upwardBias) || group.upwardBias < 0.0 || group.upwardBias > 1.0)
         return Fail(error, path + ".upward_bias", "expected a value in [0, 1]");
+    if (group.branchDistribution != BranchDistribution::Random &&
+        group.kind != ProceduralGroupKind::Branch && group.kind != ProceduralGroupKind::Twig)
+        return Fail(error, path + ".branch_distribution", "branch distributions apply only to branch and twig groups");
+    if (group.branchesPerWhorl < 1 || group.branchesPerWhorl > 64)
+        return Fail(error, path + ".branches_per_whorl", "expected an integer in [1, 64]");
+    if (group.whorlCount > 128)
+        return Fail(error, path + ".whorl_count", "expected an integer in [0, 128]");
+    if (!Finite(group.verticalSpacing) || group.verticalSpacing < 0.0 || group.verticalSpacing > 1.0)
+        return Fail(error, path + ".vertical_spacing", "expected a value in [0, 1]");
+    if (!Finite(group.angularOffset) || group.angularOffset < -3600.0 || group.angularOffset > 3600.0)
+        return Fail(error, path + ".angular_offset", "expected degrees in [-3600, 3600]");
+    if (!Finite(group.azimuthVariation) || group.azimuthVariation < 0.0 || group.azimuthVariation > 180.0)
+        return Fail(error, path + ".azimuth_variation", "expected degrees in [0, 180]");
+    if (!Finite(group.growthDirection) || group.growthDirection < -1.0 || group.growthDirection > 1.0)
+        return Fail(error, path + ".growth_direction", "expected a value in [-1, 1]");
+    if (!group.lengthCurve.Validate(&curveError)) return Fail(error, path + ".length_curve", curveError);
+    if (!group.thicknessCurve.Validate(&curveError)) return Fail(error, path + ".thickness_curve", curveError);
+    if (!group.angleCurve.Validate(&curveError)) return Fail(error, path + ".angle_curve", curveError);
+    if (!group.densityCurve.Validate(&curveError)) return Fail(error, path + ".density_curve", curveError);
+    if (group.maxForkDepth > 8) return Fail(error, path + ".max_fork_depth", "expected an integer in [0, 8]");
+    if (!Finite(group.forkProbability) || group.forkProbability < 0.0 || group.forkProbability > 1.0)
+        return Fail(error, path + ".fork_probability", "expected a value in [0, 1]");
+    if (!Finite(group.forkAngle) || group.forkAngle < 0.0 || group.forkAngle > 180.0)
+        return Fail(error, path + ".fork_angle", "expected a value in [0, 180] degrees");
+    if (!Finite(group.childRadiusRatio) || group.childRadiusRatio < 0.05 || group.childRadiusRatio > 2.0)
+        return Fail(error, path + ".child_radius_ratio", "expected a value in [0.05, 2]");
+    if (!Finite(group.childLengthRatio) || group.childLengthRatio < 0.05 || group.childLengthRatio > 2.0)
+        return Fail(error, path + ".child_length_ratio", "expected a value in [0.05, 2]");
+    if (group.terminalTwigCount > 8)
+        return Fail(error, path + ".terminal_twig_count", "expected an integer in [0, 8]");
+    if (!Finite(group.outerCanopyBias) || group.outerCanopyBias < 0.0 || group.outerCanopyBias > 1.0)
+        return Fail(error, path + ".outer_canopy_bias", "expected a value in [0, 1]");
+    if (!Finite(group.branchTipCoverage) || group.branchTipCoverage < 0.0 || group.branchTipCoverage > 1.0)
+        return Fail(error, path + ".branch_tip_coverage", "expected a value in [0, 1]");
+    if (!Finite(group.interiorDensity) || group.interiorDensity < 0.0 || group.interiorDensity > 2.0)
+        return Fail(error, path + ".interior_density", "expected a value in [0, 2]");
+    if (!Finite(group.foliageClustering) || group.foliageClustering < 0.0 || group.foliageClustering > 1.0)
+        return Fail(error, path + ".foliage_clustering", "expected a value in [0, 1]");
+    if (!Finite(group.clusterRadius) || group.clusterRadius < 0.0 || group.clusterRadius > 4.0)
+        return Fail(error, path + ".cluster_radius", "expected a value in [0, 4]");
+    if (!Finite(group.clusterOrientation) || group.clusterOrientation < 0.0 || group.clusterOrientation > 1.0)
+        return Fail(error, path + ".cluster_orientation", "expected a value in [0, 1]");
+    if (!group.cardScaleCurve.Validate(&curveError)) return Fail(error, path + ".card_scale_curve", curveError);
+    if (!Finite(group.densityVariation) || group.densityVariation < 0.0 || group.densityVariation > 1.0)
+        return Fail(error, path + ".density_variation", "expected a value in [0, 1]");
+    if (!Finite(group.minimumSpacing) || group.minimumSpacing < 0.0 || group.minimumSpacing > 1.0)
+        return Fail(error, path + ".minimum_spacing", "expected a value in [0, 1]");
+    if (!Finite(group.clumpRadius) || group.clumpRadius < 0.005 || group.clumpRadius > 20.0)
+        return Fail(error, path + ".clump_radius", "expected a value in [0.005, 20]");
+    if (!Finite(group.groundEmbedding) || group.groundEmbedding < 0.0 || group.groundEmbedding > 0.5)
+        return Fail(error, path + ".ground_embedding", "expected a value in [0, 0.5]");
+    if (!Finite(group.baseSpread) || group.baseSpread < 0.0 || group.baseSpread > 1.0)
+        return Fail(error, path + ".base_spread", "expected a value in [0, 1]");
+    if (!Finite(group.leanDirection) || group.leanDirection < 0.0 || group.leanDirection > 360.0)
+        return Fail(error, path + ".lean_direction", "expected degrees in [0, 360]");
+    if (!Finite(group.heightVariation) || group.heightVariation < 0.0 || group.heightVariation > 1.0)
+        return Fail(error, path + ".height_variation", "expected a value in [0, 1]");
+    if (!Finite(group.radialArrangement) || group.radialArrangement < 0.0 || group.radialArrangement > 1.0)
+        return Fail(error, path + ".radial_arrangement", "expected a value in [0, 1]");
+    if (!ValidateRange(group.bladeWidth, 0.005, 5.0, path + ".blade_width", error)) return false;
+    if (!ValidateRange(group.bladeHeight, 0.02, 20.0, path + ".blade_height", error)) return false;
+    if (!Finite(group.windFlexibility) || group.windFlexibility < 0.0 || group.windFlexibility > 1.0)
+        return Fail(error, path + ".wind_flexibility", "expected a value in [0, 1]");
+    if (!group.foliageAtlas.empty() && group.kind != ProceduralGroupKind::Foliage &&
+        group.kind != ProceduralGroupKind::GroundClump)
+        return Fail(error, path + ".foliage_atlas", "only foliage and ground clump groups may reference a foliage atlas");
     (void)IsLeafAttachment(group.kind);
     return true;
 }
@@ -555,6 +722,32 @@ bool ValidateDefinition(const ProceduralTreeDefinition& definition, std::string&
             !(capsule.height >= 2.0 * capsule.radius && capsule.height <= 1000.0))
             return Fail(error, "collision", "capsule must have radius > 0 and height >= 2 * radius");
     }
+    if (definition.canopy.shape != CanopyEnvelopeShape::None || definition.canopy.startHeight != 2.0 ||
+        definition.canopy.height != 6.0 || definition.canopy.radius != 2.5) {
+        const auto& canopy = definition.canopy;
+        if (!Finite(canopy.startHeight) || canopy.startHeight < 0.0 || canopy.startHeight > 200.0)
+            return Fail(error, "canopy.start_height", "expected a value in [0, 200]");
+        if (!Finite(canopy.height) || canopy.height <= 0.0 || canopy.height > 200.0)
+            return Fail(error, "canopy.height", "expected a value in (0, 200]");
+        if (!Finite(canopy.radius) || canopy.radius <= 0.0 || canopy.radius > 200.0)
+            return Fail(error, "canopy.radius", "expected a value in (0, 200]");
+        if (!Finite(canopy.lowerClearance) || canopy.lowerClearance < 0.0 || canopy.lowerClearance > canopy.height)
+            return Fail(error, "canopy.lower_clearance", "expected a value in [0, canopy.height]");
+        if (!Finite(canopy.density) || canopy.density < 0.0 || canopy.density > 4.0)
+            return Fail(error, "canopy.density", "expected a value in [0, 4]");
+        if (!Finite(canopy.irregularity) || canopy.irregularity < 0.0 || canopy.irregularity > 1.0)
+            return Fail(error, "canopy.irregularity", "expected a value in [0, 1]");
+        if (!Finite(canopy.branchExtension) || canopy.branchExtension < 0.0 || canopy.branchExtension > 2.0)
+            return Fail(error, "canopy.branch_extension", "expected a value in [0, 2]");
+        if (!Finite(canopy.outerVariation) || canopy.outerVariation < 0.0 || canopy.outerVariation > 1.0)
+            return Fail(error, "canopy.outer_variation", "expected a value in [0, 1]");
+        if (!Finite(canopy.asymmetry.x) || !Finite(canopy.asymmetry.y) ||
+            canopy.asymmetry.x < -1.0 || canopy.asymmetry.x > 1.0 ||
+            canopy.asymmetry.y < -1.0 || canopy.asymmetry.y > 1.0)
+            return Fail(error, "canopy.asymmetry", "expected horizontal asymmetry in [-1, 1]");
+        std::string curveError;
+        if (!canopy.silhouette.Validate(&curveError)) return Fail(error, "canopy.silhouette", curveError);
+    }
     if (definition.materials.empty() || definition.materials.size() > MaxProceduralMaterials)
         return Fail(error, "materials", "expected 1 to 16 materials");
     std::set<std::string> materialIds;
@@ -600,11 +793,11 @@ bool ValidateDefinition(const ProceduralTreeDefinition& definition, std::string&
             return Fail(error, path + ".parent", "unknown parent '" + group.parent + "'");
         if (parent->second == &group) return Fail(error, path + ".parent", "group cannot parent itself");
         if (IsLeafAttachment(parent->second->kind))
-            return Fail(error, path + ".parent", "foliage and mesh groups cannot have children");
-        if (group.kind == ProceduralGroupKind::Trunk && parent->second->kind != ProceduralGroupKind::Tree)
-            return Fail(error, path + ".parent", "trunk groups must be children of the tree root");
-        if (group.kind == ProceduralGroupKind::Root && parent->second->kind != ProceduralGroupKind::Tree)
-            return Fail(error, path + ".parent", "root groups must be children of the tree root");
+            return Fail(error, path + ".parent", "leaf, ground clump and mesh groups cannot have children");
+        if ((group.kind == ProceduralGroupKind::Trunk || group.kind == ProceduralGroupKind::Root ||
+             group.kind == ProceduralGroupKind::GroundClump || group.kind == ProceduralGroupKind::MultiStem) &&
+            parent->second->kind != ProceduralGroupKind::Tree)
+            return Fail(error, path + ".parent", "trunk, root, ground clump and multi-stem groups must be children of the tree root");
         if ((group.kind == ProceduralGroupKind::Branch || group.kind == ProceduralGroupKind::Twig ||
              group.kind == ProceduralGroupKind::Foliage) && parent->second->kind == ProceduralGroupKind::Tree)
             return Fail(error, path + ".parent", "branch, twig and foliage groups require a stem parent");
@@ -724,6 +917,44 @@ OrderedJson GroupJson(const ProceduralGroup& group) {
         {"radial_spread", group.radialSpread},
         {"spacing_jitter", group.spacingJitter},
         {"upward_bias", group.upwardBias},
+        {"branch_distribution", std::string(BranchDistributionName(group.branchDistribution))},
+        {"branches_per_whorl", group.branchesPerWhorl},
+        {"whorl_count", group.whorlCount},
+        {"vertical_spacing", group.verticalSpacing},
+        {"angular_offset", group.angularOffset},
+        {"azimuth_variation", group.azimuthVariation},
+        {"growth_direction", group.growthDirection},
+        {"length_curve", CurveJson(group.lengthCurve)},
+        {"thickness_curve", CurveJson(group.thicknessCurve)},
+        {"angle_curve", CurveJson(group.angleCurve)},
+        {"density_curve", CurveJson(group.densityCurve)},
+        {"max_fork_depth", group.maxForkDepth},
+        {"fork_probability", group.forkProbability},
+        {"fork_angle", group.forkAngle},
+        {"child_radius_ratio", group.childRadiusRatio},
+        {"child_length_ratio", group.childLengthRatio},
+        {"terminal_twig_formation", group.terminalTwigFormation},
+        {"terminal_twig_count", group.terminalTwigCount},
+        {"outer_canopy_bias", group.outerCanopyBias},
+        {"branch_tip_coverage", group.branchTipCoverage},
+        {"interior_density", group.interiorDensity},
+        {"foliage_clustering", group.foliageClustering},
+        {"cluster_radius", group.clusterRadius},
+        {"cluster_orientation", group.clusterOrientation},
+        {"card_scale_curve", CurveJson(group.cardScaleCurve)},
+        {"density_variation", group.densityVariation},
+        {"minimum_spacing", group.minimumSpacing},
+        {"clump_shape", std::string(GroundClumpShapeName(group.clumpShape))},
+        {"clump_radius", group.clumpRadius},
+        {"ground_embedding", group.groundEmbedding},
+        {"base_spread", group.baseSpread},
+        {"lean_direction", group.leanDirection},
+        {"height_variation", group.heightVariation},
+        {"radial_arrangement", group.radialArrangement},
+        {"blade_width", RangeJson(group.bladeWidth)},
+        {"blade_height", RangeJson(group.bladeHeight)},
+        {"textured_cards", group.texturedCards},
+        {"wind_flexibility", group.windFlexibility},
         {"wind_start", group.windStart},
         {"wind_end", group.windEnd},
         {"material", group.material},
@@ -746,6 +977,8 @@ std::string_view ProceduralGroupKindName(ProceduralGroupKind kind) {
         case ProceduralGroupKind::Foliage: return "foliage";
         case ProceduralGroupKind::Mesh: return "mesh";
         case ProceduralGroupKind::Root: return "root";
+        case ProceduralGroupKind::GroundClump: return "ground_clump";
+        case ProceduralGroupKind::MultiStem: return "multi_stem";
     }
     return "branch";
 }
@@ -755,6 +988,78 @@ std::optional<ProceduralGroupKind> ParseProceduralGroupKind(std::string_view nam
         if (name == GroupKinds[i]) return static_cast<ProceduralGroupKind>(i);
     }
     return std::nullopt;
+}
+
+std::string_view BranchDistributionName(BranchDistribution distribution) {
+    return BranchDistributions[static_cast<std::size_t>(distribution)];
+}
+
+std::optional<BranchDistribution> ParseBranchDistribution(std::string_view name) {
+    for (std::size_t i = 0; i < BranchDistributions.size(); ++i) {
+        if (name == BranchDistributions[i]) return static_cast<BranchDistribution>(i);
+    }
+    return std::nullopt;
+}
+
+std::string_view GroundClumpShapeName(GroundClumpShape shape) {
+    return GroundClumpShapes[static_cast<std::size_t>(shape)];
+}
+
+std::optional<GroundClumpShape> ParseGroundClumpShape(std::string_view name) {
+    for (std::size_t i = 0; i < GroundClumpShapes.size(); ++i) {
+        if (name == GroundClumpShapes[i]) return static_cast<GroundClumpShape>(i);
+    }
+    return std::nullopt;
+}
+
+std::string_view CanopyEnvelopeShapeName(CanopyEnvelopeShape shape) {
+    return CanopyShapes[static_cast<std::size_t>(shape)];
+}
+
+std::optional<CanopyEnvelopeShape> ParseCanopyEnvelopeShape(std::string_view name) {
+    for (std::size_t i = 0; i < CanopyShapes.size(); ++i) {
+        if (name == CanopyShapes[i]) return static_cast<CanopyEnvelopeShape>(i);
+    }
+    return std::nullopt;
+}
+
+double ProceduralCanopy::Profile(double normalizedHeight) const {
+    const double t = std::clamp(normalizedHeight, 0.0, 1.0);
+    switch (shape) {
+        case CanopyEnvelopeShape::None: return 0.0;
+        case CanopyEnvelopeShape::Conical: return std::pow(1.0 - t, 0.75);
+        case CanopyEnvelopeShape::Rounded: return std::pow(std::max(0.0, std::sin(kPi * t)), 0.55);
+        case CanopyEnvelopeShape::Ellipsoidal:
+            return std::sqrt(std::max(0.0, 1.0 - (2.0 * t - 1.0) * (2.0 * t - 1.0)));
+        case CanopyEnvelopeShape::Columnar: {
+            const double core = std::sqrt(std::max(0.0, std::sin(kPi * t)));
+            return 0.42 + 0.58 * core;
+        }
+        case CanopyEnvelopeShape::Spreading: {
+            const double lowered = std::pow(t, 0.72);
+            return std::pow(std::max(0.0, std::sin(kPi * lowered)), 0.7);
+        }
+        case CanopyEnvelopeShape::InvertedCone: return std::pow(t, 0.8);
+        case CanopyEnvelopeShape::Custom: return std::clamp(silhouette.Evaluate(t), 0.0, 1.0);
+    }
+    return 0.0;
+}
+
+double ProceduralCanopy::RadiusAtHeight(double heightMeters) const {
+    if (!Enabled() || height <= 0.0) return 0.0;
+    const double t = (heightMeters - startHeight) / height;
+    if (t < 0.0 || t > 1.0) return 0.0;
+    const double profile = Profile(t);
+    const double irregular = 1.0 + irregularity * 0.35 * std::sin(t * 13.7 + 0.6) +
+                             outerVariation * 0.25 * std::sin(t * 7.9 + 1.9);
+    return std::max(0.0, radius * profile * irregular);
+}
+
+glm::dvec2 ProceduralCanopy::CenterAtHeight(double heightMeters) const {
+    if (!Enabled() || height <= 0.0) return {0.0, 0.0};
+    const double t = std::clamp((heightMeters - startHeight) / height, 0.0, 1.0);
+    const double localRadius = std::max(0.0, radius * Profile(t));
+    return {asymmetry.x * localRadius * 0.5, asymmetry.y * localRadius * 0.5};
 }
 
 std::string_view FoliageCardModeName(FoliageCardMode mode) {
@@ -907,6 +1212,21 @@ std::string ProceduralTreeDefinition::ToJson() const {
         }},
     };
     if (collision) document["collision"] = {{"radius", collision->radius}, {"height", collision->height}};
+    if (canopy.Enabled()) {
+        document["canopy"] = OrderedJson{
+            {"shape", std::string(CanopyEnvelopeShapeName(canopy.shape))},
+            {"start_height", canopy.startHeight},
+            {"height", canopy.height},
+            {"radius", canopy.radius},
+            {"lower_clearance", canopy.lowerClearance},
+            {"density", canopy.density},
+            {"irregularity", canopy.irregularity},
+            {"branch_extension", canopy.branchExtension},
+            {"outer_variation", canopy.outerVariation},
+            {"asymmetry", OrderedJson::array({canopy.asymmetry.x, canopy.asymmetry.y})},
+            {"silhouette", CurveJson(canopy.silhouette)},
+        };
+    }
     for (const auto& material : materials) document["materials"].push_back(MaterialJson(material));
     for (const auto& group : groups) document["groups"].push_back(GroupJson(group));
     return document.dump(2) + '\n';
@@ -927,7 +1247,7 @@ ProceduralTreeDefinitionResult ProceduralTreeDefinition::Parse(std::string_view 
     std::string error;
     if (!CheckObject(document, "",
             {"schema_version", "generator_version", "id", "name", "seed", "variants", "wind_stiffness",
-             "cast_shadows", "collision", "materials", "groups", "lod", "budget"},
+             "cast_shadows", "collision", "canopy", "materials", "groups", "lod", "budget"},
             {"schema_version", "id", "materials", "groups"}, error) ||
         !ReadUint(document["schema_version"], "schema_version", definition.schemaVersion, error)) {
         return {std::nullopt, error};
@@ -951,6 +1271,41 @@ ProceduralTreeDefinitionResult ProceduralTreeDefinition::Parse(std::string_view 
         if (!ReadNumber((*it)["radius"], "collision.radius", capsule.radius, error) ||
             !ReadNumber((*it)["height"], "collision.height", capsule.height, error)) return {std::nullopt, error};
         definition.collision = capsule;
+    }
+    if (const auto it = document.find("canopy"); it != document.end()) {
+        if (!CheckObject(*it, "canopy",
+                {"shape", "start_height", "height", "radius", "lower_clearance", "density", "irregularity",
+                 "branch_extension", "outer_variation", "asymmetry", "silhouette"},
+                {"shape"}, error)) return {std::nullopt, error};
+        auto& canopy = definition.canopy;
+        std::string shapeName;
+        if (!ReadString((*it)["shape"], "canopy.shape", shapeName, error)) return {std::nullopt, error};
+        const auto parsedShape = ParseCanopyEnvelopeShape(shapeName);
+        if (!parsedShape) return {std::nullopt, "canopy.shape: unknown canopy shape '" + shapeName + "'"};
+        canopy.shape = *parsedShape;
+        if (const auto field = it->find("start_height"); field != it->end() &&
+            !ReadNumber(*field, "canopy.start_height", canopy.startHeight, error)) return {std::nullopt, error};
+        if (const auto field = it->find("height"); field != it->end() &&
+            !ReadNumber(*field, "canopy.height", canopy.height, error)) return {std::nullopt, error};
+        if (const auto field = it->find("radius"); field != it->end() &&
+            !ReadNumber(*field, "canopy.radius", canopy.radius, error)) return {std::nullopt, error};
+        if (const auto field = it->find("lower_clearance"); field != it->end() &&
+            !ReadNumber(*field, "canopy.lower_clearance", canopy.lowerClearance, error)) return {std::nullopt, error};
+        if (const auto field = it->find("density"); field != it->end() &&
+            !ReadNumber(*field, "canopy.density", canopy.density, error)) return {std::nullopt, error};
+        if (const auto field = it->find("irregularity"); field != it->end() &&
+            !ReadNumber(*field, "canopy.irregularity", canopy.irregularity, error)) return {std::nullopt, error};
+        if (const auto field = it->find("branch_extension"); field != it->end() &&
+            !ReadNumber(*field, "canopy.branch_extension", canopy.branchExtension, error)) return {std::nullopt, error};
+        if (const auto field = it->find("outer_variation"); field != it->end() &&
+            !ReadNumber(*field, "canopy.outer_variation", canopy.outerVariation, error)) return {std::nullopt, error};
+        if (const auto field = it->find("asymmetry"); field != it->end()) {
+            if (!field->is_array() || field->size() != 2 || !ReadNumber((*field)[0], "canopy.asymmetry[0]", canopy.asymmetry.x, error) ||
+                !ReadNumber((*field)[1], "canopy.asymmetry[1]", canopy.asymmetry.y, error))
+                return {std::nullopt, "canopy.asymmetry: expected [x, y]"};
+        }
+        if (const auto field = it->find("silhouette"); field != it->end() &&
+            !ReadCurve(*field, "canopy.silhouette", canopy.silhouette, error)) return {std::nullopt, error};
     }
     const auto& materials = document["materials"];
     if (!materials.is_array() || materials.size() > MaxProceduralMaterials) {
@@ -1051,6 +1406,7 @@ bool ResolveProceduralFoliageMaterials(const ProceduralTreeDefinition& definitio
     std::map<std::string, FoliageAtlas> atlases;
     for (const auto& group : definition.groups) {
         if (group.foliageAtlas.empty()) continue;
+        if (group.kind == ProceduralGroupKind::GroundClump && !group.texturedCards) continue;
         std::string resolveError;
         const auto canonical = VirtualFileSystem::Get().CanonicalProjectReference(group.foliageAtlas, &resolveError);
         const std::string key = canonical.empty() ? group.foliageAtlas : canonical;
