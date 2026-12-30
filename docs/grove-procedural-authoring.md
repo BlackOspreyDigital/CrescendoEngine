@@ -35,7 +35,9 @@ to 512 KiB. Limits include 128 groups, 16 materials, 32 curve points per curve, 
    - LOD retention/resolution tables and geometry/instance/depth budgets.
 4. The live 512×512 native Vulkan preview updates after each edit. Drag to orbit;
    Shift/Right/Middle-drag to pan; wheel to zoom; double-click or `F` to frame selection.
-   **Wireframe** toggles line/fill preview; Preview Variant/LOD selects the displayed tier.
+   **Wireframe** toggles line/fill preview; **Settings** provides Foliage Only, Branches Only,
+   Isolate Selected, Card Wireframe Overlay and Pivot/Normal Markers; Preview Variant/LOD selects
+   the displayed tier.
    The footer reports triangles, vertices, instances, groups, depth, wind weight, bounds,
    generation time and budget warnings.
 5. **Randomize Seed** changes the tree seed without changing the source hierarchy.
@@ -139,6 +141,37 @@ authoring workspace built on the same `ProceduralTreeDefinition` / `ProceduralGr
   provided for authoring at compact desktop resolutions.
 
 See [Grove tree assets](grove-tree-assets.md) for the runtime `.tree` format,
-[Phase 10 validation](grove-phase10-validation.md) for the original authoring baseline and
+[Phase 10 validation](grove-phase10-validation.md) for the original authoring baseline,
 [Phase 11 validation](grove-phase11-validation.md) for the workspace architecture, controls,
-workflow, screenshots and test evidence.
+workflow, screenshots and test evidence, and
+[Phase 11C validation](grove-phase11c-validation.md) for foliage atlas assets (`.groveatlas.json`),
+card modes/distribution controls, reusable curve editing, preview overlays, starter species
+budgets, workflow screenshots and limits.
+
+## Phase 11C: foliage atlases and card authoring
+
+- Reusable `.groveatlas.json` sidecars (schema version `1`, normalized top-left UV, up to 64
+  regions, physical width/height, pivot, weight, rotation/mirror/enabled flags, alpha cutoff,
+  double-sided state, padding and UV inset) override foliage material texture/alpha state at
+  preview and compile resolution without changing runtime `.tree`/GLB formats. Shared relative
+  texture URIs are preserved across variants/LODs.
+- Foliage groups add `single_quad`, `bent_card`, `crossed_cards`, `triple_crossed_cards` and
+  `folded_card` modes, bend/fold/segments and LOD reduction, plus `random`, `alternating`,
+  `spiral` and `tip_clusters` arrangements with tip clustering, radial spread, spacing jitter,
+  surface alignment, orientation, pivot override, upward bias, mirroring and droop.
+- Starter species targets: Pine 2000, Birch 1500, Maple 2000, Bush 400 and Grass 32 LOD0
+  triangles; `WritePresetPlaceholderTextures` writes 2×2 256×256 foliage sheets and starter
+  atlas metadata while preserving existing assets.
+- Grove Studio adds a **Foliage Atlas** window (texture browser, checkerboard canvas with
+  pan/zoom, draw/move/resize handles, visual pivot dragging, grid slicing, region preview,
+  metadata/diagnostics, atlas-local undo/redo, save/load/assign), inspector fields/estimated
+  card cost, reusable `CurveEditor` integration, and preview isolation/wireframe/marker
+  overlays. Atlas contents are hashed into preview generation keys.
+- Preview mesh assembly remaps each material-batch index once to the combined vertex buffer
+  (`BuildGrovePreviewGeometry`) and validates group ranges/materials before drawing; root
+  centerlines keep their cross-sections above the ground. The [visual audit](grove-phase11c-validation.md#visual-correctness-audit-and-stabilization)
+  records the corrected index-offset and root-collapse defects, matched before/after captures,
+  diagnostic material routing, compiled/runtime comparison and structural regression checks.
+- See [Phase 11C validation](grove-phase11c-validation.md) for the atlas schema table, card
+  geometry LOD table, real Spectra workflow, screenshots, automated coverage, bounds and
+  explicit limits.

@@ -1,6 +1,8 @@
 #include "servers/interface/GroveTreeEditor.hpp"
 
+#include "servers/interface/CurveEditor.hpp"
 #include "servers/interface/GraphCanvas.hpp"
+#include "servers/interface/GroveFoliageAtlasEditor.hpp"
 #include "servers/rendering/RenderingServer.hpp"
 #include <crescendo/VirtualFileSystem.hpp>
 
@@ -58,6 +60,27 @@ std::string FormatString(const char* format, ...) {
     va_end(args);
     if (written <= 0) return {};
     return std::string(buffer, static_cast<std::size_t>(std::min<int>(written, static_cast<int>(sizeof(buffer)) - 1)));
+}
+
+const char* CardModeTitle(Grove::FoliageCardMode mode) {
+    switch (mode) {
+        case Grove::FoliageCardMode::SingleQuad: return "Single Quad";
+        case Grove::FoliageCardMode::BentCard: return "Bent Card";
+        case Grove::FoliageCardMode::CrossedCards: return "Crossed Cards";
+        case Grove::FoliageCardMode::TripleCrossedCards: return "Triple Crossed Cards";
+        case Grove::FoliageCardMode::FoldedCard: return "Folded Card";
+    }
+    return "Single Quad";
+}
+
+const char* ArrangementTitle(Grove::FoliageArrangement arrangement) {
+    switch (arrangement) {
+        case Grove::FoliageArrangement::Random: return "Random";
+        case Grove::FoliageArrangement::Alternating: return "Alternating";
+        case Grove::FoliageArrangement::Spiral: return "Spiral";
+        case Grove::FoliageArrangement::TipClusters: return "Tip Clusters";
+    }
+    return "Random";
 }
 
 std::string GroupKindTitle(Grove::ProceduralGroupKind kind) {
@@ -183,106 +206,6 @@ bool RangeEditor(const char* label, Grove::Range& range, double min, double max,
     return changed;
 }
 
-bool CurveEditor(const char* label, Grove::DistributionCurve& curve,
-                 std::string& dragGroup, int& dragPoint, const std::string& ownerId) {
-    bool changed = false;
-    const ImVec2 size(240.0f, 104.0f);
-    const ImVec2 origin = ImGui::GetCursorScreenPos();
-    ImGui::InvisibleButton(label, size,
-        ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
-    const bool hovered = ImGui::IsItemHovered();
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(26, 31, 38, 255));
-    draw->AddRect(origin, ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(80, 94, 112, 255));
-    for (int i = 1; i < 4; ++i) {
-        const float fx = origin.x + size.x * static_cast<float>(i) / 4.0f;
-        const float fy = origin.y + size.y * static_cast<float>(i) / 4.0f;
-        draw->AddLine(ImVec2(fx, origin.y), ImVec2(fx, origin.y + size.y), IM_COL32(48, 57, 68, 255));
-        draw->AddLine(ImVec2(origin.x, fy), ImVec2(origin.x + size.x, fy), IM_COL32(48, 57, 68, 255));
-    }
-    const auto toScreen = [&](const glm::dvec2& p) {
-        return ImVec2(origin.x + static_cast<float>(p.x) * size.x,
-                      origin.y + (1.0f - static_cast<float>(p.y)) * size.y);
-    };
-    for (std::size_t i = 1; i < curve.points.size(); ++i) {
-        draw->AddLine(toScreen(curve.points[i - 1]), toScreen(curve.points[i]), IM_COL32(98, 201, 172, 255), 2.0f);
-    }
-    for (std::size_t i = 0; i < curve.points.size(); ++i) {
-        const bool active = dragGroup == ownerId && dragPoint == static_cast<int>(i);
-        draw->AddCircleFilled(toScreen(curve.points[i]), active ? 5.5f : 4.0f,
-                              active ? IM_COL32(255, 190, 110, 255) : IM_COL32(180, 231, 215, 255));
-    }
-
-    const ImVec2 mouse = ImGui::GetIO().MousePos;
-    const auto findHit = [&]() -> int {
-        int best = -1;
-        float bestDistance = 10.0f;
-        for (std::size_t i = 0; i < curve.points.size(); ++i) {
-            const ImVec2 point = toScreen(curve.points[i]);
-            const float dx = point.x - mouse.x;
-            const float dy = point.y - mouse.y;
-            const float distance = dx * dx + dy * dy;
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                best = static_cast<int>(i);
-            }
-        }
-        return best;
-    };
-
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
-        const int hit = findHit();
-        if (hit > 0 && hit + 1 < static_cast<int>(curve.points.size())) {
-            curve.points.erase(curve.points.begin() + hit);
-            dragGroup.clear();
-            dragPoint = -1;
-            changed = true;
-        }
-    }
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-        const int hit = findHit();
-        if (hit >= 0) {
-            dragGroup = ownerId;
-            dragPoint = hit;
-        } else if (curve.points.size() < Grove::MaxProceduralCurvePoints) {
-            const double x = std::clamp(static_cast<double>(mouse.x - origin.x) / size.x, 0.02, 0.98);
-            const double y = std::clamp(1.0 - static_cast<double>(mouse.y - origin.y) / size.y, 0.0, 1.0);
-            std::size_t insert = 1;
-            while (insert < curve.points.size() && curve.points[insert].x < x) ++insert;
-            const double gap = 0.01;
-            if (x > curve.points[insert - 1].x + gap && x < curve.points[insert].x - gap) {
-                curve.points.insert(curve.points.begin() + static_cast<std::ptrdiff_t>(insert), {x, y});
-                dragGroup = ownerId;
-                dragPoint = static_cast<int>(insert);
-                changed = true;
-            }
-        }
-    }
-    if (!dragGroup.empty() && dragGroup == ownerId && dragPoint >= 0 &&
-        dragPoint < static_cast<int>(curve.points.size())) {
-        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-            auto& point = curve.points[static_cast<std::size_t>(dragPoint)];
-            const double previousX = dragPoint > 0 ? curve.points[static_cast<std::size_t>(dragPoint - 1)].x + 0.01 : 0.0;
-            const double nextX = dragPoint + 1 < static_cast<int>(curve.points.size())
-                ? curve.points[static_cast<std::size_t>(dragPoint + 1)].x - 0.01 : 1.0;
-            const double nx = dragPoint == 0 ? 0.0 :
-                (dragPoint + 1 == static_cast<int>(curve.points.size()) ? 1.0 :
-                 std::clamp(static_cast<double>(mouse.x - origin.x) / size.x, previousX, nextX));
-            const double ny = std::clamp(1.0 - static_cast<double>(mouse.y - origin.y) / size.y, 0.0, 1.0);
-            if (nx != point.x || ny != point.y) {
-                point.x = nx;
-                point.y = ny;
-                changed = true;
-            }
-        } else {
-            dragGroup.clear();
-            dragPoint = -1;
-        }
-    }
-    ImGui::TextDisabled("Click add | drag | right-click removes");
-    return changed;
-}
-
 bool ValidParent(Grove::ProceduralGroupKind child, Grove::ProceduralGroupKind parent) {
     if (child == Grove::ProceduralGroupKind::Tree) return false;
     if (parent == Grove::ProceduralGroupKind::Tree) {
@@ -372,6 +295,7 @@ struct GroveTreeEditor::Impl {
     std::vector<Snapshot> undoStack;
     std::vector<Snapshot> redoStack;
     std::optional<Snapshot> interactionStart;
+    uint64_t undoSerial = 0;
     std::string selectedId = "tree";
     std::string status;
     bool statusError = false;
@@ -409,6 +333,7 @@ struct GroveTreeEditor::Impl {
     std::string previewError;
     Grove::ProceduralVariantData previewData;
     std::vector<std::string> previewWarnings;
+    std::vector<Grove::ProceduralMaterial> previewMaterials;
     uint64_t previewDefinitionHash = 0;
     uint64_t previewGenerationCount = 0;
     double lastPreviewGenerationMs = 0.0;
@@ -431,8 +356,10 @@ struct GroveTreeEditor::Impl {
     bool workspaceMenuRequested = false;
     bool panelMenuRequested = false;
 
-    std::string curveDragGroup;
-    int curveDragPoint = -1;
+    std::map<std::string, CurveEditorState> curveEditorStates;
+    std::string atlasPathBuffer;
+    std::string atlasPathBufferGroup;
+    GroveFoliageAtlasEditor atlasEditor;
     std::set<const void*> openNodes;
 
     Impl() { Reset(); }
@@ -493,6 +420,7 @@ struct GroveTreeEditor::Impl {
         undoStack.push_back(before);
         if (undoStack.size() > 128) undoStack.erase(undoStack.begin());
         redoStack.clear();
+        ++undoSerial;
     }
 
     void CommitInteractionIfFinished() {
@@ -615,6 +543,11 @@ struct GroveTreeEditor::Impl {
             {"show_grid", previewSettings.showGrid},
             {"wind_preview", previewSettings.windPreview},
             {"highlight_selection", previewSettings.highlightSelection},
+            {"foliage_only", previewSettings.foliageOnly},
+            {"branches_only", previewSettings.branchesOnly},
+            {"card_wireframe", previewSettings.cardWireframe},
+            {"show_debug_markers", previewSettings.showDebugMarkers},
+            {"isolate_selected", previewSettings.isolateSelected},
             {"background", Vec3Json(previewSettings.background)},
             {"light_direction", Vec3Json(previewSettings.lightDirection)},
         };
@@ -658,6 +591,12 @@ struct GroveTreeEditor::Impl {
             JsonBool(*previewIt, "show_grid", previewSettings.showGrid);
             JsonBool(*previewIt, "wind_preview", previewSettings.windPreview);
             JsonBool(*previewIt, "highlight_selection", previewSettings.highlightSelection);
+            JsonBool(*previewIt, "foliage_only", previewSettings.foliageOnly);
+            JsonBool(*previewIt, "branches_only", previewSettings.branchesOnly);
+            JsonBool(*previewIt, "card_wireframe", previewSettings.cardWireframe);
+            JsonBool(*previewIt, "show_debug_markers", previewSettings.showDebugMarkers);
+            JsonBool(*previewIt, "isolate_selected", previewSettings.isolateSelected);
+            if (previewSettings.foliageOnly && previewSettings.branchesOnly) previewSettings.branchesOnly = false;
             const auto background = previewIt->find("background");
             if (background != previewIt->end()) JsonVec3(*background, previewSettings.background);
             const auto light = previewIt->find("light_direction");
@@ -712,6 +651,7 @@ struct GroveTreeEditor::Impl {
         document["show_inspector"] = workspace.showInspector;
         document["show_materials"] = workspace.showMaterials;
         document["show_stats"] = workspace.showStats;
+        document["show_atlas_editor"] = workspace.showAtlasEditor;
         document["hierarchy_mode"] = workspace.hierarchyMode;
         document["left_width"] = workspace.leftWidth;
         document["inspector_width"] = workspace.inspectorWidth;
@@ -759,6 +699,7 @@ struct GroveTreeEditor::Impl {
             JsonBool(document, "show_inspector", loaded.showInspector);
             JsonBool(document, "show_materials", loaded.showMaterials);
             JsonBool(document, "show_stats", loaded.showStats);
+            JsonBool(document, "show_atlas_editor", loaded.showAtlasEditor);
             JsonBool(document, "hierarchy_mode", loaded.hierarchyMode);
             float value = 0.0f;
             if (JsonNumber(document, "left_width", value)) loaded.leftWidth = std::clamp(value, 160.0f, 520.0f);
@@ -792,8 +733,6 @@ struct GroveTreeEditor::Impl {
         projectDefinitions.clear();
         selectedProjectDefinition.clear();
         projectDefinitionsLoaded = false;
-        curveDragGroup.clear();
-        curveDragPoint = -1;
         openNodes.clear();
         previewVariant = 0;
         previewLod = 0;
@@ -839,6 +778,11 @@ struct GroveTreeEditor::Impl {
 
     void LoadPreset(Grove::ProceduralPreset preset,
                     std::string_view textureDirectory = "assets/grove/procedural/textures") {
+        std::string textureError;
+        if (!textureDirectory.empty() &&
+            !Grove::WritePresetPlaceholderTextures(preset, textureDirectory, &textureError)) {
+            SetStatus(textureError, true);
+        }
         definition = Grove::MakeProceduralPreset(preset, textureDirectory);
         path = "assets/grove/trees/" + definition.id + ".gtree";
         undoStack.clear();
@@ -846,8 +790,6 @@ struct GroveTreeEditor::Impl {
         interactionStart.reset();
         selectedId = "trunk";
         if (FindGroup(selectedId) < 0) selectedId = "tree";
-        curveDragGroup.clear();
-        curveDragPoint = -1;
         openNodes.clear();
         displayNames.clear();
         graphState = GraphCanvasState{};
@@ -881,8 +823,6 @@ struct GroveTreeEditor::Impl {
         interactionStart.reset();
         selectedId = "tree";
         SelectFallback();
-        curveDragGroup.clear();
-        curveDragPoint = -1;
         openNodes.clear();
         bool sidecarLoaded = false;
         if (pathChanged) {
@@ -923,8 +863,6 @@ struct GroveTreeEditor::Impl {
         redoStack.clear();
         interactionStart.reset();
         selectedId = "tree";
-        curveDragGroup.clear();
-        curveDragPoint = -1;
         openNodes.clear();
         displayNames.clear();
         graphState = GraphCanvasState{};
@@ -1119,6 +1057,24 @@ struct GroveTreeEditor::Impl {
                 group.foliageDensity = 1.0;
                 group.cardWidth = 1.2;
                 group.cardHeight = 1.0;
+                group.cardMode = Grove::FoliageCardMode::SingleQuad;
+                group.bendAmount = 0.25;
+                group.foldAngle = 45.0;
+                group.cardSegments = 2;
+                group.preserveAspect = true;
+                group.randomRotation = true;
+                group.horizontalMirror = true;
+                group.surfaceAlignment = 0.85;
+                group.cardOrientation = 0.0;
+                group.attachmentPivotU = 0.5;
+                group.attachmentPivotV = 1.0;
+                group.overrideAtlasPivot = false;
+                group.arrangement = Grove::FoliageArrangement::Random;
+                group.tipClustering = 0.15;
+                group.radialSpread = 0.15;
+                group.spacingJitter = 0.20;
+                group.upwardBias = 0.25;
+                group.gravity = 0.10;
                 group.windStart = 0.62;
                 group.windEnd = 1.0;
                 group.material = "foliage";
@@ -1414,6 +1370,51 @@ struct GroveTreeEditor::Impl {
         return true;
     }
 
+    bool SetGroupFoliageAtlas(std::string_view id, std::string_view atlasPath) {
+        const int index = FindGroup(id);
+        if (index < 0) return false;
+        auto& group = definition.groups[static_cast<std::size_t>(index)];
+        if (group.kind != Grove::ProceduralGroupKind::Foliage) {
+            SetStatus("Only foliage groups may reference a foliage atlas.", true);
+            return false;
+        }
+        const std::string path(atlasPath);
+        if (!path.empty()) {
+            auto loaded = Grove::LoadFoliageAtlas(path);
+            if (!loaded) {
+                SetStatus(loaded.error, true);
+                return false;
+            }
+        }
+        if (group.foliageAtlas == path) return true;
+        const Snapshot before = Capture();
+        group.foliageAtlas = path;
+        PushUndo(before);
+        previewDirty = true;
+        graphModelDirty = true;
+        SetStatus(path.empty() ? "Cleared foliage atlas for '" + group.id + "'."
+                               : "Assigned foliage atlas '" + path + "' to '" + group.id + "'.");
+        return true;
+    }
+
+    bool SetGroupGrowthCurve(std::string_view id, const Grove::DistributionCurve& curve) {
+        const int index = FindGroup(id);
+        if (index < 0) return false;
+        std::string error;
+        if (!curve.Validate(&error)) {
+            SetStatus("Invalid growth curve: " + error, true);
+            return false;
+        }
+        auto& group = definition.groups[static_cast<std::size_t>(index)];
+        if (group.growthCurve.points == curve.points) return true;
+        const Snapshot before = Capture();
+        group.growthCurve = curve;
+        PushUndo(before);
+        previewDirty = true;
+        SetStatus("Updated growth curve for '" + group.id + "'.");
+        return true;
+    }
+
     bool SetGroupDisplayName(std::string_view id, std::string_view name) {
         const int index = FindGroup(id);
         if (index < 0) return false;
@@ -1556,8 +1557,6 @@ struct GroveTreeEditor::Impl {
         if (FindGroup(id) >= 0) {
             selectedId = std::string(id);
             SyncGraphFromPrimarySelection();
-            curveDragGroup.clear();
-            curveDragPoint = -1;
         }
     }
 
@@ -1577,8 +1576,6 @@ struct GroveTreeEditor::Impl {
             graphState.selection.clear();
             graphState.selection.insert(selectedId);
         }
-        curveDragGroup.clear();
-        curveDragPoint = -1;
     }
 
     std::vector<std::string> SelectedGroupIds() const {
@@ -1631,12 +1628,16 @@ struct GroveTreeEditor::Impl {
         workspaceDirty = true;
     }
 
-    std::string PreviewHighlightGroup() const {
-        if (!previewSettings.highlightSelection) return {};
+    std::string PreviewSelectedGroup() const {
         if (selectedId.empty()) return {};
         const auto* group = FindGroupPtr(selectedId);
         if (!group || group->kind == Grove::ProceduralGroupKind::Tree) return {};
         return selectedId;
+    }
+
+    std::string PreviewHighlightGroup() const {
+        if (!previewSettings.highlightSelection) return {};
+        return PreviewSelectedGroup();
     }
 
     bool SaveWorkspaceSettings(std::string_view target, std::string* error = nullptr) {
@@ -1667,8 +1668,28 @@ struct GroveTreeEditor::Impl {
             previewLod = std::max(0, static_cast<int>(definition.lod.count) - 1);
         const auto start = std::chrono::steady_clock::now();
         const std::string serialized = definition.ToJson();
+        uint64_t atlasHash = 0;
+        {
+            std::set<std::string> visitedAtlases;
+            for (const auto& group : definition.groups) {
+                if (group.foliageAtlas.empty() || !visitedAtlases.insert(group.foliageAtlas).second) continue;
+                const auto bytes = VirtualFileSystem::Get().ReadFile(group.foliageAtlas);
+                if (!bytes.empty()) {
+                    atlasHash = Mix64(atlasHash ^ HashString64(std::string_view(bytes.data(), bytes.size())));
+                }
+            }
+        }
+        std::string materialError;
+        if (!Grove::ResolveProceduralFoliageMaterials(definition, definition.materials, previewMaterials, &materialError)) {
+            previewDefinitionHash = HashString64(serialized) ^ Mix64(atlasHash);
+            previewValid = false;
+            previewError = materialError;
+            previewData = {};
+            previewWarnings.clear();
+            return;
+        }
         auto generated = Grove::GenerateProceduralVariant(definition, static_cast<uint32_t>(previewVariant));
-        previewDefinitionHash = HashString64(serialized);
+        previewDefinitionHash = HashString64(serialized) ^ Mix64(atlasHash);
         ++previewGenerationCount;
         lastPreviewGenerationMs = std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - start).count();
@@ -1887,8 +1908,6 @@ struct GroveTreeEditor::Impl {
         callbacks.onSelectionChanged = [&](const std::set<std::string>& selection) {
             (void)selection;
             SyncSelectionFromGraph();
-            curveDragGroup.clear();
-            curveDragPoint = -1;
         };
         callbacks.canReparent = [&](const std::string& child, const std::string& parent, std::string* error) {
             return CanReparentGroup(child, parent, error);
@@ -2114,15 +2133,30 @@ struct GroveTreeEditor::Impl {
                                        "%.3f", "Normalized position along the parent stem where attachments start");
             changed |= DragDoubleReset("Attach End", group.attachEnd, defaults.attachEnd, 0.01, 0.0, 1.0,
                                        "%.3f", "Normalized position along the parent stem where attachments end");
-            ImGui::TextUnformatted("Growth Curve");
-            ImGui::SameLine();
             if (ImGui::SmallButton("Reset Curve")) { group.growthCurve = defaults.growthCurve; changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reset growth distribution curve");
-            if (CurveEditor("##GrowthCurveEditor", group.growthCurve, curveDragGroup, curveDragPoint, group.id)) changed = true;
-            changed |= RangeEditor("Branch Angle (deg)", group.branchAngle, 0.0, 180.0, 1.0);
-            if (ResetButton("branchAngle")) { group.branchAngle = defaults.branchAngle; changed = true; }
+            if (DrawCurveEditor("##GrowthCurveEditor", group.growthCurve.points, curveEditorStates[group.id])) changed = true;
+            if (group.kind != Grove::ProceduralGroupKind::Foliage) {
+                changed |= RangeEditor("Branch Angle (deg)", group.branchAngle, 0.0, 180.0, 1.0);
+                if (ResetButton("branchAngle")) { group.branchAngle = defaults.branchAngle; changed = true; }
+            }
             changed |= RangeEditor("Azimuth (deg)", group.azimuth, 0.0, 360.0, 1.0);
             if (ResetButton("azimuth")) { group.azimuth = defaults.azimuth; changed = true; }
+            if (group.kind == Grove::ProceduralGroupKind::Foliage) {
+                static const char* arrangementItems[] = {"Random", "Alternating", "Spiral", "Tip Clusters"};
+                int arrangement = static_cast<int>(group.arrangement);
+                ImGui::SetNextItemWidth(-165.0f);
+                if (ImGui::Combo("Arrangement", &arrangement, arrangementItems, 4)) {
+                    group.arrangement = static_cast<Grove::FoliageArrangement>(arrangement);
+                    changed = true;
+                }
+                changed |= DragDoubleReset("Tip Clustering", group.tipClustering, defaults.tipClustering, 0.01, 0.0, 1.0,
+                                           "%.3f", "Bias placement toward parent tips");
+                changed |= DragDoubleReset("Radial Spread", group.radialSpread, defaults.radialSpread, 0.02, 0.0, 2.0,
+                                           "%.3f", "Outward offset from the parent stem surface");
+                changed |= DragDoubleReset("Spacing Jitter", group.spacingJitter, defaults.spacingJitter, 0.01, 0.0, 1.0,
+                                           "%.3f", "Random horizontal spacing variation");
+            }
         } else {
             changed |= RangeEditor("Count", group.count, 0.0, static_cast<double>(Grove::MaxProceduralCount), 1.0, true);
             if (ResetButton("count")) { group.count = defaults.count; changed = true; }
@@ -2134,6 +2168,7 @@ struct GroveTreeEditor::Impl {
 
     void DrawGeometrySection(Grove::ProceduralGroup& group, const Grove::ProceduralGroup& defaults) {
         if (!SectionHeader("Geometry")) return;
+        bool changed = false;
         const bool stem = IsStemKind(group.kind);
         if (stem) {
             ImGui::TextDisabled("Stem mesh (units: metres)");
@@ -2165,10 +2200,64 @@ struct GroveTreeEditor::Impl {
         }
         if (group.kind == Grove::ProceduralGroupKind::Foliage) {
             ImGui::TextDisabled("Foliage cards (units: metres)");
+            static const char* modeItems[] = {"Single Quad", "Bent Card", "Crossed Cards", "Triple Crossed Cards", "Folded Card"};
+            int mode = static_cast<int>(group.cardMode);
+            ImGui::SetNextItemWidth(-165.0f);
+            if (ImGui::Combo("Card Mode", &mode, modeItems, 5)) {
+                group.cardMode = static_cast<Grove::FoliageCardMode>(mode);
+            }
             if (DragDoubleReset("Card Width (m)", group.cardWidth, defaults.cardWidth, 0.02, 0.01, 20.0,
                                 "%.3f", "Width of each generated foliage card")) {}
             if (DragDoubleReset("Card Height (m)", group.cardHeight, defaults.cardHeight, 0.02, 0.01, 20.0,
                                 "%.3f", "Height of each generated foliage card")) {}
+            changed |= DragDoubleReset("Bend Amount", group.bendAmount, defaults.bendAmount, 0.01, 0.0, 1.0,
+                                       "%.3f", "Bend toward the card normal");
+            changed |= DragDoubleReset("Fold Angle (deg)", group.foldAngle, defaults.foldAngle, 1.0, 0.0, 180.0,
+                                       "%.1f", "Fold angle for folded cards");
+            int segments = static_cast<int>(group.cardSegments);
+            ImGui::SetNextItemWidth(-165.0f);
+            if (ImGui::DragInt("Card Segments", &segments, 1, 1, static_cast<int>(Grove::MaxProceduralCardSegments))) {
+                group.cardSegments = static_cast<uint32_t>(segments);
+                changed = true;
+            }
+            if (ResetButton("cardSegments")) {
+                group.cardSegments = defaults.cardSegments;
+                changed = true;
+            }
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Effective at current preview LOD: %u segments",
+                                  Grove::EffectiveFoliageCardSegments(group.cardMode, group.cardSegments,
+                                                                       static_cast<uint32_t>(std::max(0, previewLod))));
+            }
+            changed |= ImGui::Checkbox("Preserve Aspect", &group.preserveAspect);
+            changed |= ImGui::Checkbox("Horizontal Mirror", &group.horizontalMirror);
+            changed |= ImGui::Checkbox("Random Rotation", &group.randomRotation);
+            changed |= ImGui::Checkbox("Override Atlas Pivot", &group.overrideAtlasPivot);
+            changed |= DragDoubleReset("Card Orientation (deg)", group.cardOrientation, defaults.cardOrientation, 0.5, -180.0, 180.0,
+                                       "%.1f", "Roll around the card attachment axis");
+            changed |= DragDoubleReset("Pivot U", group.attachmentPivotU, defaults.attachmentPivotU, 0.01, 0.0, 1.0,
+                                       "%.3f", "Card attachment pivot U in [0,1]");
+            changed |= DragDoubleReset("Pivot V", group.attachmentPivotV, defaults.attachmentPivotV, 0.01, 0.0, 1.0,
+                                       "%.3f", "Card attachment pivot V in [0,1] (0 top, 1 bottom)");
+            changed |= DragDoubleReset("Surface Alignment", group.surfaceAlignment, defaults.surfaceAlignment, 0.01, 0.0, 1.0,
+                                       "%.3f", "Blend between parent tangent and radial orientation");
+            changed |= DragDoubleReset("Upward Bias", group.upwardBias, defaults.upwardBias, 0.01, 0.0, 1.0,
+                                       "%.3f", "Upward tilt bias for cards");
+            changed |= DragDoubleReset("Gravity / Droop", group.gravity, defaults.gravity, 0.01, -8.0, 8.0,
+                                       "%.3f", "World-down droop in card geometry");
+            const uint32_t cardTriangles = Grove::FoliageCardTriangleCount(
+                group.cardMode, group.cardSegments, static_cast<uint32_t>(std::max(0, previewLod)));
+            const double cardCount = std::ceil(std::max(group.count.min, group.count.max) * std::max(0.0, group.foliageDensity));
+            const double estimate = cardCount * static_cast<double>(cardTriangles);
+            const bool overBudget = estimate > static_cast<double>(definition.budget.maxTriangles);
+            ImGui::TextColored(overBudget ? ImVec4(1.0f, 0.45f, 0.4f, 1.0f) : ImVec4(0.72f, 0.82f, 0.74f, 1.0f),
+                               "Estimated card cost: %.0f tris / parent stem (%.0f cards x %u tris/card, LOD %d)",
+                               estimate, cardCount, cardTriangles, previewLod);
+            if (overBudget) {
+                ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f),
+                                   "Estimated foliage cost exceeds the current triangle budget (%u).",
+                                   definition.budget.maxTriangles);
+            }
         }
         if (group.kind == Grove::ProceduralGroupKind::Mesh) {
             ImGui::TextUnformatted("Imported Mesh Attachments");
@@ -2209,6 +2298,7 @@ struct GroveTreeEditor::Impl {
                 if (DragDoubleReset("Capsule Height (m)", definition.collision->height, 4.0, 0.05, 0.02, 1000.0)) {}
             }
         }
+        (void)changed;
     }
 
     void DrawGrowthSection(Grove::ProceduralGroup& group, const Grove::ProceduralGroup& defaults) {
@@ -2272,6 +2362,45 @@ struct GroveTreeEditor::Impl {
                 }
                 ImGui::EndCombo();
             }
+        }
+        if (group.kind == Grove::ProceduralGroupKind::Foliage) {
+            ImGui::SeparatorText("Foliage Atlas");
+            if (atlasPathBufferGroup != group.id) {
+                atlasPathBuffer = group.foliageAtlas;
+                atlasPathBufferGroup = group.id;
+            } else if (!ImGui::IsAnyItemActive() && atlasPathBuffer != group.foliageAtlas) {
+                atlasPathBuffer = group.foliageAtlas;
+            }
+            ImGui::TextUnformatted("Foliage Atlas");
+            ImGui::SetNextItemWidth(-1.0f);
+            ImGui::InputText("##FoliageAtlasPath", &atlasPathBuffer);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Project-relative .groveatlas.json sidecar overriding foliage texture, alpha, and double-sided state");
+            }
+            if (ImGui::Button("Assign")) {
+                SetGroupFoliageAtlas(group.id, atlasPathBuffer);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear")) {
+                if (SetGroupFoliageAtlas(group.id, {})) atlasPathBuffer.clear();
+            }
+            if (!group.foliageAtlas.empty()) {
+                ImGui::SameLine();
+                if (ImGui::Button("Edit Atlas")) {
+                    if (atlasEditor.Dirty() && atlasEditor.AtlasPath() != group.foliageAtlas) {
+                        SetStatus("Save or discard the current atlas edits before loading another atlas.", true);
+                        workspace.showAtlasEditor = true;
+                    } else {
+                        std::string atlasError;
+                        if (!atlasEditor.Load(group.foliageAtlas, &atlasError)) SetStatus(atlasError, true);
+                        workspace.showAtlasEditor = true;
+                    }
+                }
+            } else {
+                ImGui::SameLine();
+                if (ImGui::Button("Open Atlas")) workspace.showAtlasEditor = true;
+            }
+            ImGui::TextDisabled("%s", group.foliageAtlas.empty() ? "No atlas assigned (procedural quads)." : group.foliageAtlas.c_str());
         }
         if (definition.materials.empty()) {
             ImGui::TextDisabled("No materials defined.");
@@ -2481,6 +2610,24 @@ struct GroveTreeEditor::Impl {
         if (!ImGui::BeginPopup("Preview Settings##Grove")) return;
         ImGui::TextUnformatted("Preview Rendering");
         ImGui::Separator();
+        ImGui::SeparatorText("Isolation & Debug");
+        if (ImGui::Checkbox("Foliage Only", &previewSettings.foliageOnly)) {
+            if (previewSettings.foliageOnly) previewSettings.branchesOnly = false;
+            workspaceDirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Render only foliage cards");
+        if (ImGui::Checkbox("Branches Only", &previewSettings.branchesOnly)) {
+            if (previewSettings.branchesOnly) previewSettings.foliageOnly = false;
+            workspaceDirty = true;
+        }
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Render only stems (trunk, roots, branches, twigs)");
+        if (ImGui::Checkbox("Isolate Selected", &previewSettings.isolateSelected)) workspaceDirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Render only the selected procedural group");
+        if (ImGui::Checkbox("Card Wireframe Overlay", &previewSettings.cardWireframe)) workspaceDirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Overlay wireframe triangles on foliage cards");
+        if (ImGui::Checkbox("Pivot / Normal Markers", &previewSettings.showDebugMarkers)) workspaceDirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show attachment pivot crosses and card normal lines (select a foliage group to filter)");
+        ImGui::Separator();
         if (ImGui::ColorEdit3("Background", &previewSettings.background.x)) workspaceDirty = true;
         float light[3] = {previewSettings.lightDirection.x, previewSettings.lightDirection.y, previewSettings.lightDirection.z};
         if (ImGui::DragFloat3("Light Direction", light, 0.02f, -1.0f, 1.0f)) {
@@ -2643,12 +2790,18 @@ struct GroveTreeEditor::Impl {
             options.wireframe = previewSettings.wireframe;
             options.shadedWireframe = previewSettings.shadedWireframe;
             options.showGrid = previewSettings.showGrid;
+            options.foliageOnly = previewSettings.foliageOnly;
+            options.branchesOnly = previewSettings.branchesOnly;
+            options.cardWireframe = previewSettings.cardWireframe;
+            options.showDebugMarkers = previewSettings.showDebugMarkers;
+            options.isolateGroup = previewSettings.isolateSelected ? PreviewSelectedGroup() : std::string{};
             options.background = previewSettings.background;
             options.lightDirection = previewSettings.lightDirection;
             options.windTime = previewSettings.windPreview ? static_cast<float>(ImGui::GetTime()) : 0.0f;
             options.windStrength = previewSettings.windPreview ? 1.0f : 0.0f;
             options.highlightGroup = PreviewHighlightGroup();
-            image = renderer->requestGroveTreePreview(PreviewRequestHash(), &lod, &definition.materials,
+            image = renderer->requestGroveTreePreview(PreviewRequestHash(), &lod,
+                                                      previewMaterials.empty() ? &definition.materials : &previewMaterials,
                                                       yaw, pitch, distance, target, options);
         }
         ImDrawList* draw = ImGui::GetWindowDrawList();
@@ -2925,6 +3078,8 @@ struct GroveTreeEditor::Impl {
         ImGui::SameLine();
         if (ImGui::Button("Compile Runtime...")) compilePopupRequested = true;
         ImGui::SameLine();
+        if (ImGui::Button("Foliage Atlas")) workspace.showAtlasEditor = true;
+        ImGui::SameLine();
         if (ImGui::Button("Panels")) panelMenuRequested = true;
         ImGui::SameLine();
         if (ImGui::Button(workspace.previewMaximized ? "Restore Layout" : "Maximize Preview")) {
@@ -2945,6 +3100,7 @@ struct GroveTreeEditor::Impl {
             if (ImGui::MenuItem("Properties Inspector", nullptr, &workspace.showInspector)) workspaceDirty = true;
             if (ImGui::MenuItem("Materials", nullptr, &workspace.showMaterials)) workspaceDirty = true;
             if (ImGui::MenuItem("Statistics & Diagnostics", nullptr, &workspace.showStats)) workspaceDirty = true;
+            if (ImGui::MenuItem("Foliage Atlas Window", nullptr, &workspace.showAtlasEditor)) workspaceDirty = true;
             ImGui::Separator();
             if (ImGui::MenuItem("Hierarchy View", nullptr, workspace.hierarchyMode)) {
                 workspace.hierarchyMode = !workspace.hierarchyMode;
@@ -3020,6 +3176,7 @@ struct GroveTreeEditor::Impl {
         if (previewDirty) EnsurePreview();
 
         const Snapshot before = Capture();
+        const uint64_t beforeUndoSerial = undoSerial;
         const GroveWorkspaceLayout workspaceBefore = workspace;
         const GrovePreviewSettings previewBefore = previewSettings;
 
@@ -3153,7 +3310,7 @@ struct GroveTreeEditor::Impl {
             graphModelDirty = true;
             SelectFallback();
         }
-        if (definitionChanged || layoutChanged) {
+        if ((definitionChanged || layoutChanged) && undoSerial == beforeUndoSerial) {
             if (!interactionStart) interactionStart = before;
         }
         if (workspace.leftWidth != workspaceBefore.leftWidth ||
@@ -3166,6 +3323,7 @@ struct GroveTreeEditor::Impl {
             workspace.showInspector != workspaceBefore.showInspector ||
             workspace.showMaterials != workspaceBefore.showMaterials ||
             workspace.showStats != workspaceBefore.showStats ||
+            workspace.showAtlasEditor != workspaceBefore.showAtlasEditor ||
             workspace.hierarchyMode != workspaceBefore.hierarchyMode ||
             workspace.previewMaximized != workspaceBefore.previewMaximized ||
             previewSettings.wireframe != previewBefore.wireframe ||
@@ -3173,6 +3331,11 @@ struct GroveTreeEditor::Impl {
             previewSettings.showGrid != previewBefore.showGrid ||
             previewSettings.windPreview != previewBefore.windPreview ||
             previewSettings.highlightSelection != previewBefore.highlightSelection ||
+            previewSettings.foliageOnly != previewBefore.foliageOnly ||
+            previewSettings.branchesOnly != previewBefore.branchesOnly ||
+            previewSettings.cardWireframe != previewBefore.cardWireframe ||
+            previewSettings.showDebugMarkers != previewBefore.showDebugMarkers ||
+            previewSettings.isolateSelected != previewBefore.isolateSelected ||
             previewSettings.background != previewBefore.background ||
             previewSettings.lightDirection != previewBefore.lightDirection) {
             workspaceDirty = true;
@@ -3183,6 +3346,22 @@ struct GroveTreeEditor::Impl {
             if (SaveWorkspaceSettingsImpl(WorkspaceSettingsPath, &ignored)) workspaceSaveAt = ImGui::GetTime() + 0.25;
         }
         ImGui::End();
+
+        if (workspace.showAtlasEditor) {
+            std::string foliageGroupId;
+            const int selectedIndex = FindGroup(selectedId);
+            if (selectedIndex >= 0 && definition.groups[static_cast<std::size_t>(selectedIndex)].kind ==
+                                          Grove::ProceduralGroupKind::Foliage) {
+                foliageGroupId = selectedId;
+            }
+            const bool wasOpen = workspace.showAtlasEditor;
+            atlasEditor.Draw(renderer, foliageGroupId, &workspace.showAtlasEditor,
+                             [this, foliageGroupId](const std::string& atlasPath) {
+                                 if (!foliageGroupId.empty()) SetGroupFoliageAtlas(foliageGroupId, atlasPath);
+                             },
+                             [this]() { previewDirty = true; });
+            if (wasOpen != workspace.showAtlasEditor) workspaceDirty = true;
+        }
     }
 };
 
@@ -3215,6 +3394,12 @@ bool GroveTreeEditor::DuplicateGroup(std::string_view id) { return impl->Duplica
 bool GroveTreeEditor::SetGroupEnabled(std::string_view id, bool enabled) { return impl->SetGroupEnabled(id, enabled); }
 bool GroveTreeEditor::SetGroupDisplayName(std::string_view id, std::string_view name) {
     return impl->SetGroupDisplayName(id, name);
+}
+bool GroveTreeEditor::SetGroupGrowthCurve(std::string_view id, const Grove::DistributionCurve& curve) {
+    return impl->SetGroupGrowthCurve(id, curve);
+}
+bool GroveTreeEditor::SetGroupFoliageAtlas(std::string_view id, std::string_view atlasPath) {
+    return impl->SetGroupFoliageAtlas(id, atlasPath);
 }
 std::string GroveTreeEditor::GroupDisplayName(std::string_view id) const { return impl->GroupDisplayName(id); }
 bool GroveTreeEditor::CanReparentGroup(std::string_view id, std::string_view newParentId, std::string* error) const {

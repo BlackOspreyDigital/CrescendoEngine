@@ -20,6 +20,7 @@ struct GroveWorkspaceLayout {
     bool showInspector = true;
     bool showMaterials = true;
     bool showStats = true;
+    bool showAtlasEditor = false;
     bool hierarchyMode = false;
     bool previewMaximized = false;
     float leftWidth = 232.0f;
@@ -34,6 +35,11 @@ struct GrovePreviewSettings {
     bool showGrid = true;
     bool windPreview = false;
     bool highlightSelection = true;
+    bool foliageOnly = false;
+    bool branchesOnly = false;
+    bool cardWireframe = false;
+    bool showDebugMarkers = false;
+    bool isolateSelected = false;
     glm::vec3 background{0.10f, 0.12f, 0.15f};
     glm::vec3 lightDirection{0.45f, -0.35f, 0.82f};
 };
@@ -74,6 +80,8 @@ public:
     bool DuplicateGroup(std::string_view id);
     bool SetGroupEnabled(std::string_view id, bool enabled);
     bool SetGroupDisplayName(std::string_view id, std::string_view name);
+    bool SetGroupGrowthCurve(std::string_view id, const Grove::DistributionCurve& curve);
+    bool SetGroupFoliageAtlas(std::string_view id, std::string_view atlasPath);
     std::string GroupDisplayName(std::string_view id) const;
     bool CanReparentGroup(std::string_view id, std::string_view newParentId, std::string* error = nullptr) const;
     bool ReparentGroup(std::string_view id, std::string_view newParentId, std::string* error = nullptr);

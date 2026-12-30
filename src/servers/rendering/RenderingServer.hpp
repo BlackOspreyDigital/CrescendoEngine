@@ -59,6 +59,11 @@ namespace Crescendo {
         bool wireframe = false;
         bool shadedWireframe = false;
         bool showGrid = false;
+        bool foliageOnly = false;
+        bool branchesOnly = false;
+        bool cardWireframe = false;
+        bool showDebugMarkers = false;
+        std::string isolateGroup;
         glm::vec3 background{0.10f, 0.12f, 0.15f};
         glm::vec3 lightDirection{0.45f, -0.35f, 0.82f};
         float windTime = 0.0f;

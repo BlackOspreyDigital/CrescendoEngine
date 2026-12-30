@@ -10,6 +10,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -30,6 +31,7 @@ enum class PreviewPipelineKind {
     Fill,
     Wireframe,
     Grid,
+    Marker,
 };
 
 struct GrovePreviewPush {
@@ -76,8 +78,9 @@ void CreatePipeline(GrovePreviewState& state, PreviewPipelineKind kind, VkPipeli
     vertexInput.pVertexAttributeDescriptions = attributes.data();
 
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    assembly.topology = kind == PreviewPipelineKind::Grid ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
-                                                          : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    assembly.topology = (kind == PreviewPipelineKind::Grid || kind == PreviewPipelineKind::Marker)
+        ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
+        : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
 
     VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     viewport.viewportCount = 1;
@@ -96,8 +99,9 @@ void CreatePipeline(GrovePreviewState& state, PreviewPipelineKind kind, VkPipeli
     multisampling.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
 
     VkPipelineDepthStencilStateCreateInfo depthStencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    depthStencil.depthTestEnable = VK_TRUE;
-    depthStencil.depthWriteEnable = kind == PreviewPipelineKind::Grid ? VK_FALSE : VK_TRUE;
+    depthStencil.depthTestEnable = kind == PreviewPipelineKind::Marker ? VK_FALSE : VK_TRUE;
+    depthStencil.depthWriteEnable = (kind == PreviewPipelineKind::Fill || kind == PreviewPipelineKind::Wireframe)
+        ? VK_TRUE : VK_FALSE;
     depthStencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
     VkPipelineColorBlendAttachmentState blend{};
@@ -153,6 +157,7 @@ void EnsurePreviewResources(GrovePreviewState& state) {
     CreatePipeline(state, PreviewPipelineKind::Fill, state.fillPipeline);
     CreatePipeline(state, PreviewPipelineKind::Wireframe, state.linePipeline);
     CreatePipeline(state, PreviewPipelineKind::Grid, state.gridPipeline);
+    CreatePipeline(state, PreviewPipelineKind::Marker, state.markerPipeline);
 
     const VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                          static_cast<uint32_t>(state.frames.size()) * previewTextureSlots};
@@ -216,6 +221,75 @@ uint32_t FindGroupName(const std::vector<std::string>& names, const std::string&
 
 } // namespace
 
+bool BuildGrovePreviewGeometry(const std::vector<Grove::ProceduralMeshData>& meshes,
+                               const std::vector<Grove::ProceduralMaterial>& materials,
+                               const std::vector<std::string>& groupNames,
+                               const std::vector<bool>& groupIsFoliage,
+                               GrovePreviewGeometry& output, std::string* error) {
+    output = {};
+    const auto fail = [&](std::string message) {
+        if (error) *error = std::move(message);
+        output = {};
+        return false;
+    };
+    for (const auto& mesh : meshes) {
+        if (mesh.vertices.empty() || mesh.indices.empty()) continue;
+        if (output.vertices.size() + mesh.vertices.size() > std::numeric_limits<uint32_t>::max())
+            return fail("preview vertex buffer exceeds 32-bit index range");
+        const uint32_t baseVertex = static_cast<uint32_t>(output.vertices.size());
+        const uint32_t firstIndex = static_cast<uint32_t>(output.indices.size());
+        for (const auto& vertex : mesh.vertices) {
+            Vertex converted{};
+            converted.pos = vertex.position;
+            converted.color = glm::vec3(vertex.color);
+            converted.normal = vertex.normal;
+            converted.texCoord = vertex.uv0;
+            converted.texCoord1 = vertex.uv1;
+            converted.lightmapUV = vertex.uv1;
+            converted.tangent = glm::vec3(vertex.tangent);
+            converted.bitangent = vertex.tangent.w != 0.0f
+                ? glm::cross(vertex.normal, glm::vec3(vertex.tangent)) * vertex.tangent.w
+                : glm::vec3(0.0f);
+            converted.alpha = vertex.color.a;
+            converted.windWeight = vertex.windWeight;
+            output.vertices.push_back(converted);
+        }
+        output.indices.reserve(output.indices.size() + mesh.indices.size());
+        for (const uint32_t index : mesh.indices) {
+            if (index >= mesh.vertices.size())
+                return fail("preview mesh index is out of range for material '" + mesh.material + "'");
+            output.indices.push_back(baseVertex + index);
+        }
+        uint32_t materialIndex = 0xffffffffu;
+        for (uint32_t i = 0; i < materials.size(); ++i) {
+            if (materials[i].id == mesh.material) {
+                materialIndex = i;
+                break;
+            }
+        }
+        if (materialIndex == 0xffffffffu)
+            return fail("preview mesh references unknown material '" + mesh.material + "'");
+        if (!mesh.groupRanges.empty()) {
+            for (const auto& range : mesh.groupRanges) {
+                if (range.indexCount == 0 || range.vertexCount == 0) continue;
+                if (range.firstIndex + range.indexCount > mesh.indices.size() ||
+                    range.baseVertex + range.vertexCount > mesh.vertices.size())
+                    return fail("preview group range for '" + range.group + "' is out of bounds");
+                const uint32_t groupIndex = FindGroupName(groupNames, range.group);
+                bool foliage = mesh.material == "foliage";
+                if (groupIndex < groupIsFoliage.size()) foliage = groupIsFoliage[groupIndex];
+                output.draws.push_back({firstIndex + range.firstIndex, range.indexCount, 0,
+                                        materialIndex, groupIndex, foliage});
+            }
+        } else {
+            output.draws.push_back({firstIndex, static_cast<uint32_t>(mesh.indices.size()), 0,
+                                    materialIndex, 0xffffffffu, mesh.material == "foliage"});
+        }
+    }
+    if (error) error->clear();
+    return true;
+}
+
 GrovePreviewState::GrovePreviewState(VkDevice device, NativePresentation& presentation, std::size_t frameCount)
     : device(device), presentation(presentation), frames(frameCount) {}
 
@@ -233,6 +307,7 @@ GrovePreviewState::~GrovePreviewState() {
     if (fillPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, fillPipeline, nullptr);
     if (linePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, linePipeline, nullptr);
     if (gridPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, gridPipeline, nullptr);
+    if (markerPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, markerPipeline, nullptr);
     if (pipelineLayout != VK_NULL_HANDLE) vkDestroyPipelineLayout(device, pipelineLayout, nullptr);
     if (pool != VK_NULL_HANDLE) vkDestroyDescriptorPool(device, pool, nullptr);
     if (setLayout != VK_NULL_HANDLE) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
@@ -285,6 +360,8 @@ VkDescriptorSet RenderingServer::requestGroveTreePreview(uint64_t contentHash, c
         state.materials.clear();
         state.textureIds.clear();
         state.groupNames.clear();
+        state.groupIsFoliage.clear();
+        state.debugMarkers.clear();
         if (lod && materials) {
             state.materials = *materials;
             state.textureIds.reserve(state.materials.size());
@@ -295,38 +372,32 @@ VkDescriptorSet RenderingServer::requestGroveTreePreview(uint64_t contentHash, c
                 }
                 state.textureIds.push_back(textureId);
             }
-            state.meshes.reserve(lod->meshes.size());
-            for (const auto& source : lod->meshes) {
-                GrovePreviewState::CpuMesh mesh;
-                mesh.material = source.material;
-                mesh.vertices.reserve(source.vertices.size());
-                for (const auto& vertex : source.vertices) {
-                    Vertex converted{};
-                    converted.pos = vertex.position;
-                    converted.color = glm::vec3(vertex.color);
-                    converted.normal = vertex.normal;
-                    converted.texCoord = vertex.uv0;
-                    converted.texCoord1 = vertex.uv1;
-                    converted.lightmapUV = vertex.uv1;
-                    converted.tangent = glm::vec3(vertex.tangent);
-                    converted.bitangent = vertex.tangent.w != 0.0f
-                        ? glm::cross(vertex.normal, glm::vec3(vertex.tangent)) * vertex.tangent.w
-                        : glm::vec3(0.0f);
-                    converted.alpha = vertex.color.a;
-                    converted.windWeight = vertex.windWeight;
-                    mesh.vertices.push_back(converted);
-                }
-                mesh.indices = source.indices;
-                mesh.groupRanges = source.groupRanges;
+            state.meshes = lod->meshes;
+            for (const auto& mesh : state.meshes) {
                 for (const auto& range : mesh.groupRanges) {
                     if (range.group.empty()) continue;
                     if (FindGroupName(state.groupNames, range.group) == 0xffffffffu) {
                         state.groupNames.push_back(range.group);
                     }
                 }
-                state.meshes.push_back(std::move(mesh));
             }
             std::sort(state.groupNames.begin(), state.groupNames.end());
+            state.debugMarkers = lod->debugMarkers;
+            state.groupIsFoliage.assign(state.groupNames.size(), false);
+            std::vector<uint8_t> groupKnown(state.groupNames.size(), 0);
+            for (const auto& entry : lod->groupStats) {
+                const uint32_t index = FindGroupName(state.groupNames, entry.first);
+                if (index == 0xffffffffu) continue;
+                state.groupIsFoliage[index] = entry.second.foliage;
+                groupKnown[index] = 1;
+            }
+            for (const auto& mesh : state.meshes) {
+                for (const auto& range : mesh.groupRanges) {
+                    const uint32_t index = FindGroupName(state.groupNames, range.group);
+                    if (index == 0xffffffffu || groupKnown[index]) continue;
+                    state.groupIsFoliage[index] = mesh.material == "foliage";
+                }
+            }
         }
     }
 
@@ -337,12 +408,18 @@ VkDescriptorSet RenderingServer::requestGroveTreePreview(uint64_t contentHash, c
     state.wireframe = options.wireframe;
     state.shadedWireframe = options.shadedWireframe;
     state.showGrid = options.showGrid;
+    state.foliageOnly = options.foliageOnly;
+    state.branchesOnly = options.branchesOnly;
+    state.cardWireframe = options.cardWireframe;
+    state.showDebugMarkers = options.showDebugMarkers;
     state.background = options.background;
     state.lightDirection = options.lightDirection;
     state.windTime = options.windTime;
     state.windStrength = std::max(0.0f, options.windStrength);
     state.highlightGroup = options.highlightGroup;
     state.highlightGroupIndex = static_cast<int32_t>(FindGroupName(state.groupNames, options.highlightGroup));
+    state.isolateGroup = options.isolateGroup;
+    state.isolateGroupIndex = static_cast<int32_t>(FindGroupName(state.groupNames, options.isolateGroup));
     state.requested = true;
 
     auto& frame = state.frames[currentFrame];
@@ -405,39 +482,89 @@ void RenderingServer::recordGroveTreePreview(VkCommandBuffer command) {
     if (frame.uploadedHash != state.contentHash) {
         frame.uploadedHash = state.contentHash;
         frame.draws.clear();
+        frame.pivotMarkerRanges.assign(state.groupNames.size(), {0, 0});
+        frame.normalMarkerRanges.assign(state.groupNames.size(), {0, 0});
+        frame.allPivotMarkers = {0, 0};
+        frame.allNormalMarkers = {0, 0};
         frame.vertices.destroy();
         frame.indices.destroy();
-        std::vector<Vertex> combinedVertices;
-        std::vector<uint32_t> combinedIndices;
-        for (const auto& mesh : state.meshes) {
-            if (mesh.vertices.empty() || mesh.indices.empty()) continue;
-            const auto baseVertex = static_cast<uint32_t>(combinedVertices.size());
-            const auto firstIndex = static_cast<uint32_t>(combinedIndices.size());
-            combinedVertices.insert(combinedVertices.end(), mesh.vertices.begin(), mesh.vertices.end());
-            combinedIndices.reserve(combinedIndices.size() + mesh.indices.size());
-            for (const auto index : mesh.indices) combinedIndices.push_back(index);
-            uint32_t materialIndex = 0;
-            for (uint32_t i = 0; i < state.materials.size(); ++i) {
-                if (state.materials[i].id == mesh.material) {
-                    materialIndex = i;
-                    break;
-                }
-            }
-            if (!mesh.groupRanges.empty()) {
-                for (const auto& range : mesh.groupRanges) {
-                    if (range.indexCount == 0 || range.vertexCount == 0) continue;
-                    if (range.firstIndex + range.indexCount > mesh.indices.size() ||
-                        range.baseVertex + range.vertexCount > mesh.vertices.size()) continue;
-                    frame.draws.push_back({firstIndex + range.firstIndex, range.indexCount,
-                                           static_cast<int32_t>(baseVertex + range.baseVertex), materialIndex,
-                                           FindGroupName(state.groupNames, range.group)});
-                }
-            } else {
-                frame.draws.push_back({firstIndex, static_cast<uint32_t>(mesh.indices.size()),
-                                       static_cast<int32_t>(baseVertex), materialIndex, 0xffffffffu});
-            }
+        GrovePreviewGeometry geometry;
+        std::string geometryError;
+        if (!BuildGrovePreviewGeometry(state.meshes, state.materials, state.groupNames,
+                                       state.groupIsFoliage, geometry, &geometryError)) {
+            std::cerr << "[GrovePreview] " << geometryError << '\n';
         }
-        if (!combinedVertices.empty() && !combinedIndices.empty()) {
+        std::vector<Vertex>& combinedVertices = geometry.vertices;
+        const std::vector<uint32_t>& combinedIndices = geometry.indices;
+        frame.draws = std::move(geometry.draws);
+
+        struct DebugMarkerRef {
+            int kind = 0;
+            uint32_t group = 0;
+            const Grove::ProceduralDebugMarker* marker = nullptr;
+        };
+        std::vector<DebugMarkerRef> markerRefs;
+        markerRefs.reserve(state.debugMarkers.size());
+        for (const auto& marker : state.debugMarkers) {
+            uint32_t group = FindGroupName(state.groupNames, marker.group);
+            if (group == 0xffffffffu) group = static_cast<uint32_t>(state.groupNames.size());
+            markerRefs.push_back({marker.kind, group, &marker});
+        }
+        std::stable_sort(markerRefs.begin(), markerRefs.end(), [](const DebugMarkerRef& a, const DebugMarkerRef& b) {
+            if (a.kind != b.kind) return a.kind < b.kind;
+            return a.group < b.group;
+        });
+        const auto addMarkerVertex = [&](const glm::vec3& position) {
+            Vertex vertex{};
+            vertex.pos = position;
+            vertex.color = {1.0f, 1.0f, 1.0f};
+            vertex.normal = {0.0f, 0.0f, 0.0f};
+            vertex.alpha = 1.0f;
+            vertex.windWeight = 0.0f;
+            combinedVertices.push_back(vertex);
+        };
+        const auto addMarkerLine = [&](const glm::vec3& a, const glm::vec3& b) {
+            addMarkerVertex(a);
+            addMarkerVertex(b);
+        };
+        const auto buildMarkers = [&](int kind, std::vector<GrovePreviewState::MarkerRange>& ranges,
+                                      GrovePreviewState::MarkerRange& all) {
+            const uint32_t allStart = static_cast<uint32_t>(combinedVertices.size());
+            size_t currentGroup = std::numeric_limits<size_t>::max();
+            uint32_t rangeStart = allStart;
+            const auto flushRange = [&]() {
+                if (currentGroup < ranges.size()) {
+                    ranges[currentGroup] = {rangeStart,
+                        static_cast<uint32_t>(combinedVertices.size()) - rangeStart};
+                }
+            };
+            for (const auto& ref : markerRefs) {
+                if (ref.kind != kind || !ref.marker) continue;
+                if (static_cast<size_t>(ref.group) != currentGroup) {
+                    flushRange();
+                    currentGroup = ref.group;
+                    rangeStart = static_cast<uint32_t>(combinedVertices.size());
+                }
+                const glm::vec3 position = ref.marker->position;
+                if (kind == 0) {
+                    constexpr float extent = 0.12f;
+                    addMarkerLine(position + glm::vec3(-extent, 0.0f, 0.0f), position + glm::vec3(extent, 0.0f, 0.0f));
+                    addMarkerLine(position + glm::vec3(0.0f, -extent, 0.0f), position + glm::vec3(0.0f, extent, 0.0f));
+                    addMarkerLine(position + glm::vec3(0.0f, 0.0f, -extent), position + glm::vec3(0.0f, 0.0f, extent));
+                } else {
+                    glm::vec3 direction = ref.marker->direction;
+                    if (glm::length(direction) < 1e-5f) direction = glm::vec3(0.0f, 0.0f, 1.0f);
+                    direction = glm::normalize(direction);
+                    addMarkerLine(position, position + direction * 0.40f);
+                }
+            }
+            flushRange();
+            all = {allStart, static_cast<uint32_t>(combinedVertices.size()) - allStart};
+        };
+        buildMarkers(0, frame.pivotMarkerRanges, frame.allPivotMarkers);
+        buildMarkers(1, frame.normalMarkerRanges, frame.allNormalMarkers);
+
+        if (!combinedVertices.empty()) {
             frame.vertices = VulkanBuffer(allocator, combinedVertices.size() * sizeof(Vertex),
                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
@@ -446,10 +573,12 @@ void RenderingServer::recordGroveTreePreview(VkCommandBuffer command) {
             std::memcpy(mapped, combinedVertices.data(), combinedVertices.size() * sizeof(Vertex));
             Check(vmaFlushAllocation(allocator, frame.vertices.allocation, 0, VK_WHOLE_SIZE), "could not flush preview vertices");
             vmaUnmapMemory(allocator, frame.vertices.allocation);
-
+        }
+        if (!combinedIndices.empty()) {
             frame.indices = VulkanBuffer(allocator, combinedIndices.size() * sizeof(uint32_t),
                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+            void* mapped = nullptr;
             Check(vmaMapMemory(allocator, frame.indices.allocation, &mapped), "could not map preview index buffer");
             std::memcpy(mapped, combinedIndices.data(), combinedIndices.size() * sizeof(uint32_t));
             Check(vmaFlushAllocation(allocator, frame.indices.allocation, 0, VK_WHOLE_SIZE), "could not flush preview indices");
@@ -567,9 +696,18 @@ void RenderingServer::recordGroveTreePreview(VkCommandBuffer command) {
         VkDeviceSize offset = 0;
         vkCmdBindVertexBuffers(command, 0, 1, &frame.vertices.handle, &offset);
         vkCmdBindIndexBuffer(command, frame.indices.handle, 0, VK_INDEX_TYPE_UINT32);
-        const auto drawTree = [&](VkPipeline pipeline) {
+        const auto drawTree = [&](VkPipeline pipeline, int foliageFilter) {
             vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
             for (const auto& draw : frame.draws) {
+                if (state.branchesOnly) {
+                    if (draw.foliage) continue;
+                } else if (state.foliageOnly) {
+                    if (!draw.foliage) continue;
+                }
+                if (foliageFilter == 1 && !draw.foliage) continue;
+                if (foliageFilter == 2 && draw.foliage) continue;
+                if (state.isolateGroupIndex >= 0 &&
+                    draw.groupIndex != static_cast<uint32_t>(state.isolateGroupIndex)) continue;
                 const Grove::ProceduralMaterial* material = draw.materialIndex < state.materials.size()
                     ? &state.materials[draw.materialIndex] : nullptr;
                 const bool hasTexture = draw.materialIndex < state.textureIds.size() &&
@@ -596,13 +734,43 @@ void RenderingServer::recordGroveTreePreview(VkCommandBuffer command) {
             }
         };
         if (state.wireframe && !state.shadedWireframe) {
-            drawTree(state.linePipeline);
+            drawTree(state.linePipeline, 0);
         } else if (state.wireframe && state.shadedWireframe) {
-            drawTree(state.fillPipeline);
-            drawTree(state.linePipeline);
+            drawTree(state.fillPipeline, 0);
+            drawTree(state.linePipeline, 0);
         } else {
-            drawTree(state.fillPipeline);
+            drawTree(state.fillPipeline, 0);
+            if (state.cardWireframe) drawTree(state.linePipeline, 1);
         }
+    }
+    if (state.showDebugMarkers && frame.vertices.handle != VK_NULL_HANDLE &&
+        (frame.allPivotMarkers.second > 0 || frame.allNormalMarkers.second > 0)) {
+        VkDeviceSize offset = 0;
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, state.markerPipeline);
+        vkCmdBindVertexBuffers(command, 0, 1, &frame.vertices.handle, &offset);
+        const auto drawMarkerKind = [&](GrovePreviewState::MarkerRange all,
+                                        const std::vector<GrovePreviewState::MarkerRange>& perGroup,
+                                        const glm::vec3& color) {
+            GrovePreviewState::MarkerRange selected = all;
+            const int32_t markerGroup = state.isolateGroupIndex >= 0
+                ? state.isolateGroupIndex : state.highlightGroupIndex;
+            if (markerGroup >= 0) {
+                const size_t group = static_cast<size_t>(markerGroup);
+                if (group < perGroup.size() && perGroup[group].second > 0) selected = perGroup[group];
+            }
+            if (selected.second == 0) return;
+            GrovePreviewPush push{};
+            push.viewProj = viewProj;
+            push.baseColor = glm::vec4(color, 1.0f);
+            push.params = glm::vec4(16.0f, 0.0f, 4.0f, 0.0f);
+            push.lightDir = glm::vec4(light, 0.0f);
+            push.effects = glm::vec4(0.0f, 0.0f, 0.0f, 0.0f);
+            vkCmdPushConstants(command, state.pipelineLayout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+            vkCmdDraw(command, selected.second, 1, selected.first, 0);
+        };
+        drawMarkerKind(frame.allPivotMarkers, frame.pivotMarkerRanges, {1.0f, 0.72f, 0.24f});
+        drawMarkerKind(frame.allNormalMarkers, frame.normalMarkerRanges, {0.28f, 0.85f, 1.0f});
     }
     vkCmdEndRendering(command);
     Transition(command, frame.color.handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

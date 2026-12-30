@@ -6,26 +6,39 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Crescendo {
 struct GrovePreviewRenderOptions;
 class NativePresentation;
 
+struct GrovePreviewDraw {
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = 0;
+    int32_t vertexOffset = 0;
+    uint32_t materialIndex = 0;
+    uint32_t groupIndex = 0xffffffffu; // Index into groupNames; 0xffffffff = unattributed.
+    bool foliage = false;
+};
+
+struct GrovePreviewGeometry {
+    std::vector<Vertex> vertices;
+    std::vector<uint32_t> indices;
+    std::vector<GrovePreviewDraw> draws;
+};
+
+// Builds the combined preview vertex/index buffers from per-material CPU
+// batches. All indices are remapped to the combined vertex buffer so draw ranges
+// can address it directly with vertexOffset=0.
+bool BuildGrovePreviewGeometry(const std::vector<Grove::ProceduralMeshData>& meshes,
+                               const std::vector<Grove::ProceduralMaterial>& materials,
+                               const std::vector<std::string>& groupNames,
+                               const std::vector<bool>& groupIsFoliage,
+                               GrovePreviewGeometry& output, std::string* error = nullptr);
+
 struct GrovePreviewState {
-    struct CpuMesh {
-        std::string material;
-        std::vector<Vertex> vertices;
-        std::vector<uint32_t> indices;
-        std::vector<Grove::ProceduralGroupRange> groupRanges;
-    };
-    struct Draw {
-        uint32_t firstIndex = 0;
-        uint32_t indexCount = 0;
-        int32_t vertexOffset = 0;
-        uint32_t materialIndex = 0;
-        uint32_t groupIndex = 0xffffffffu; // Index into groupNames; 0xffffffff = unattributed.
-    };
+    using MarkerRange = std::pair<uint32_t, uint32_t>; // first vertex, vertex count (LINE_LIST)
     struct Frame {
         VulkanImage color;
         VulkanImage depth;
@@ -35,8 +48,12 @@ struct GrovePreviewState {
         VulkanBuffer indices;
         VkDescriptorSet displaySet = VK_NULL_HANDLE;
         VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
-        std::vector<Draw> draws;
+        std::vector<GrovePreviewDraw> draws;
         std::vector<int> textureIds;
+        std::vector<MarkerRange> pivotMarkerRanges;
+        std::vector<MarkerRange> normalMarkerRanges;
+        MarkerRange allPivotMarkers{0, 0};
+        MarkerRange allNormalMarkers{0, 0};
         uint64_t uploadedHash = 0;
         bool hasContent = false;
         bool bindingsValid = false;
@@ -60,6 +77,7 @@ struct GrovePreviewState {
     VkPipeline fillPipeline = VK_NULL_HANDLE;
     VkPipeline linePipeline = VK_NULL_HANDLE;
     VkPipeline gridPipeline = VK_NULL_HANDLE;
+    VkPipeline markerPipeline = VK_NULL_HANDLE;
     std::vector<Frame> frames;
     std::vector<RetiredTarget> retiredTargets;
 
@@ -69,12 +87,20 @@ struct GrovePreviewState {
     bool wireframe = false;
     bool shadedWireframe = false;
     bool showGrid = false;
-    std::vector<CpuMesh> meshes;
+    bool foliageOnly = false;
+    bool branchesOnly = false;
+    bool cardWireframe = false;
+    bool showDebugMarkers = false;
+    std::string isolateGroup;
+    std::vector<Grove::ProceduralMeshData> meshes;
     std::vector<Grove::ProceduralMaterial> materials;
     std::vector<int> textureIds;
     std::vector<std::string> groupNames;
+    std::vector<bool> groupIsFoliage;
+    std::vector<Grove::ProceduralDebugMarker> debugMarkers;
     std::string highlightGroup;
     int32_t highlightGroupIndex = -1;
+    int32_t isolateGroupIndex = -1;
     glm::vec3 background{0.10f, 0.12f, 0.15f};
     glm::vec3 lightDirection{0.45f, -0.35f, 0.82f};
     float windTime = 0.0f;

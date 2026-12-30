@@ -323,10 +323,12 @@ if (NOT EMSCRIPTEN)
         deps/imgui/misc/cpp/imgui_stdlib.cpp
         src/IO/SceneManager.cpp
         src/servers/interface/ConfigManagerAuthoring.cpp
+        src/servers/interface/CurveEditor.cpp
         src/servers/interface/EditorInspectors.cpp
         src/servers/interface/EditorTheme.cpp
         src/servers/interface/EditorUI.cpp
         src/servers/interface/GraphCanvas.cpp
+        src/servers/interface/GroveFoliageAtlasEditor.cpp
         src/servers/interface/GroveTreeEditor.cpp
         src/servers/interface/FluxWorkspace.cpp
         src/servers/interface/MaterialLibraryAuthoring.cpp
