@@ -320,6 +320,13 @@ ProceduralCompileResult CompileProceduralRuntime(const ProceduralTreeDefinition&
         result.error = error;
         return result;
     }
+    std::vector<ProceduralMaterial> resolvedMaterials;
+    if (!ResolveProceduralFoliageMaterials(definition, definition.materials, resolvedMaterials, &error)) {
+        result.error = error;
+        return result;
+    }
+    ProceduralTreeDefinition compiledDefinition = definition;
+    compiledDefinition.materials = std::move(resolvedMaterials);
     if (!SafeRelativePath(options.runtimeTreePath, false) || !EndsWith(options.runtimeTreePath, ".tree")) {
         result.error = "runtime tree path must be a project-relative .tree path";
         return result;
@@ -360,8 +367,8 @@ ProceduralCompileResult CompileProceduralRuntime(const ProceduralTreeDefinition&
             const std::string relative = bakedDir + "/" + definition.id + "_v" + std::to_string(variant) +
                 "_lod" + std::to_string(lod) + ".glb";
             std::vector<unsigned char> bytes;
-            if (!BuildGlb(definition, variants[variant].lods[lod],
-                          definition.id + "_v" + std::to_string(variant) + "_lod" + std::to_string(lod),
+            if (!BuildGlb(compiledDefinition, variants[variant].lods[lod],
+                          compiledDefinition.id + "_v" + std::to_string(variant) + "_lod" + std::to_string(lod),
                           bakedDir, bytes, error)) {
                 result.error = error;
                 return result;

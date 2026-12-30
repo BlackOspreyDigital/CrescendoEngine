@@ -4,9 +4,12 @@
 #include "deps/stb/stb_image_write.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace Crescendo::Grove {
@@ -22,6 +25,77 @@ std::string TexturePath(std::string_view directory, std::string_view preset, std
     path += kind;
     path += ".png";
     return path;
+}
+
+std::string AtlasPath(std::string_view directory, std::string_view preset) {
+    if (directory.empty()) return {};
+    std::string path(directory);
+    if (!path.empty() && path.back() == '/') path.pop_back();
+    path += "/";
+    path += preset;
+    path += ".groveatlas.json";
+    return path;
+}
+
+FoliageAtlasRegion AtlasRegion(std::string id, double u0, double v0, double u1, double v1,
+                               double width, double height, double weight) {
+    FoliageAtlasRegion region;
+    region.id = std::move(id);
+    region.u0 = u0;
+    region.v0 = v0;
+    region.u1 = u1;
+    region.v1 = v1;
+    region.pivotU = 0.5;
+    region.pivotV = 1.0;
+    region.width = width;
+    region.height = height;
+    region.weight = weight;
+    region.allowRotation = true;
+    region.allowMirror = true;
+    region.enabled = true;
+    return region;
+}
+
+std::optional<FoliageAtlas> MakePresetFoliageAtlas(ProceduralPreset preset, std::string_view texturePath) {
+    if (texturePath.empty()) return std::nullopt;
+    const auto name = ProceduralPresetName(preset);
+    if (preset == ProceduralPreset::Broadleaf) return std::nullopt;
+    FoliageAtlas atlas;
+    atlas.id = "preset_" + std::string(name) + "_foliage";
+    atlas.name = std::string(name) + " foliage cards";
+    atlas.texture = std::string(texturePath);
+    atlas.alphaCutoff = 0.45f;
+    atlas.doubleSided = true;
+    atlas.paddingPixels = 4;
+    atlas.uvInset = 0.012;
+    double width = 1.0;
+    double height = 1.0;
+    std::array<double, 4> weights{{1.0, 1.0, 1.0, 1.0}};
+    switch (preset) {
+        case ProceduralPreset::Pine:
+            width = 1.35; height = 1.50; weights = {{1.0, 1.25, 0.7, 0.9}};
+            break;
+        case ProceduralPreset::Birch:
+            width = 1.00; height = 1.00; weights = {{1.0, 0.8, 1.2, 0.9}};
+            break;
+        case ProceduralPreset::Maple:
+            width = 1.50; height = 1.35; weights = {{1.1, 0.9, 0.8, 1.2}};
+            break;
+        case ProceduralPreset::Bush:
+            width = 1.10; height = 0.95; weights = {{1.2, 0.8, 1.0, 0.7}};
+            break;
+        case ProceduralPreset::Grass:
+            width = 0.42; height = 0.78; weights = {{1.3, 0.7, 1.0, 0.9}};
+            break;
+        case ProceduralPreset::Broadleaf:
+            return std::nullopt;
+    }
+    const std::string prefix = std::string(name) + "_";
+    atlas.regions.push_back(AtlasRegion(prefix + "a", 0.0, 0.0, 0.5, 0.5, width, height, weights[0]));
+    atlas.regions.push_back(AtlasRegion(prefix + "b", 0.5, 0.0, 1.0, 0.5, width, height, weights[1]));
+    atlas.regions.push_back(AtlasRegion(prefix + "c", 0.0, 0.5, 0.5, 1.0, width, height, weights[2]));
+    atlas.regions.push_back(AtlasRegion(prefix + "d", 0.5, 0.5, 1.0, 1.0, width, height, weights[3]));
+    return atlas;
 }
 
 ProceduralGroup Group(ProceduralGroupKind kind, std::string id, std::string parent) {
@@ -122,21 +196,38 @@ ProceduralGroup MakeFoliage(std::string id, std::string parent, double countMin,
     foliage.windStart = 0.62;
     foliage.windEnd = 1.0;
     foliage.material = "foliage";
+    foliage.preserveAspect = true;
+    foliage.randomRotation = true;
+    foliage.horizontalMirror = true;
+    foliage.surfaceAlignment = 0.85;
+    foliage.cardOrientation = 0.0;
+    foliage.attachmentPivotU = 0.5;
+    foliage.attachmentPivotV = 1.0;
+    foliage.overrideAtlasPivot = false;
+    foliage.arrangement = FoliageArrangement::Random;
+    foliage.tipClustering = 0.15;
+    foliage.radialSpread = 0.15;
+    foliage.spacingJitter = 0.20;
+    foliage.upwardBias = 0.25;
+    foliage.gravity = 0.10;
     return foliage;
 }
 
-ProceduralGroup MakeRoots() {
+ProceduralGroup MakeRoots(double lengthMin = 0.9, double lengthMax = 1.8,
+                          double baseRadius = 0.11, double tipRadius = 0.02,
+                          double countMin = 3.0, double countMax = 5.0,
+                          uint32_t radialResolution = 5, uint32_t longitudinalResolution = 2) {
     auto roots = Group(ProceduralGroupKind::Root, "roots", "tree");
-    roots.length = {0.9, 1.8};
-    roots.baseRadius = 0.11;
-    roots.tipRadius = 0.02;
+    roots.length = {lengthMin, lengthMax};
+    roots.baseRadius = baseRadius;
+    roots.tipRadius = tipRadius;
     roots.taper = 0.7;
-    roots.radialResolution = 5;
-    roots.longitudinalResolution = 2;
+    roots.radialResolution = radialResolution;
+    roots.longitudinalResolution = longitudinalResolution;
     roots.curvature = 0.25;
     roots.directionalNoise = 0.25;
     roots.gravity = 0.35;
-    roots.count = {3.0, 5.0};
+    roots.count = {countMin, countMax};
     roots.attachStart = 0.0;
     roots.attachEnd = 1.0;
     roots.azimuth = {0.0, 360.0};
@@ -173,6 +264,8 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
     definition.groups.push_back(Group(ProceduralGroupKind::Tree, "tree", ""));
     definition.windStiffness = 1.0f;
     definition.castShadows = true;
+    const std::string atlasPath = preset == ProceduralPreset::Broadleaf
+        ? std::string{} : AtlasPath(textureDirectory, name);
 
     switch (preset) {
         case ProceduralPreset::Pine: {
@@ -180,16 +273,55 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
                                     Foliage(textureDirectory, name, {0.22f, 0.44f, 0.22f, 1.0f})};
             definition.windStiffness = 1.25f;
             definition.collision = TrunkCapsule{0.28, 12.0};
-            SetCommonLodAndBudget(definition, 3, 6000);
-            definition.groups.push_back(MakeTrunk(11.5, 0.28, 0.055, 0.18, 0.22));
-            definition.groups.push_back(MakeRoots());
-            definition.groups.push_back(MakeBranches("branches", "trunk", 14, 18, 0.18, 0.94, 2.0, 3.8,
-                                                     0.055, 0.014, 62, 96, 0.16, 0.26, 0.30, 0.62));
-            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.35, 1.0, 0.7, 1.3,
-                                                     0.018, 0.006, 40, 72, 0.1, 0.12, 0.52, 0.80,
+            SetCommonLodAndBudget(definition, 3, 2000);
+            definition.groups.push_back(MakeTrunk(11.5, 0.26, 0.045, 0.12, 0.18));
+            definition.groups.push_back(MakeRoots(0.7, 1.3, 0.08, 0.02, 3, 4, 5, 2));
+            definition.groups.push_back(MakeBranches("branches", "trunk", 6, 7, 0.18, 0.56, 2.8, 3.6,
+                                                     0.052, 0.013, 74, 98, 0.12, 0.24, 0.30, 0.62));
+            definition.groups.push_back(MakeBranches("branches_upper", "trunk", 6, 7, 0.56, 0.94, 1.5, 2.5,
+                                                     0.040, 0.009, 56, 84, 0.12, 0.20, 0.30, 0.62));
+            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.35, 1.0, 0.65, 1.10,
+                                                     0.016, 0.004, 38, 68, 0.1, 0.12, 0.52, 0.80,
                                                      ProceduralGroupKind::Twig));
-            definition.groups.push_back(MakeFoliage("needles", "twigs", 3, 4, 0.25, 1.0, 2.0, 1.45, 1.0));
-            definition.groups.push_back(MakeFoliage("crown", "trunk", 5, 7, 0.66, 1.0, 2.4, 2.0, 1.0));
+            definition.groups.push_back(MakeBranches("twigs_upper", "branches_upper", 2, 3, 0.35, 1.0, 0.50, 0.90,
+                                                     0.013, 0.003, 36, 64, 0.1, 0.10, 0.52, 0.80,
+                                                     ProceduralGroupKind::Twig));
+            auto needles = MakeFoliage("needles", "twigs", 2, 3, 0.25, 1.0, 1.15, 1.35, 1.0);
+            needles.foliageAtlas = atlasPath;
+            needles.cardMode = FoliageCardMode::CrossedCards;
+            needles.bendAmount = 0.18;
+            needles.foldAngle = 35.0;
+            needles.surfaceAlignment = 0.78;
+            needles.arrangement = FoliageArrangement::Spiral;
+            needles.tipClustering = 0.55;
+            needles.radialSpread = 0.18;
+            needles.spacingJitter = 0.30;
+            needles.upwardBias = 0.28;
+            needles.gravity = 0.16;
+            definition.groups.push_back(needles);
+            auto upperNeedles = MakeFoliage("needles_upper", "twigs_upper", 2, 3, 0.25, 1.0, 1.00, 1.25, 1.0);
+            upperNeedles.foliageAtlas = atlasPath;
+            upperNeedles.cardMode = FoliageCardMode::CrossedCards;
+            upperNeedles.bendAmount = 0.18;
+            upperNeedles.surfaceAlignment = 0.78;
+            upperNeedles.arrangement = FoliageArrangement::Spiral;
+            upperNeedles.tipClustering = 0.55;
+            upperNeedles.radialSpread = 0.16;
+            upperNeedles.spacingJitter = 0.30;
+            upperNeedles.upwardBias = 0.28;
+            upperNeedles.gravity = 0.14;
+            definition.groups.push_back(upperNeedles);
+            auto crown = MakeFoliage("crown", "trunk", 3, 4, 0.84, 1.0, 1.20, 1.15, 1.0);
+            crown.foliageAtlas = atlasPath;
+            crown.cardMode = FoliageCardMode::BentCard;
+            crown.cardSegments = 2;
+            crown.bendAmount = 0.24;
+            crown.arrangement = FoliageArrangement::Random;
+            crown.tipClustering = 0.35;
+            crown.radialSpread = 0.16;
+            crown.upwardBias = 0.34;
+            crown.gravity = 0.12;
+            definition.groups.push_back(crown);
             break;
         }
         case ProceduralPreset::Birch: {
@@ -197,16 +329,38 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
                                     Foliage(textureDirectory, name, {0.38f, 0.57f, 0.22f, 1.0f})};
             definition.windStiffness = 0.85f;
             definition.collision = TrunkCapsule{0.16, 9.5};
-            SetCommonLodAndBudget(definition, 3, 8000);
-            definition.groups.push_back(MakeTrunk(9.5, 0.16, 0.04, 0.42, 0.30));
-            definition.groups.push_back(MakeRoots());
-            definition.groups.push_back(MakeBranches("branches", "trunk", 8, 12, 0.28, 0.94, 1.6, 3.0,
-                                                     0.035, 0.009, 38, 70, 0.24, 0.28, 0.30, 0.60));
-            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.3, 1.0, 0.6, 1.1,
-                                                     0.012, 0.004, 35, 65, 0.12, 0.16, 0.52, 0.80,
+            SetCommonLodAndBudget(definition, 3, 1500);
+            definition.groups.push_back(MakeTrunk(9.5, 0.16, 0.035, 0.16, 0.20));
+            definition.groups.push_back(MakeRoots(0.55, 1.1, 0.06, 0.015, 3, 4, 4, 2));
+            definition.groups.push_back(MakeBranches("branches", "trunk", 8, 10, 0.28, 0.92, 1.5, 2.7,
+                                                     0.032, 0.008, 30, 58, 0.16, 0.18, 0.30, 0.60));
+            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.3, 1.0, 0.5, 0.95,
+                                                     0.011, 0.003, 32, 58, 0.10, 0.10, 0.52, 0.80,
                                                      ProceduralGroupKind::Twig));
-            definition.groups.push_back(MakeFoliage("leaves", "twigs", 3, 5, 0.25, 1.0, 1.35, 1.15, 1.0));
-            definition.groups.push_back(MakeFoliage("crown", "trunk", 5, 7, 0.62, 1.0, 1.45, 1.25, 1.0));
+            auto leaves = MakeFoliage("leaves", "twigs", 3, 4, 0.30, 1.0, 0.90, 0.90, 1.0);
+            leaves.foliageAtlas = atlasPath;
+            leaves.cardMode = FoliageCardMode::BentCard;
+            leaves.cardSegments = 2;
+            leaves.bendAmount = 0.22;
+            leaves.arrangement = FoliageArrangement::Alternating;
+            leaves.tipClustering = 0.30;
+            leaves.spacingJitter = 0.45;
+            leaves.radialSpread = 0.15;
+            leaves.upwardBias = 0.28;
+            leaves.gravity = 0.18;
+            definition.groups.push_back(leaves);
+            auto crown = MakeFoliage("crown", "trunk", 4, 5, 0.58, 1.0, 0.95, 0.95, 1.0);
+            crown.foliageAtlas = atlasPath;
+            crown.cardMode = FoliageCardMode::BentCard;
+            crown.cardSegments = 2;
+            crown.bendAmount = 0.25;
+            crown.arrangement = FoliageArrangement::Random;
+            crown.spacingJitter = 0.35;
+            crown.tipClustering = 0.45;
+            crown.radialSpread = 0.18;
+            crown.upwardBias = 0.30;
+            crown.gravity = 0.16;
+            definition.groups.push_back(crown);
             break;
         }
         case ProceduralPreset::Maple: {
@@ -214,16 +368,34 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
                                     Foliage(textureDirectory, name, {0.38f, 0.51f, 0.20f, 1.0f})};
             definition.windStiffness = 0.90f;
             definition.collision = TrunkCapsule{0.25, 8.5};
-            SetCommonLodAndBudget(definition, 3, 9000);
-            definition.groups.push_back(MakeTrunk(8.5, 0.25, 0.06, 0.32, 0.25));
-            definition.groups.push_back(MakeRoots());
-            definition.groups.push_back(MakeBranches("branches", "trunk", 10, 14, 0.24, 0.92, 2.0, 3.5,
-                                                     0.05, 0.013, 36, 68, 0.22, 0.24, 0.30, 0.60));
-            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.3, 1.0, 0.8, 1.3,
-                                                     0.016, 0.005, 35, 65, 0.12, 0.14, 0.52, 0.82,
+            SetCommonLodAndBudget(definition, 3, 2000);
+            definition.groups.push_back(MakeTrunk(8.5, 0.24, 0.055, 0.20, 0.20));
+            definition.groups.push_back(MakeRoots(0.7, 1.4, 0.08, 0.02, 3, 4, 5, 2));
+            definition.groups.push_back(MakeBranches("branches", "trunk", 10, 12, 0.24, 0.90, 2.2, 3.9,
+                                                     0.048, 0.012, 45, 76, 0.22, 0.22, 0.30, 0.60));
+            definition.groups.push_back(MakeBranches("twigs", "branches", 2, 3, 0.25, 1.0, 0.7, 1.2,
+                                                     0.015, 0.004, 35, 62, 0.12, 0.14, 0.52, 0.82,
                                                      ProceduralGroupKind::Twig));
-            definition.groups.push_back(MakeFoliage("leaves", "twigs", 3, 4, 0.2, 1.0, 1.65, 1.35, 1.0));
-            definition.groups.push_back(MakeFoliage("crown", "trunk", 4, 6, 0.60, 1.0, 1.75, 1.45, 1.0));
+            auto leaves = MakeFoliage("leaves", "twigs", 3, 4, 0.20, 1.0, 1.35, 1.20, 1.0);
+            leaves.foliageAtlas = atlasPath;
+            leaves.cardMode = FoliageCardMode::CrossedCards;
+            leaves.arrangement = FoliageArrangement::Spiral;
+            leaves.tipClustering = 0.35;
+            leaves.radialSpread = 0.22;
+            leaves.spacingJitter = 0.25;
+            leaves.upwardBias = 0.26;
+            leaves.gravity = 0.16;
+            definition.groups.push_back(leaves);
+            auto crown = MakeFoliage("crown", "trunk", 5, 7, 0.55, 1.0, 1.50, 1.35, 1.0);
+            crown.foliageAtlas = atlasPath;
+            crown.cardMode = FoliageCardMode::CrossedCards;
+            crown.arrangement = FoliageArrangement::Random;
+            crown.tipClustering = 0.35;
+            crown.radialSpread = 0.25;
+            crown.spacingJitter = 0.30;
+            crown.upwardBias = 0.30;
+            crown.gravity = 0.14;
+            definition.groups.push_back(crown);
             break;
         }
         case ProceduralPreset::Broadleaf: {
@@ -248,13 +420,36 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
                                     Foliage(textureDirectory, name, {0.30f, 0.48f, 0.20f, 1.0f})};
             definition.windStiffness = 0.75f;
             definition.castShadows = false;
-            SetCommonLodAndBudget(definition, 2, 6000);
-            definition.groups.push_back(MakeTrunk(0.8, 0.045, 0.015, 0.15, 0.1));
-            definition.groups.push_back(MakeRoots());
-            definition.groups.push_back(MakeBranches("branches", "trunk", 5, 8, 0.0, 0.75, 0.8, 1.35,
-                                                     0.025, 0.008, 35, 68, 0.18, 0.18, 0.32, 0.62));
-            definition.groups.push_back(MakeFoliage("leaves", "branches", 3, 5, 0.2, 1.0, 1.25, 1.05, 1.0));
-            definition.groups.push_back(MakeFoliage("crown", "trunk", 4, 6, 0.35, 1.0, 1.35, 1.15, 1.0));
+            SetCommonLodAndBudget(definition, 2, 400);
+            auto trunk = MakeTrunk(0.78, 0.045, 0.015, 0.10, 0.08);
+            trunk.radialResolution = 5;
+            trunk.longitudinalResolution = 2;
+            definition.groups.push_back(trunk);
+            definition.groups.push_back(MakeRoots(0.18, 0.38, 0.022, 0.006, 2, 3, 4, 2));
+            definition.groups.push_back(MakeBranches("branches", "trunk", 4, 5, 0.08, 0.72, 0.45, 0.85,
+                                                     0.022, 0.006, 38, 68, 0.16, 0.12, 0.32, 0.62));
+            auto leaves = MakeFoliage("leaves", "branches", 3, 4, 0.15, 1.0, 0.75, 0.65, 1.0);
+            leaves.foliageAtlas = atlasPath;
+            leaves.cardMode = FoliageCardMode::CrossedCards;
+            leaves.arrangement = FoliageArrangement::Spiral;
+            leaves.tipClustering = 0.35;
+            leaves.radialSpread = 0.20;
+            leaves.spacingJitter = 0.30;
+            leaves.upwardBias = 0.35;
+            leaves.gravity = 0.18;
+            definition.groups.push_back(leaves);
+            auto crown = MakeFoliage("crown", "trunk", 4, 5, 0.35, 0.85, 0.85, 0.75, 1.0);
+            crown.foliageAtlas = atlasPath;
+            crown.cardMode = FoliageCardMode::BentCard;
+            crown.cardSegments = 2;
+            crown.bendAmount = 0.30;
+            crown.arrangement = FoliageArrangement::Random;
+            crown.tipClustering = 0.35;
+            crown.radialSpread = 0.20;
+            crown.spacingJitter = 0.25;
+            crown.upwardBias = 0.35;
+            crown.gravity = 0.16;
+            definition.groups.push_back(crown);
             break;
         }
         case ProceduralPreset::Grass: {
@@ -262,9 +457,26 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset, std::stri
                                     Foliage(textureDirectory, name, {0.38f, 0.55f, 0.20f, 1.0f})};
             definition.windStiffness = 0.65f;
             definition.castShadows = false;
-            SetCommonLodAndBudget(definition, 2, 2000);
-            definition.groups.push_back(MakeTrunk(0.45, 0.014, 0.005, 0.08, 0.05));
-            definition.groups.push_back(MakeFoliage("blades", "trunk", 8, 12, 0.1, 1.0, 0.62, 0.78, 1.0));
+            SetCommonLodAndBudget(definition, 2, 32);
+            auto trunk = MakeTrunk(0.45, 0.014, 0.005, 0.08, 0.05);
+            trunk.radialResolution = 3;
+            trunk.longitudinalResolution = 1;
+            definition.groups.push_back(trunk);
+            auto blades = MakeFoliage("blades", "trunk", 3, 4, 0.1, 1.0, 0.22, 0.78, 1.0);
+            blades.foliageAtlas = atlasPath;
+            blades.cardMode = FoliageCardMode::FoldedCard;
+            blades.cardSegments = 1;
+            blades.bendAmount = 0.35;
+            blades.foldAngle = 38.0;
+            blades.preserveAspect = false;
+            blades.surfaceAlignment = 0.5;
+            blades.arrangement = FoliageArrangement::TipClusters;
+            blades.tipClustering = 0.6;
+            blades.radialSpread = 0.8;
+            blades.spacingJitter = 0.4;
+            blades.upwardBias = 0.65;
+            blades.gravity = 0.12;
+            definition.groups.push_back(blades);
             break;
         }
     }
@@ -449,6 +661,28 @@ std::vector<uint8_t> MakeFoliageTexture(ProceduralPreset preset, glm::vec4 baseC
     return pixels;
 }
 
+std::vector<uint8_t> MakeFoliageAtlasTexture(ProceduralPreset preset, glm::vec4 baseColor, uint32_t seed) {
+    constexpr int cellSize = 128;
+    constexpr int width = 256;
+    constexpr int height = 256;
+    std::vector<uint8_t> pixels(static_cast<std::size_t>(width * height * 4), 0);
+    for (int quadrant = 0; quadrant < 4; ++quadrant) {
+        const std::vector<uint8_t> cell = MakeFoliageTexture(
+            preset, baseColor, seed + static_cast<uint32_t>(quadrant) * 7919u + 17u);
+        const int offsetX = (quadrant % 2) * cellSize;
+        const int offsetY = (quadrant / 2) * cellSize;
+        for (int y = 0; y < cellSize; ++y) {
+            const std::size_t source = static_cast<std::size_t>(y * cellSize) * 4u;
+            const std::size_t target = (static_cast<std::size_t>(offsetY + y) * width +
+                                        static_cast<std::size_t>(offsetX)) * 4u;
+            std::copy(cell.begin() + static_cast<std::ptrdiff_t>(source),
+                      cell.begin() + static_cast<std::ptrdiff_t>(source + cellSize * 4u),
+                      pixels.begin() + static_cast<std::ptrdiff_t>(target));
+        }
+    }
+    return pixels;
+}
+
 } // namespace
 
 bool WritePresetPlaceholderTextures(ProceduralPreset preset, std::string_view textureDirectory,
@@ -459,28 +693,43 @@ bool WritePresetPlaceholderTextures(ProceduralPreset preset, std::string_view te
     }
     const ProceduralTreeDefinition definition = MakeProceduralPreset(preset, textureDirectory);
     auto& vfs = VirtualFileSystem::Get();
+    std::string foliageTexture;
+    for (const auto& material : definition.materials) {
+        if (material.id == "foliage") foliageTexture = material.baseColorTexture;
+    }
+    const auto atlas = MakePresetFoliageAtlas(preset, foliageTexture);
     for (const auto& material : definition.materials) {
         if (material.baseColorTexture.empty()) continue;
-        if (vfs.Exists(material.baseColorTexture)) continue;
-        const bool foliage = material.id == "foliage" || material.alphaMasked || material.doubleSided;
-        const uint32_t seed = static_cast<uint32_t>(preset) * 7919u + (foliage ? 104729u : 1299709u);
-        const std::vector<uint8_t> pixels = foliage ? MakeFoliageTexture(preset, material.baseColor, seed)
-                                                     : MakeBarkTexture(material.baseColor, seed);
-        const int width = foliage ? 128 : 64;
-        const int height = width;
-        std::vector<unsigned char> png;
-        const auto writeCallback = [](void* context, void* data, int size) {
-            auto* output = static_cast<std::vector<unsigned char>*>(context);
-            const auto* bytes = static_cast<const unsigned char*>(data);
-            output->insert(output->end(), bytes, bytes + size);
-        };
-        if (!stbi_write_png_to_func(writeCallback, &png, width, height, 4, pixels.data(), width * 4)) {
-            if (error) *error = "failed to encode preset texture: " + material.baseColorTexture;
-            return false;
+        if (!vfs.Exists(material.baseColorTexture)) {
+            const bool foliage = material.id == "foliage" || material.alphaMasked || material.doubleSided;
+            const uint32_t seed = static_cast<uint32_t>(preset) * 7919u + (foliage ? 104729u : 1299709u);
+            const bool atlasTexture = foliage && atlas.has_value();
+            const std::vector<uint8_t> pixels = foliage
+                ? (atlasTexture ? MakeFoliageAtlasTexture(preset, material.baseColor, seed)
+                                : MakeFoliageTexture(preset, material.baseColor, seed))
+                : MakeBarkTexture(material.baseColor, seed);
+            const int width = foliage ? (atlasTexture ? 256 : 128) : 64;
+            const int height = width;
+            std::vector<unsigned char> png;
+            const auto writeCallback = [](void* context, void* data, int size) {
+                auto* output = static_cast<std::vector<unsigned char>*>(context);
+                const auto* bytes = static_cast<const unsigned char*>(data);
+                output->insert(output->end(), bytes, bytes + size);
+            };
+            if (!stbi_write_png_to_func(writeCallback, &png, width, height, 4, pixels.data(), width * 4)) {
+                if (error) *error = "failed to encode preset texture: " + material.baseColorTexture;
+                return false;
+            }
+            if (!vfs.WriteFile(material.baseColorTexture, png.data(), png.size())) {
+                if (error) *error = "failed to write preset texture: " + material.baseColorTexture;
+                return false;
+            }
         }
-        if (!vfs.WriteFile(material.baseColorTexture, png.data(), png.size())) {
-            if (error) *error = "failed to write preset texture: " + material.baseColorTexture;
-            return false;
+    }
+    if (atlas) {
+        const std::string atlasPath = AtlasPath(textureDirectory, ProceduralPresetName(preset));
+        if (!vfs.Exists(atlasPath)) {
+            if (!atlas->Save(atlasPath, error)) return false;
         }
     }
     return true;

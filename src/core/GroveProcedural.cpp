@@ -19,6 +19,9 @@ using OrderedJson = nlohmann::ordered_json;
 
 constexpr std::array<const char*, 7> GroupKinds{"tree", "trunk", "branch", "twig", "foliage", "mesh", "root"};
 constexpr std::array<const char*, 4> Pivots{"origin", "base", "center", "tip"};
+constexpr std::array<const char*, 5> CardModes{"single_quad", "bent_card", "crossed_cards",
+                                               "triple_crossed_cards", "folded_card"};
+constexpr std::array<const char*, 4> Arrangements{"random", "alternating", "spiral", "tip_clusters"};
 
 bool Finite(double value) { return std::isfinite(value); }
 
@@ -202,7 +205,11 @@ bool ParseGroup(const Json& value, const std::string& path, ProceduralGroup& gro
              "radial_resolution", "longitudinal_resolution", "curvature", "directional_noise", "gravity",
              "count", "attach_start", "attach_end", "growth_curve", "branch_angle", "azimuth",
              "scale_variation", "orientation_variation", "foliage_density", "card_width", "card_height",
-             "wind_start", "wind_end", "material", "mesh_assets", "pivot", "attachment_offset", "attachment_rotation"},
+             "wind_start", "wind_end", "material", "mesh_assets", "pivot", "attachment_offset", "attachment_rotation",
+             "foliage_atlas", "card_mode", "bend_amount", "fold_angle", "card_segments", "preserve_aspect",
+             "random_rotation", "horizontal_mirror", "surface_alignment", "card_orientation",
+             "attachment_pivot", "override_atlas_pivot", "arrangement", "tip_clustering", "radial_spread",
+             "spacing_jitter", "upward_bias"},
             {"id", "kind"}, error)) return false;
     if (!ReadString(value["id"], path + ".id", group.id, error)) return false;
     std::string kind;
@@ -256,6 +263,54 @@ bool ParseGroup(const Json& value, const std::string& path, ProceduralGroup& gro
         !ReadNumber(*it, path + ".card_width", group.cardWidth, error)) return false;
     if (const auto it = value.find("card_height"); it != value.end() &&
         !ReadNumber(*it, path + ".card_height", group.cardHeight, error)) return false;
+    if (const auto it = value.find("foliage_atlas"); it != value.end() &&
+        !ReadString(*it, path + ".foliage_atlas", group.foliageAtlas, error)) return false;
+    if (const auto it = value.find("card_mode"); it != value.end()) {
+        std::string modeName;
+        if (!ReadString(*it, path + ".card_mode", modeName, error)) return false;
+        const auto parsedMode = ParseFoliageCardMode(modeName);
+        if (!parsedMode) return Fail(error, path + ".card_mode", "unknown card mode '" + modeName + "'");
+        group.cardMode = *parsedMode;
+    }
+    if (const auto it = value.find("bend_amount"); it != value.end() &&
+        !ReadNumber(*it, path + ".bend_amount", group.bendAmount, error)) return false;
+    if (const auto it = value.find("fold_angle"); it != value.end() &&
+        !ReadNumber(*it, path + ".fold_angle", group.foldAngle, error)) return false;
+    if (const auto it = value.find("card_segments"); it != value.end() &&
+        !ReadUint(*it, path + ".card_segments", group.cardSegments, error)) return false;
+    if (const auto it = value.find("preserve_aspect"); it != value.end() &&
+        !ReadBool(*it, path + ".preserve_aspect", group.preserveAspect, error)) return false;
+    if (const auto it = value.find("random_rotation"); it != value.end() &&
+        !ReadBool(*it, path + ".random_rotation", group.randomRotation, error)) return false;
+    if (const auto it = value.find("horizontal_mirror"); it != value.end() &&
+        !ReadBool(*it, path + ".horizontal_mirror", group.horizontalMirror, error)) return false;
+    if (const auto it = value.find("surface_alignment"); it != value.end() &&
+        !ReadNumber(*it, path + ".surface_alignment", group.surfaceAlignment, error)) return false;
+    if (const auto it = value.find("card_orientation"); it != value.end() &&
+        !ReadNumber(*it, path + ".card_orientation", group.cardOrientation, error)) return false;
+    if (const auto it = value.find("attachment_pivot"); it != value.end()) {
+        if (!it->is_array() || it->size() != 2) return Fail(error, path + ".attachment_pivot", "expected [u, v]");
+        if (!ReadNumber((*it)[0], path + ".attachment_pivot[0]", group.attachmentPivotU, error) ||
+            !ReadNumber((*it)[1], path + ".attachment_pivot[1]", group.attachmentPivotV, error)) return false;
+    }
+    if (const auto it = value.find("override_atlas_pivot"); it != value.end() &&
+        !ReadBool(*it, path + ".override_atlas_pivot", group.overrideAtlasPivot, error)) return false;
+    if (const auto it = value.find("arrangement"); it != value.end()) {
+        std::string arrangementName;
+        if (!ReadString(*it, path + ".arrangement", arrangementName, error)) return false;
+        const auto parsedArrangement = ParseFoliageArrangement(arrangementName);
+        if (!parsedArrangement)
+            return Fail(error, path + ".arrangement", "unknown arrangement '" + arrangementName + "'");
+        group.arrangement = *parsedArrangement;
+    }
+    if (const auto it = value.find("tip_clustering"); it != value.end() &&
+        !ReadNumber(*it, path + ".tip_clustering", group.tipClustering, error)) return false;
+    if (const auto it = value.find("radial_spread"); it != value.end() &&
+        !ReadNumber(*it, path + ".radial_spread", group.radialSpread, error)) return false;
+    if (const auto it = value.find("spacing_jitter"); it != value.end() &&
+        !ReadNumber(*it, path + ".spacing_jitter", group.spacingJitter, error)) return false;
+    if (const auto it = value.find("upward_bias"); it != value.end() &&
+        !ReadNumber(*it, path + ".upward_bias", group.upwardBias, error)) return false;
     if (const auto it = value.find("wind_start"); it != value.end() &&
         !ReadNumber(*it, path + ".wind_start", group.windStart, error)) return false;
     if (const auto it = value.find("wind_end"); it != value.end() &&
@@ -421,9 +476,33 @@ bool ValidateGroup(const ProceduralGroup& group, std::size_t index, const std::s
     if (!pivotKnown) return Fail(error, path + ".pivot", "expected origin, base, center or tip");
     if (!Finite3(group.attachmentOffset) || !Finite3(group.attachmentRotation))
         return Fail(error, path + ".attachment_rotation", "attachment transform must be finite");
-    if (group.kind == ProceduralGroupKind::Foliage && IsLeafAttachment(group.kind)) {
-        // Foliage cards use a single double-sided quad per instance.
-    }
+    if (!group.foliageAtlas.empty() && group.kind != ProceduralGroupKind::Foliage)
+        return Fail(error, path + ".foliage_atlas", "only foliage groups may reference a foliage atlas");
+    if (!group.foliageAtlas.empty() &&
+        !LooksLikeProjectFile(group.foliageAtlas, {".groveatlas.json"}))
+        return Fail(error, path + ".foliage_atlas", "expected a project-relative .groveatlas.json path");
+    if (!Finite(group.bendAmount) || group.bendAmount < 0.0 || group.bendAmount > 1.0)
+        return Fail(error, path + ".bend_amount", "expected a value in [0, 1]");
+    if (!Finite(group.foldAngle) || group.foldAngle < 0.0 || group.foldAngle > 180.0)
+        return Fail(error, path + ".fold_angle", "expected a value in [0, 180] degrees");
+    if (group.cardSegments < 1 || group.cardSegments > MaxProceduralCardSegments)
+        return Fail(error, path + ".card_segments", "expected an integer in [1, 8]");
+    if (!Finite(group.surfaceAlignment) || group.surfaceAlignment < 0.0 || group.surfaceAlignment > 1.0)
+        return Fail(error, path + ".surface_alignment", "expected a value in [0, 1]");
+    if (!Finite(group.cardOrientation) || group.cardOrientation < -180.0 || group.cardOrientation > 180.0)
+        return Fail(error, path + ".card_orientation", "expected a value in [-180, 180] degrees");
+    if (!Finite(group.attachmentPivotU) || group.attachmentPivotU < 0.0 || group.attachmentPivotU > 1.0 ||
+        !Finite(group.attachmentPivotV) || group.attachmentPivotV < 0.0 || group.attachmentPivotV > 1.0)
+        return Fail(error, path + ".attachment_pivot", "attachment pivot must stay within [0, 1]");
+    if (!Finite(group.tipClustering) || group.tipClustering < 0.0 || group.tipClustering > 1.0)
+        return Fail(error, path + ".tip_clustering", "expected a value in [0, 1]");
+    if (!Finite(group.radialSpread) || group.radialSpread < 0.0 || group.radialSpread > 2.0)
+        return Fail(error, path + ".radial_spread", "expected a value in [0, 2]");
+    if (!Finite(group.spacingJitter) || group.spacingJitter < 0.0 || group.spacingJitter > 1.0)
+        return Fail(error, path + ".spacing_jitter", "expected a value in [0, 1]");
+    if (!Finite(group.upwardBias) || group.upwardBias < 0.0 || group.upwardBias > 1.0)
+        return Fail(error, path + ".upward_bias", "expected a value in [0, 1]");
+    (void)IsLeafAttachment(group.kind);
     return true;
 }
 
@@ -628,6 +707,23 @@ OrderedJson GroupJson(const ProceduralGroup& group) {
         {"foliage_density", group.foliageDensity},
         {"card_width", group.cardWidth},
         {"card_height", group.cardHeight},
+        {"foliage_atlas", group.foliageAtlas},
+        {"card_mode", std::string(FoliageCardModeName(group.cardMode))},
+        {"bend_amount", group.bendAmount},
+        {"fold_angle", group.foldAngle},
+        {"card_segments", group.cardSegments},
+        {"preserve_aspect", group.preserveAspect},
+        {"random_rotation", group.randomRotation},
+        {"horizontal_mirror", group.horizontalMirror},
+        {"surface_alignment", group.surfaceAlignment},
+        {"card_orientation", group.cardOrientation},
+        {"attachment_pivot", OrderedJson::array({group.attachmentPivotU, group.attachmentPivotV})},
+        {"override_atlas_pivot", group.overrideAtlasPivot},
+        {"arrangement", std::string(FoliageArrangementName(group.arrangement))},
+        {"tip_clustering", group.tipClustering},
+        {"radial_spread", group.radialSpread},
+        {"spacing_jitter", group.spacingJitter},
+        {"upward_bias", group.upwardBias},
         {"wind_start", group.windStart},
         {"wind_end", group.windEnd},
         {"material", group.material},
@@ -659,6 +755,77 @@ std::optional<ProceduralGroupKind> ParseProceduralGroupKind(std::string_view nam
         if (name == GroupKinds[i]) return static_cast<ProceduralGroupKind>(i);
     }
     return std::nullopt;
+}
+
+std::string_view FoliageCardModeName(FoliageCardMode mode) {
+    return CardModes[static_cast<std::size_t>(mode)];
+}
+
+std::optional<FoliageCardMode> ParseFoliageCardMode(std::string_view name) {
+    for (std::size_t i = 0; i < CardModes.size(); ++i) {
+        if (name == CardModes[i]) return static_cast<FoliageCardMode>(i);
+    }
+    return std::nullopt;
+}
+
+std::string_view FoliageArrangementName(FoliageArrangement arrangement) {
+    return Arrangements[static_cast<std::size_t>(arrangement)];
+}
+
+std::optional<FoliageArrangement> ParseFoliageArrangement(std::string_view name) {
+    for (std::size_t i = 0; i < Arrangements.size(); ++i) {
+        if (name == Arrangements[i]) return static_cast<FoliageArrangement>(i);
+    }
+    return std::nullopt;
+}
+
+namespace {
+FoliageCardMode EffectiveFoliageCardMode(FoliageCardMode mode, uint32_t lod) {
+    switch (mode) {
+        case FoliageCardMode::TripleCrossedCards:
+            if (lod == 0) return FoliageCardMode::TripleCrossedCards;
+            if (lod == 1) return FoliageCardMode::CrossedCards;
+            return FoliageCardMode::SingleQuad;
+        case FoliageCardMode::CrossedCards:
+            return lod >= 2 ? FoliageCardMode::SingleQuad : FoliageCardMode::CrossedCards;
+        default:
+            return mode;
+    }
+}
+} // namespace
+
+uint32_t EffectiveFoliageCardSegments(FoliageCardMode mode, uint32_t segments, uint32_t lod) {
+    segments = std::clamp(segments, 1u, MaxProceduralCardSegments);
+    if (mode == FoliageCardMode::BentCard || mode == FoliageCardMode::FoldedCard) {
+        return segments > lod ? std::max(1u, segments - lod) : 1u;
+    }
+    return 1u;
+}
+
+uint32_t FoliageCardTriangleCount(FoliageCardMode mode, uint32_t segments, uint32_t lod) {
+    const FoliageCardMode effective = EffectiveFoliageCardMode(mode, lod);
+    const uint32_t effectiveSegments = EffectiveFoliageCardSegments(mode, segments, lod);
+    switch (effective) {
+        case FoliageCardMode::SingleQuad: return 2;
+        case FoliageCardMode::BentCard: return 2 * effectiveSegments;
+        case FoliageCardMode::CrossedCards: return 4;
+        case FoliageCardMode::TripleCrossedCards: return 6;
+        case FoliageCardMode::FoldedCard: return 4 * effectiveSegments;
+    }
+    return 2;
+}
+
+uint32_t FoliageCardVertexCount(FoliageCardMode mode, uint32_t segments, uint32_t lod) {
+    const FoliageCardMode effective = EffectiveFoliageCardMode(mode, lod);
+    const uint32_t effectiveSegments = EffectiveFoliageCardSegments(mode, segments, lod);
+    switch (effective) {
+        case FoliageCardMode::SingleQuad: return 4;
+        case FoliageCardMode::BentCard: return 2 * (effectiveSegments + 1);
+        case FoliageCardMode::CrossedCards: return 8;
+        case FoliageCardMode::TripleCrossedCards: return 12;
+        case FoliageCardMode::FoldedCard: return 3 * (effectiveSegments + 1);
+    }
+    return 4;
 }
 
 DistributionCurve DistributionCurve::Linear(double start, double end) {
@@ -874,6 +1041,46 @@ std::optional<ProceduralPreset> ParseProceduralPreset(std::string_view name) {
     if (name == "bush") return ProceduralPreset::Bush;
     if (name == "grass") return ProceduralPreset::Grass;
     return std::nullopt;
+}
+
+bool ResolveProceduralFoliageMaterials(const ProceduralTreeDefinition& definition,
+                                       const std::vector<ProceduralMaterial>& sourceMaterials,
+                                       std::vector<ProceduralMaterial>& resolvedMaterials,
+                                       std::string* error) {
+    resolvedMaterials = sourceMaterials;
+    std::map<std::string, FoliageAtlas> atlases;
+    for (const auto& group : definition.groups) {
+        if (group.foliageAtlas.empty()) continue;
+        std::string resolveError;
+        const auto canonical = VirtualFileSystem::Get().CanonicalProjectReference(group.foliageAtlas, &resolveError);
+        const std::string key = canonical.empty() ? group.foliageAtlas : canonical;
+        auto found = atlases.find(key);
+        if (found == atlases.end()) {
+            auto loaded = LoadFoliageAtlas(group.foliageAtlas);
+            if (!loaded) {
+                if (error) *error = "foliage atlas '" + group.foliageAtlas + "': " + loaded.error;
+                return false;
+            }
+            found = atlases.emplace(key, std::move(*loaded.atlas)).first;
+        }
+        const FoliageAtlas& atlas = found->second;
+        bool materialFound = false;
+        for (auto& material : resolvedMaterials) {
+            if (material.id != group.material) continue;
+            materialFound = true;
+            material.baseColorTexture = atlas.texture;
+            material.alphaMasked = true;
+            material.alphaCutoff = atlas.alphaCutoff;
+            material.doubleSided = atlas.doubleSided;
+            break;
+        }
+        if (!materialFound) {
+            if (error) *error = "unknown material '" + group.material + "' referenced by foliage atlas group '" + group.id + "'";
+            return false;
+        }
+    }
+    if (error) error->clear();
+    return true;
 }
 
 } // namespace Crescendo::Grove

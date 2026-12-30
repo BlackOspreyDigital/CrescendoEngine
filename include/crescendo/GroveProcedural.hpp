@@ -1,6 +1,7 @@
 #pragma once
 
 #include <crescendo/Grove.hpp>
+#include <crescendo/GroveFoliageAtlas.hpp>
 
 #include <array>
 #include <cstddef>
@@ -30,6 +31,7 @@ inline constexpr uint32_t MaxProceduralBudgetVertices = 1'000'000;
 inline constexpr uint32_t MaxProceduralCount = 1024;
 inline constexpr uint32_t MaxProceduralResolution = 32;
 inline constexpr uint32_t MaxProceduralLongitudinalResolution = 64;
+inline constexpr uint32_t MaxProceduralCardSegments = 8;
 
 // Piecewise-linear editable distribution/taper curve in normalized [0, 1] space.
 // Points must have strictly increasing x, start at x=0, end at x=1, and finite y in [0, 1].
@@ -52,6 +54,31 @@ enum class ProceduralGroupKind {
 
 std::string_view ProceduralGroupKindName(ProceduralGroupKind kind);
 std::optional<ProceduralGroupKind> ParseProceduralGroupKind(std::string_view name);
+
+enum class FoliageCardMode {
+    SingleQuad,
+    BentCard,
+    CrossedCards,
+    TripleCrossedCards,
+    FoldedCard,
+};
+
+std::string_view FoliageCardModeName(FoliageCardMode mode);
+std::optional<FoliageCardMode> ParseFoliageCardMode(std::string_view name);
+
+enum class FoliageArrangement {
+    Random,
+    Alternating,
+    Spiral,
+    TipClusters,
+};
+
+std::string_view FoliageArrangementName(FoliageArrangement arrangement);
+std::optional<FoliageArrangement> ParseFoliageArrangement(std::string_view name);
+
+uint32_t EffectiveFoliageCardSegments(FoliageCardMode mode, uint32_t segments, uint32_t lod = 0);
+uint32_t FoliageCardTriangleCount(FoliageCardMode mode, uint32_t segments, uint32_t lod = 0);
+uint32_t FoliageCardVertexCount(FoliageCardMode mode, uint32_t segments, uint32_t lod = 0);
 
 struct ProceduralMaterial {
     std::string id = "bark";
@@ -96,6 +123,24 @@ struct ProceduralGroup {
     double foliageDensity = 1.0;
     double cardWidth = 1.0;
     double cardHeight = 1.0;
+    std::string foliageAtlas; // Optional project-relative .groveatlas.json reference.
+    FoliageCardMode cardMode = FoliageCardMode::SingleQuad;
+    double bendAmount = 0.25;
+    double foldAngle = 45.0;
+    uint32_t cardSegments = 2;
+    bool preserveAspect = false;
+    bool randomRotation = true;
+    bool horizontalMirror = false;
+    double surfaceAlignment = 1.0;
+    double cardOrientation = 0.0;
+    double attachmentPivotU = 0.5;
+    double attachmentPivotV = 1.0;
+    bool overrideAtlasPivot = false;
+    FoliageArrangement arrangement = FoliageArrangement::Random;
+    double tipClustering = 0.0;
+    double radialSpread = 0.0;
+    double spacingJitter = 0.0;
+    double upwardBias = 0.0;
 
     // Wind response sampled along the generated stem/card.
     double windStart = 0.0;
@@ -178,6 +223,15 @@ struct ProceduralGroupStats {
     uint32_t foliageCards = 0;
     std::size_t vertices = 0;
     std::size_t triangles = 0;
+    bool foliage = false;
+    bool stem = false;
+};
+
+struct ProceduralDebugMarker {
+    glm::vec3 position{0.0f};
+    glm::vec3 direction{0.0f, 0.0f, 1.0f};
+    uint8_t kind = 0; // 0 = attachment pivot, 1 = card normal.
+    std::string group;
 };
 
 struct ProceduralStats {
@@ -197,6 +251,8 @@ struct ProceduralLodData {
     std::vector<ProceduralMeshData> meshes;
     std::map<std::string, Bounds> groupBounds;
     std::map<std::string, ProceduralGroupStats> groupStats;
+    std::map<std::string, uint32_t> foliageRegionCards;
+    std::vector<ProceduralDebugMarker> debugMarkers; // CPU-only preview markers (capped).
     ProceduralStats stats;
 };
 
@@ -271,5 +327,12 @@ ProceduralTreeDefinition MakeProceduralPreset(ProceduralPreset preset,
 // Existing files are left untouched so artist replacements are never overwritten.
 bool WritePresetPlaceholderTextures(ProceduralPreset preset, std::string_view textureDirectory,
                                     std::string* error = nullptr);
+
+// Resolves referenced foliage atlases into the material set used by preview and
+// runtime compilation (shared textures, alpha-mask and two-sided state).
+bool ResolveProceduralFoliageMaterials(const ProceduralTreeDefinition& definition,
+                                       const std::vector<ProceduralMaterial>& sourceMaterials,
+                                       std::vector<ProceduralMaterial>& resolvedMaterials,
+                                       std::string* error = nullptr);
 
 } // namespace Crescendo::Grove

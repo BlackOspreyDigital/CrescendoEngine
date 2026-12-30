@@ -246,8 +246,11 @@ private:
     ProceduralLodData output;
     std::map<std::string, Bounds> groupBounds;
     std::map<std::string, ProceduralGroupStats> groupStats;
+    std::map<std::string, uint32_t> foliageRegionCards;
+    std::vector<ProceduralDebugMarker> debugMarkers;
     std::set<std::string> activeGroups;
     std::map<std::string, LoadedMeshSource> meshCache;
+    std::map<std::string, FoliageAtlas> foliageAtlasCache;
     std::string failure;
     std::vector<std::string> warnings;
     uint32_t generatedInstances = 0;
@@ -268,14 +271,34 @@ private:
         activeGroups.insert(group.id);
         auto& stats = groupStats[group.id];
         ++stats.instances;
+        stats.foliage = group.kind == ProceduralGroupKind::Foliage;
+        stats.stem = group.kind == ProceduralGroupKind::Trunk || group.kind == ProceduralGroupKind::Branch ||
+                     group.kind == ProceduralGroupKind::Twig || group.kind == ProceduralGroupKind::Root;
         if (foliageCard) {
             ++stats.foliageCards;
             ++generatedFoliageCards;
-        } else if (group.kind == ProceduralGroupKind::Trunk || group.kind == ProceduralGroupKind::Branch ||
-                   group.kind == ProceduralGroupKind::Twig || group.kind == ProceduralGroupKind::Root) {
+        } else if (stats.stem) {
             ++generatedBranchInstances;
         }
         return true;
+    }
+
+    const FoliageAtlas* LoadFoliageAtlasForGroup(const ProceduralGroup& group) {
+        if (group.foliageAtlas.empty()) return nullptr;
+        auto& vfs = VirtualFileSystem::Get();
+        std::string resolveError;
+        const auto canonical = vfs.CanonicalProjectReference(group.foliageAtlas, &resolveError);
+        const std::string key = canonical.empty() ? group.foliageAtlas : canonical;
+        auto found = foliageAtlasCache.find(key);
+        if (found == foliageAtlasCache.end()) {
+            auto loaded = LoadFoliageAtlas(group.foliageAtlas);
+            if (!loaded) {
+                Fail("foliage atlas '" + group.foliageAtlas + "' for group '" + group.id + "': " + loaded.error);
+                return nullptr;
+            }
+            found = foliageAtlasCache.emplace(key, std::move(*loaded.atlas)).first;
+        }
+        return &found->second;
     }
 
     bool CheckGeometryDelta(std::size_t addedVertices, std::size_t addedIndices) {
@@ -361,7 +384,14 @@ private:
             };
             glm::dvec3 point = XformPoint(anchor, local);
             point.z -= group.gravity * length * t * t;
-            point.z = std::max(0.0, point.z);
+            if (group.kind == ProceduralGroupKind::Root) {
+                // Keep the root centerline above the ground while preserving its
+                // cross-section. Clamping the centerline to z=0 collapses lower
+                // rings into coplanar strips and reverses triangle winding.
+                point.z = std::max(point.z, RadiusAt(group, length, totalScale, t) * 0.5);
+            } else {
+                point.z = std::max(0.0, point.z);
+            }
             points.push_back(point);
         }
 
@@ -505,7 +535,8 @@ private:
             const glm::dvec3 tangent = glm::normalize(radial - glm::dvec3(0.0, 0.0, 0.16));
             const glm::dvec3 hint = glm::cross(tangent, glm::dvec3(0.0, 0.0, 1.0));
             Frame frame = FrameFromTangent(tangent, glm::length(hint) > 1e-6 ? hint : glm::dvec3(0.0, 1.0, 0.0));
-            frame.p = glm::dvec3(0.0);
+            // Start roots at half their radius so the lower side rests on ground.
+            frame.p = glm::dvec3(0.0, 0.0, group.baseRadius * 0.5);
             Rng scaleRng(Mix(rng.Next() ^ Mix(i + 1)));
             const double scale = scaleRng.Range(group.scaleVariation.min, group.scaleVariation.max);
             const uint64_t seed = Mix(treeSeed ^ Key(group.id) ^ Mix(group.seed) ^ Mix(uint64_t(i) + 1));
@@ -583,6 +614,42 @@ private:
             candidate.significance = (group.baseRadius > 0.0 ? group.baseRadius : 0.0001) *
                 candidate.length * candidate.scale;
             candidate.seed = Mix(groupSeed ^ Mix(uint64_t(i) + 1) ^ 0x1a2b3c4dULL);
+            if (group.kind == ProceduralGroupKind::Foliage) {
+                Rng dist(Mix(groupSeed ^ Mix(uint64_t(i) + 1) ^ 0x6d3f9a17ULL));
+                const double span = std::max(1e-6, azimuthSpan);
+                if (group.arrangement == FoliageArrangement::Alternating) {
+                    candidate.azimuthDeg = group.azimuth.min + ((i % 2 == 0) ? 0.25 : 0.75) * span;
+                } else if (group.arrangement == FoliageArrangement::Spiral) {
+                    candidate.azimuthDeg = group.azimuth.min +
+                        std::fmod(static_cast<double>(i) * 137.50776405, std::max(1.0, span));
+                }
+                if (group.spacingJitter > 0.0) {
+                    const double nominal = span / static_cast<double>(std::max(1u, count));
+                    candidate.azimuthDeg += dist.Range(-1.0, 1.0) * group.spacingJitter * nominal * 0.5;
+                    const double tStep = (group.attachEnd - group.attachStart) /
+                        static_cast<double>(std::max(1u, count)) * group.spacingJitter * 0.4;
+                    candidate.t = std::clamp(candidate.t + dist.Range(-1.0, 1.0) * tStep,
+                                             group.attachStart, group.attachEnd);
+                }
+                const double tipAmount = group.arrangement == FoliageArrangement::TipClusters
+                    ? std::max(group.tipClustering, 0.85) : group.tipClustering;
+                if (tipAmount > 0.0) {
+                    const double blend = Clamp01(tipAmount);
+                    const double clusteredT = group.attachEnd -
+                        (group.attachEnd - group.attachStart) * 0.35 * dist.Unit();
+                    candidate.t = glm::mix(candidate.t, clusteredT, blend);
+                    if (group.arrangement == FoliageArrangement::TipClusters) {
+                        const double centers = 3.0;
+                        const double cluster = std::fmod(static_cast<double>(i) * centers /
+                                                        static_cast<double>(std::max(1u, count)), centers);
+                        const double centerAz = group.azimuth.min + (cluster + 0.5) / centers * span;
+                        candidate.azimuthDeg = glm::mix(candidate.azimuthDeg,
+                            centerAz + dist.Range(-0.15, 0.15) * span / centers, blend);
+                    }
+                }
+                candidate.azimuthDeg = std::clamp(candidate.azimuthDeg, 0.0, 360.0);
+                candidate.t = std::clamp(candidate.t, group.attachStart, group.attachEnd);
+            }
             result.push_back(candidate);
         }
         return result;
@@ -638,6 +705,99 @@ private:
         }
     }
 
+    static FoliageCardMode EffectiveCardMode(FoliageCardMode mode, uint32_t lodIndex) {
+        switch (mode) {
+            case FoliageCardMode::TripleCrossedCards:
+                if (lodIndex == 0) return FoliageCardMode::TripleCrossedCards;
+                if (lodIndex == 1) return FoliageCardMode::CrossedCards;
+                return FoliageCardMode::SingleQuad;
+            case FoliageCardMode::CrossedCards:
+                return lodIndex >= 2 ? FoliageCardMode::SingleQuad : FoliageCardMode::CrossedCards;
+            default:
+                return mode;
+        }
+    }
+
+    void EmitFoliagePlane(const ProceduralGroup& group, const glm::dvec3& attachment,
+                          const glm::dvec3& sideAxis, const glm::dvec3& upAxis, const glm::dvec3& normalAxis,
+                          double width, double height, double pivotU, double pivotV,
+                          double bendAmount, double foldAngleDeg, bool folded, uint32_t segments,
+                          bool mirrorU, const FoliageAtlasUvRect& uv, float wind,
+                          std::vector<MeshVertex>& vertices, std::vector<uint32_t>& indices) {
+        const uint32_t columns = folded ? 3u : 2u;
+        const uint32_t rows = segments + 1u;
+        std::vector<glm::dvec3> positions(static_cast<std::size_t>(columns * rows));
+        std::vector<glm::vec2> texcoords(static_cast<std::size_t>(columns * rows));
+        const double foldHalf = folded ? glm::radians(std::clamp(foldAngleDeg, 0.0, 180.0)) * 0.5 : 0.0;
+        const double foldCos = std::cos(foldHalf);
+        const double foldSin = std::sin(foldHalf);
+        const double creaseX = (0.5 - pivotU) * width;
+        for (uint32_t row = 0; row < rows; ++row) {
+            const double v = static_cast<double>(row) / static_cast<double>(segments);
+            for (uint32_t col = 0; col < columns; ++col) {
+                const double u = static_cast<double>(col) / static_cast<double>(columns - 1u);
+                const double baseX = (u - pivotU) * width;
+                const double x = folded ? creaseX + (baseX - creaseX) * foldCos : baseX;
+                const double foldZ = folded ? -std::abs(baseX - creaseX) * foldSin : 0.0;
+                const double y = (pivotV - v) * height;
+                const double bendZ = bendAmount * height * std::pow(1.0 - v, 2.0);
+                glm::dvec3 world = attachment + sideAxis * x + upAxis * y + normalAxis * (foldZ + bendZ);
+                const double droop = group.gravity * height *
+                    std::pow(std::clamp(pivotV - v, 0.0, 1.0), 2.0) * 0.5;
+                world.z -= droop;
+                positions[static_cast<std::size_t>(row * columns + col)] = world;
+                const double uu = mirrorU ? (1.0 - u) : u;
+                texcoords[static_cast<std::size_t>(row * columns + col)] = {
+                    static_cast<float>(uv.u0 + (uv.u1 - uv.u0) * uu),
+                    static_cast<float>(uv.v0 + (uv.v1 - uv.v0) * v)};
+            }
+        }
+        double minZ = positions.front().z;
+        for (const auto& position : positions) minZ = std::min(minZ, position.z);
+        if (minZ < 0.0) {
+            for (auto& position : positions) position.z -= minZ;
+        }
+        const uint32_t baseVertex = static_cast<uint32_t>(vertices.size());
+        for (uint32_t row = 0; row < rows; ++row) {
+            for (uint32_t col = 0; col < columns; ++col) {
+                const std::size_t index = static_cast<std::size_t>(row * columns + col);
+                const auto samplePosition = [&](uint32_t r, uint32_t c) {
+                    return positions[static_cast<std::size_t>(r * columns + c)];
+                };
+                const uint32_t leftCol = col > 0 ? col - 1 : col;
+                const uint32_t rightCol = col + 1 < columns ? col + 1 : col;
+                const uint32_t upRow = row > 0 ? row - 1 : row;
+                const uint32_t downRow = row + 1 < rows ? row + 1 : row;
+                glm::dvec3 tangentU = samplePosition(row, rightCol) - samplePosition(row, leftCol);
+                glm::dvec3 tangentV = samplePosition(downRow, col) - samplePosition(upRow, col);
+                if (glm::length(tangentU) < 1e-9) tangentU = sideAxis;
+                if (glm::length(tangentV) < 1e-9) tangentV = -upAxis;
+                tangentU = glm::normalize(tangentU);
+                tangentV = glm::normalize(tangentV);
+                glm::dvec3 normal = glm::cross(tangentV, tangentU);
+                if (glm::length(normal) < 1e-9) normal = normalAxis;
+                normal = glm::normalize(normal);
+                MeshVertex vertex;
+                vertex.position = glm::vec3(positions[index]);
+                vertex.normal = glm::vec3(normal);
+                vertex.color = glm::vec4(1.0f);
+                vertex.tangent = glm::vec4(glm::vec3(tangentU), 1.0f);
+                vertex.uv0 = texcoords[index];
+                vertex.windWeight = wind;
+                vertices.push_back(vertex);
+            }
+        }
+        for (uint32_t row = 0; row < segments; ++row) {
+            for (uint32_t col = 0; col + 1 < columns; ++col) {
+                const uint32_t topLeft = baseVertex + row * columns + col;
+                const uint32_t topRight = topLeft + 1;
+                const uint32_t bottomLeft = baseVertex + (row + 1) * columns + col;
+                const uint32_t bottomRight = bottomLeft + 1;
+                indices.insert(indices.end(), {bottomLeft, bottomRight, topRight, bottomLeft, topRight, topLeft});
+            }
+        }
+    }
+
     void GenerateFoliage(const ProceduralGroup& group, const std::vector<StemSample>& parentSamples,
                          uint64_t parentSeed, double parentScale, uint32_t depth) {
         if (!failure.empty()) return;
@@ -661,58 +821,104 @@ private:
             candidates = std::move(kept);
         }
         if (candidates.empty()) return;
+        const FoliageAtlas* atlas = nullptr;
+        if (!group.foliageAtlas.empty()) {
+            atlas = LoadFoliageAtlasForGroup(group);
+            if (!atlas) return;
+        }
+        const FoliageCardMode effectiveMode = EffectiveCardMode(group.cardMode, lod);
+        const uint32_t segments = EffectiveFoliageCardSegments(group.cardMode, group.cardSegments, lod);
+        const uint32_t planeCount = effectiveMode == FoliageCardMode::TripleCrossedCards ? 3u
+            : (effectiveMode == FoliageCardMode::CrossedCards ? 2u : 1u);
+        const bool folded = effectiveMode == FoliageCardMode::FoldedCard;
+        const bool applyBend = effectiveMode == FoliageCardMode::BentCard || folded;
+        const uint32_t cardTriangles = FoliageCardTriangleCount(group.cardMode, group.cardSegments, lod);
         std::vector<MeshVertex> vertices;
         std::vector<uint32_t> indices;
-        vertices.reserve(candidates.size() * 4);
-        indices.reserve(candidates.size() * 6);
+        vertices.reserve(candidates.size() * static_cast<std::size_t>(FoliageCardVertexCount(group.cardMode, group.cardSegments, lod)));
+        indices.reserve(candidates.size() * static_cast<std::size_t>(cardTriangles) * 3u);
+        static const std::string defaultRegionKey = "default";
         for (const auto& candidate : candidates) {
             if (!AddInstance(group, true)) return;
             const StemSample parent = SampleStem(parentSamples, candidate.t);
             const double azimuth = glm::radians(candidate.azimuthDeg);
             const double scale = parentScale * candidate.scale;
-            const double width = std::max(0.001, group.cardWidth * scale);
-            const double height = std::max(0.001, group.cardHeight * scale);
+            const FoliageAtlasRegion* region = nullptr;
+            FoliageAtlasUvRect uvRect{0.0, 0.0, 1.0, 1.0};
+            double pivotU = group.attachmentPivotU;
+            double pivotV = group.attachmentPivotV;
+            double width = std::max(0.001, group.cardWidth * scale);
+            double height = std::max(0.001, group.cardHeight * scale);
+            if (atlas) {
+                region = SelectFoliageAtlasRegion(*atlas, candidate.seed ^ 0x51a7e11ULL);
+                if (!region) {
+                    Fail("foliage atlas '" + group.foliageAtlas + "' has no selectable enabled regions");
+                    return;
+                }
+                const auto resolvedUv = ResolveFoliageAtlasUv(*atlas, *region);
+                if (!resolvedUv) {
+                    Fail("foliage atlas region '" + region->id + "' is too small for its UV inset");
+                    return;
+                }
+                uvRect = *resolvedUv;
+                if (group.preserveAspect) {
+                    const double aspect = FoliageAtlasRegionAspect(*atlas, *region);
+                    if (aspect > 1e-5) height = std::max(0.001, width / aspect);
+                }
+                if (!group.overrideAtlasPivot) {
+                    pivotU = region->pivotU;
+                    pivotV = region->pivotV;
+                }
+            }
+            const std::string& regionKey = region ? region->id : defaultRegionKey;
+            ++foliageRegionCards[regionKey];
+
             const glm::dvec3 radial = parent.frame.x * std::cos(azimuth) + parent.frame.z * std::sin(azimuth);
-            const glm::dvec3 up = glm::normalize(parent.frame.y * 0.72 + radial * 0.55);
-            glm::dvec3 side = glm::normalize(glm::cross(radial, up));
+            const glm::dvec3 tangentUp = glm::normalize(parent.frame.y * 0.72 + radial * 0.55);
+            glm::dvec3 baseUp = glm::normalize(glm::mix(parent.frame.y, tangentUp, Clamp01(group.surfaceAlignment)));
+            const glm::dvec3 worldUp(0.0, 0.0, 1.0);
+            glm::dvec3 up = baseUp + worldUp * (group.upwardBias * 0.6);
+            up = glm::length(up) > 1e-6 ? glm::normalize(up) : glm::normalize(parent.frame.y);
+            glm::dvec3 side = glm::cross(radial, up);
             if (glm::length(side) < 1e-5) side = parent.frame.x;
-            const double roll = glm::radians(candidate.rollDeg);
-            const glm::dvec3 normal = glm::normalize(glm::cross(side, up));
+            side = glm::normalize(side);
+            const double roll = glm::radians(group.cardOrientation +
+                ((group.randomRotation && (!region || region->allowRotation)) ? candidate.rollDeg : 0.0));
             const glm::dvec3 rolledSide = side * std::cos(roll) + up * std::sin(roll);
             const glm::dvec3 rolledUp = -side * std::sin(roll) + up * std::cos(roll);
-            const glm::dvec3 center = parent.frame.p + rolledUp * (height * 0.5) + radial * (width * 0.03);
-            const glm::dvec3 halfW = rolledSide * (width * 0.5);
-            const glm::dvec3 halfH = rolledUp * (height * 0.5);
-            glm::dvec3 corners[4] = {
-                center - halfW - halfH,
-                center + halfW - halfH,
-                center + halfW + halfH,
-                center - halfW + halfH,
-            };
-            double minZ = corners[0].z;
-            for (const auto& corner : corners) minZ = std::min(minZ, corner.z);
-            if (minZ < 0.0) {
-                for (auto& corner : corners) corner.z -= minZ;
-            }
-            const glm::vec3 normal3(normal);
-            const glm::vec3 tangent3(rolledSide);
+            const glm::dvec3 cardNormal = glm::normalize(glm::cross(rolledSide, rolledUp));
+            const double outward = width * 0.03 +
+                group.radialSpread * (parent.radius * 1.25 + width * 0.12);
+            const glm::dvec3 attachment = parent.frame.p + radial * outward;
+            const bool mirrorU = group.horizontalMirror && (!region || region->allowMirror) &&
+                ((Mix(candidate.seed ^ 0x7f3a1bULL) & 1ULL) != 0ULL);
             const float wind = static_cast<float>(Clamp01(glm::mix(group.windStart, group.windEnd, parent.t)));
-            const auto addVertex = [&](const glm::dvec3& position, const glm::vec2& uv) {
-                MeshVertex vertex;
-                vertex.position = glm::vec3(position);
-                vertex.normal = normal3;
-                vertex.color = glm::vec4(1.0f);
-                vertex.tangent = glm::vec4(tangent3, 1.0f);
-                vertex.uv0 = uv;
-                vertex.windWeight = wind;
-                vertices.push_back(vertex);
-            };
-            addVertex(corners[0], {0.0f, 1.0f});
-            addVertex(corners[1], {1.0f, 1.0f});
-            addVertex(corners[2], {1.0f, 0.0f});
-            addVertex(corners[3], {0.0f, 0.0f});
-            const uint32_t base = static_cast<uint32_t>(vertices.size() - 4);
-            indices.insert(indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+            const double bendAmount = applyBend ? group.bendAmount : 0.0;
+            for (uint32_t plane = 0; plane < planeCount; ++plane) {
+                const double angleDeg = planeCount == 1 ? 0.0 : (planeCount == 2 ? (plane == 0 ? 0.0 : 90.0) : plane * 60.0);
+                const double angle = glm::radians(angleDeg);
+                const glm::dvec3 planeSide = glm::normalize(rolledSide * std::cos(angle) - cardNormal * std::sin(angle));
+                const glm::dvec3 planeNormal = glm::normalize(glm::cross(planeSide, rolledUp));
+                EmitFoliagePlane(group, attachment, planeSide, rolledUp, planeNormal, width, height,
+                                 pivotU, pivotV, bendAmount, group.foldAngle, folded, segments,
+                                 mirrorU, uvRect, wind, vertices, indices);
+            }
+            if (debugMarkers.size() < 1024) {
+                ProceduralDebugMarker pivotMarker;
+                pivotMarker.position = glm::vec3(attachment);
+                pivotMarker.direction = glm::vec3(glm::dvec3(0.0, 0.0, 1.0));
+                pivotMarker.kind = 0;
+                pivotMarker.group = group.id;
+                debugMarkers.push_back(std::move(pivotMarker));
+            }
+            if (debugMarkers.size() < 1024) {
+                ProceduralDebugMarker normalMarker;
+                normalMarker.position = glm::vec3(attachment);
+                normalMarker.direction = glm::vec3(cardNormal);
+                normalMarker.kind = 1;
+                normalMarker.group = group.id;
+                debugMarkers.push_back(std::move(normalMarker));
+            }
         }
         AppendGeometry(group.id, group.material, vertices, indices);
     }
@@ -866,6 +1072,8 @@ private:
         output.stats.foliageCards = generatedFoliageCards;
         output.groupBounds.clear();
         output.groupStats = groupStats;
+        output.foliageRegionCards = foliageRegionCards;
+        output.debugMarkers = std::move(debugMarkers);
         output.groupBounds = groupBounds;
         output.groupBounds[tree->id] = output.bounds;
         float maxWind = 0.0f;
