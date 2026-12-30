@@ -420,7 +420,11 @@ int main(int argc, char* argv[]) {
     installedRenderStatsProbe.gpuResident = true;
     installedRenderStatsProbe.gpuDrivenSelection = true;
     installedRenderStatsProbe.gpuDrivenCandidates = 9;
+    installedRenderStatsProbe.hiZOcclusion = true;
+    installedRenderStatsProbe.hiZPyramidLevels = 10;
+    installedRenderStatsProbe.hiZCulledCandidates = 4;
     installedRenderStatsProbe.residentMetadataBytes = 48ULL * 131072ULL;
+    installedVegetationProbe.cull.hiZOcclusion = true;
     installedRenderStatsProbe.uploadedResidentBytes = 112;
     installedRenderStatsProbe.gpuTimingAvailable = true;
     (void)installedVegetationProbe;

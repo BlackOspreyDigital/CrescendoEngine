@@ -62,6 +62,12 @@ void TestResidentSettingsValidation() {
     Expect(!GroveSceneSerializer::Load(badDriven, vegetation, &error) &&
            error.find("GPUDrivenSelection") != std::string::npos,
            "non-boolean GPUDrivenSelection was accepted by the Grove scene serializer");
+    nlohmann::json badHiZ = badDriven;
+    badHiZ["Vegetation"]["GPUResident"]["GPUDrivenSelection"] = true;
+    badHiZ["Vegetation"]["HiZOcclusion"] = "yes";
+    Expect(!GroveSceneSerializer::Load(badHiZ, vegetation, &error) &&
+           error.find("HiZOcclusion") != std::string::npos,
+           "non-boolean HiZOcclusion was accepted by the Grove scene serializer");
 }
 
 void TestResidentCameraPrecision() {
@@ -296,6 +302,7 @@ int main() {
     engine.scene.vegetation.settings.gpuResident.maxResidentInstances = 64;
     engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 64ULL * 112ULL;
     engine.scene.vegetation.settings.gpuResident.gpuDrivenSelection = true;
+    engine.scene.vegetation.settings.cull.hiZOcclusion = true;
     {
         const fs::path residentRoundTripPath = cacheRoot / "resident_roundtrip.json";
         SceneSerializer writer(&engine.scene, renderer);
@@ -306,10 +313,12 @@ int main() {
         Expect(roundTrip.vegetation.settings.gpuResident.enabled &&
                roundTrip.vegetation.settings.gpuResident.maxResidentInstances == 64 &&
                roundTrip.vegetation.settings.gpuResident.maxResidentBytes == 64ULL * 112ULL &&
-               roundTrip.vegetation.settings.gpuResident.gpuDrivenSelection,
+               roundTrip.vegetation.settings.gpuResident.gpuDrivenSelection &&
+               roundTrip.vegetation.settings.cull.hiZOcclusion,
                "GPU-resident settings did not round-trip through scene serialization");
     }
     engine.scene.vegetation.settings.gpuResident.gpuDrivenSelection = false;
+    engine.scene.vegetation.settings.cull.hiZOcclusion = false;
     engine.Render();
     stats = renderer->GetGroveStats();
     Expect(stats.gpuResident && !stats.gpuResidentFallback,
@@ -496,6 +505,38 @@ int main() {
            stats.uploadedResidentBytes == 0 && stats.uploadedSelectionBytes == 0 &&
            stats.uploadedGpuBatchParamsBytes > 0,
            "stationary GPU-driven frame uploaded persistent or selection records");
+    engine.scene.vegetation.settings.cull.hiZOcclusion = true;
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuDrivenSelection && !stats.gpuDrivenFallback &&
+           stats.hiZOcclusion && !stats.hiZOcclusionFallback &&
+           stats.hiZPyramidLevels > 1 &&
+           stats.hiZBuildDispatches == stats.hiZPyramidLevels &&
+           stats.gpuCullDraws > 0 &&
+           stats.uploadedSelectionBytes == 0 && stats.uploadedVisibleBytes == 0,
+           "Hi-Z occlusion culling did not build its pyramid or stay on the GPU-driven path");
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.hiZOcclusion && !stats.hiZOcclusionFallback &&
+           stats.hiZBuildDispatches == stats.hiZPyramidLevels,
+           "stationary Hi-Z frame did not rebuild the current-frame depth pyramid");
+    renderer->SetMSAASamples(VK_SAMPLE_COUNT_4_BIT);
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuDrivenSelection && stats.hiZOcclusion && !stats.hiZOcclusionFallback &&
+           stats.hiZBuildDispatches == stats.hiZPyramidLevels && stats.hiZPyramidLevels > 1,
+           "Hi-Z resources did not survive a 4x MSAA viewport rebuild");
+    renderer->SetMSAASamples(VK_SAMPLE_COUNT_1_BIT);
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuDrivenSelection && stats.hiZOcclusion && !stats.hiZOcclusionFallback &&
+           stats.hiZBuildDispatches == stats.hiZPyramidLevels,
+           "Hi-Z resources did not survive restoring the 1x viewport");
+    engine.scene.vegetation.settings.cull.hiZOcclusion = false;
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuDrivenSelection && !stats.hiZOcclusion,
+           "disabling Hi-Z did not restore plain GPU-driven selection");
     // Crossfade and placement edits stay on the GPU-driven path and keep resident
     // metadata/slot state in sync.
     engine.scene.vegetation.settings.cull.lodDistances = {25.0, 60.0};
@@ -536,12 +577,15 @@ int main() {
            "GPU-driven placement restore did not return to the active resident set");
 
     engine.scene.vegetation.settings.cull.maxVisibleInstances = 4;
+    engine.scene.vegetation.settings.cull.hiZOcclusion = true;
     engine.Render();
     stats = renderer->GetGroveStats();
     Expect(stats.gpuDrivenFallback && !stats.gpuDrivenSelection &&
+           stats.hiZOcclusionFallback && !stats.hiZOcclusion &&
            stats.visibleInstances == 4 && stats.visibleDraws > 0 &&
            !stats.gpuDrivenBatches,
            "GPU-driven selection did not fall back when the CPU budget could drop candidates");
+    engine.scene.vegetation.settings.cull.hiZOcclusion = false;
     engine.scene.vegetation.settings.cull.maxVisibleInstances = 8192;
     engine.scene.vegetation.settings.cull.hysteresisMeters = 1.5;
     engine.scene.vegetation.settings.gpuResident.gpuDrivenSelection = false;
