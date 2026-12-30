@@ -25,6 +25,7 @@ Crescendo is a native-first C++17 game engine and world-authoring SDK. These pag
 | [Grove Phase 11E validation](grove-phase11e-validation.md) | Opt-in GPU-resident instance storage, dirty staging uploads, cull/finalize timestamp instrumentation, CPU/GPU audit, Release 1k–250k benchmarks, parity capture and Turismo validation. |
 | [Grove Phase 11E.1 validation](grove-phase11e1-validation.md) | Reusable landscape surface sampling, material-aware scatter filters, incremental paint invalidation, Spectra Surface Filtering/eligibility overlay and Turismo validation. |
 | [Grove Phase 11F validation](grove-phase11f-validation.md) | Opt-in GPU-driven resident visibility/LOD classification and compaction, per-slot metadata/active lists/batch parameters, pixel parity and filtered Turismo validation. |
+| [Grove Phase 11G validation](grove-phase11g-validation.md) | Opt-in reversed-Z Hi-Z depth pyramid, post-opaque pass split, conservative GPU-driven occlusion culling, pixel parity and filtered Turismo validation. |
 | [Native auxiliary scene view](SDK_DISTRIBUTION.md#native-auxiliary-scene-view) | HUD-only native secondary render API, entity exclusion, PSX display sampling and lifecycle limits. |
 | [Runtime and project integration](runtime.md) | Project manifests, launch modes, external C++ sessions, lifecycle, and VFS namespaces. |
 | [SDK distribution and CMake](SDK_DISTRIBUTION.md) | Dependencies, install layout, CMake exports, host builds, and runtime resource staging. |
