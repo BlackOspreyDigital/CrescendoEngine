@@ -19,17 +19,20 @@ void main() {
         imageStore(destHiZ, gid, vec4(depth));
         return;
     }
-    const ivec2 base = min(gid * 2, sourceMax);
-    const ivec2 x1 = min(base + ivec2(1, 0), sourceMax);
-    const ivec2 y1 = min(base + ivec2(0, 1), sourceMax);
-    const ivec2 xy = min(base + ivec2(1, 1), sourceMax);
-    const float a = texelFetch(sourceDepth, base, 0).r;
-    const float b = texelFetch(sourceDepth, x1, 0).r;
-    const float c = texelFetch(sourceDepth, y1, 0).r;
-    const float d = texelFetch(sourceDepth, xy, 0).r;
+    // Vulkan mip dimensions use floor halving. Map each destination texel to its
+    // complete source interval so odd trailing rows/columns are never omitted.
+    const ivec2 start = (gid * pc.sourceSize) / pc.destSize;
+    const ivec2 end = min(((gid + ivec2(1)) * pc.sourceSize) / pc.destSize,
+                          pc.sourceSize);
+    const ivec2 clampedEnd = max(end, start + ivec2(1));
+    float minimum = 1.0;
     // Reversed-Z depth: the minimum value in a tile is the farthest visible
     // surface, so a candidate whose nearest point is still behind that value is
     // conservatively occluded over the whole tile.
-    const float minimum = min(min(a, b), min(c, d));
+    for (int y = start.y; y < clampedEnd.y; ++y) {
+        for (int x = start.x; x < clampedEnd.x; ++x) {
+            minimum = min(minimum, texelFetch(sourceDepth, ivec2(x, y), 0).r);
+        }
+    }
     imageStore(destHiZ, gid, vec4(minimum));
 }

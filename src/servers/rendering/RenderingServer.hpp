@@ -633,7 +633,9 @@ namespace Crescendo {
         static constexpr size_t MAX_GROVE_INSTANCES = Grove::MaxGroveInstances;
         static constexpr size_t MAX_GROVE_INDIRECT_COMMANDS = 8192;
         static constexpr uint32_t MAX_GROVE_TIMESTAMP_SHADOW_PASSES = 20;
-        static constexpr uint32_t GROVE_TIMESTAMP_COUNT = 2 + MAX_GROVE_TIMESTAMP_SHADOW_PASSES * 5 + 7;
+        static constexpr uint32_t GROVE_COLOR_TIMESTAMP_SLOTS = 10;
+        static constexpr uint32_t GROVE_TIMESTAMP_COUNT =
+            2 + MAX_GROVE_TIMESTAMP_SHADOW_PASSES * 5 + GROVE_COLOR_TIMESTAMP_SLOTS + 2;
 
         struct GroveMaterialGPU {
             EntityData data{};
@@ -671,6 +673,7 @@ namespace Crescendo {
         uint64_t groveResidentRevision = 0;
         VkQueryPool groveTimestampPool = VK_NULL_HANDLE;
         bool groveTimestampSupported = false;
+        bool depthMinResolveSupported = false;
         uint32_t groveTimestampValidBits = 0;
         float groveTimestampPeriod = 0.0f;
         std::array<uint64_t, MAX_FRAMES_IN_FLIGHT> groveTimestampSubmitSerials{};
@@ -972,7 +975,8 @@ namespace Crescendo {
             ViewRenderTargets& targets,
             VkAttachmentLoadOp loadOp,
             bool writeDepth,
-            bool colorOnly = false);
+            bool colorOnly = false,
+            bool conservativeDepthResolve = false);
         void endViewportRendering(
             VkCommandBuffer commandBuffer,
             ViewRenderTargets& targets,

@@ -3012,7 +3012,7 @@ namespace {
                 }
             }
             if (vegetation.settings.cull.hiZOcclusion) {
-                ImGui::BulletText("Hi-Z occlusion: %s%s | %u levels | %u build dispatches | %u culled (prev frame)",
+                ImGui::BulletText("Hi-Z occlusion: %s%s | %u levels | %u build dispatches | %u culled candidate-batch tests (prev frame)",
                                   rendererStats.hiZOcclusion ? "active" : "inactive",
                                   rendererStats.hiZOcclusionFallback ? " (fallback)" : "",
                                   rendererStats.hiZPyramidLevels, rendererStats.hiZBuildDispatches,
@@ -3070,6 +3070,8 @@ namespace {
                 ImGui::BulletText("GPU timing (Grove phases): color cull %.3f, color finalize %.3f, color draws %.3f, impostor %.3f, Grove total %.3f ms",
                                   render.gpuColorCullMs, render.gpuColorFinalizeMs, render.gpuColorRenderMs,
                                   render.gpuImpostorMs, render.gpuTotalMs);
+                ImGui::BulletText("GPU timing (frame): opaque %.3f, Hi-Z build %.3f, full frame %.3f ms",
+                                  render.gpuOpaqueMs, render.gpuHiZBuildMs, render.gpuFrameMs);
             } else {
                 ImGui::TextDisabled("GPU timestamps unavailable on this queue/device.");
             }

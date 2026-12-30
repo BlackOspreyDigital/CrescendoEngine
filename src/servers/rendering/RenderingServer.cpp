@@ -3510,6 +3510,8 @@ namespace Crescendo {
         const uint32_t passes = std::min<uint32_t>(groveTimingShadowPasses[frameIndex],
                                                     MAX_GROVE_TIMESTAMP_SHADOW_PASSES);
         const uint32_t colorBase = 2u + MAX_GROVE_TIMESTAMP_SHADOW_PASSES * 5u;
+        const uint32_t frameStartSlot = colorBase + GROVE_COLOR_TIMESTAMP_SLOTS;
+        const uint32_t frameEndSlot = frameStartSlot + 1u;
         const uint32_t prefixCount = 2u + passes * 5u;
         const VkResult prefixResult = vkGetQueryPoolResults(device, groveTimestampPool,
             frameBase, prefixCount, sizeof(uint64_t) * prefixCount, values.data(), sizeof(uint64_t),
@@ -3545,7 +3547,10 @@ namespace Crescendo {
         groveStats.gpuColorCullMs = deltaMs(colorBase, colorBase + 1);
         groveStats.gpuColorFinalizeMs = deltaMs(colorBase + 1, colorBase + 2);
         groveStats.gpuColorRenderMs = deltaMs(colorBase + 3, colorBase + 4);
+        groveStats.gpuOpaqueMs = deltaMs(colorBase + 7, colorBase + 8);
+        groveStats.gpuHiZBuildMs = deltaMs(colorBase + 8, colorBase + 9);
         groveStats.gpuImpostorMs = deltaMs(colorBase + 5, colorBase + 6);
+        groveStats.gpuFrameMs = deltaMs(frameStartSlot, frameEndSlot);
         groveStats.gpuTotalMs = groveStats.gpuUploadMs + shadowCull + shadowFinalize + shadowRender +
             groveStats.gpuColorCullMs + groveStats.gpuColorFinalizeMs + groveStats.gpuColorRenderMs +
             groveStats.gpuImpostorMs;
@@ -5010,7 +5015,8 @@ namespace Crescendo {
         ViewRenderTargets& targets,
         VkAttachmentLoadOp loadOp,
         bool writeDepth,
-        bool colorOnly) {
+        bool colorOnly,
+        bool conservativeDepthResolve) {
         const bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
         const VkAccessFlags2 colorAccess = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT
             | (loadOp == VK_ATTACHMENT_LOAD_OP_LOAD ? VK_ACCESS_2_COLOR_ATTACHMENT_READ_BIT : 0);
@@ -5077,7 +5083,10 @@ namespace Crescendo {
         depthAttachment.imageLayout = writeDepth
             ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
             : VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        depthAttachment.resolveMode = useMSAA && writeDepth ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_NONE;
+        depthAttachment.resolveMode = useMSAA && writeDepth
+            ? ((conservativeDepthResolve && depthMinResolveSupported)
+                ? VK_RESOLVE_MODE_MIN_BIT : VK_RESOLVE_MODE_SAMPLE_ZERO_BIT)
+            : VK_RESOLVE_MODE_NONE;
         depthAttachment.resolveImageView = useMSAA && writeDepth ? targets.sceneDepth.view : VK_NULL_HANDLE;
         depthAttachment.resolveImageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
         depthAttachment.loadOp = loadOp;
@@ -5605,6 +5614,7 @@ namespace Crescendo {
             throw std::runtime_error("Failed to begin the current frame command buffer");
         if (groveTiming) {
             vkCmdResetQueryPool(commandBuffers[currentFrame], groveTimestampPool, groveQueryBase, GROVE_TIMESTAMP_COUNT);
+            groveStamp(GROVE_TIMESTAMP_COUNT - 2u, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
         }
         vkCmdFillBuffer(commandBuffers[currentFrame],
             frameResources.groveHiZCounterBuffers[currentFrame].handle, 0, sizeof(uint32_t), 0);
@@ -6867,11 +6877,17 @@ namespace Crescendo {
         }
 
         const bool groveHiZRequested = scene->vegetation.settings.cull.hiZOcclusion;
-        bool groveHiZActive = groveHiZRequested && groveStats.gpuDrivenSelection && !lightingDebug &&
+        const bool useMSAAForHiZ = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
+        const bool groveHiZCapable =
             groveHiZPipeline != VK_NULL_HANDLE && groveHiZPipelineLayout != VK_NULL_HANDLE &&
             targets.hiZDepth.handle != VK_NULL_HANDLE && !targets.hiZDescriptorSets.empty() &&
-            !groveDrawPlans.empty();
-        if (groveHiZRequested && !groveHiZActive) groveStats.hiZOcclusionFallback = true;
+            (!useMSAAForHiZ || depthMinResolveSupported);
+        const bool groveHiZHasWork = !groveDrawPlans.empty();
+        const bool groveHiZActive = groveHiZRequested && groveHiZCapable &&
+            groveStats.gpuDrivenSelection && !lightingDebug && groveHiZHasWork;
+        if (groveHiZRequested && groveHiZHasWork &&
+            (!groveHiZCapable || !groveStats.gpuDrivenSelection || lightingDebug))
+            groveStats.hiZOcclusionFallback = true;
         groveStats.hiZOcclusion = false;
         groveStats.hiZPyramidLevels = 0;
         groveStats.hiZBuildDispatches = 0;
@@ -6947,12 +6963,15 @@ namespace Crescendo {
             commandBuffers[currentFrame],
             targets,
             VK_ATTACHMENT_LOAD_OP_CLEAR,
-            true);
+            true,
+            false,
+            groveHiZActive);
 
             VkViewport viewport{0.0f, 0.0f, (float)targets.extent.width, (float)targets.extent.height, 0.0f, 1.0f};
             vkCmdSetViewport(commandBuffers[currentFrame], 0, 1, &viewport);
             VkRect2D scissor{{0, 0}, targets.extent};
             vkCmdSetScissor(commandBuffers[currentFrame], 0, 1, &scissor);
+            groveStamp(groveColorTimingBase + 7u, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT);
 
             // -----------------------------------------------------------------
             // DRAW SKYBOX [WORLD SPACE]
@@ -7029,16 +7048,28 @@ namespace Crescendo {
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
             for (auto* ent : opaqueList) drawEntity(ent);
+            groveStamp(groveColorTimingBase + 8u, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT);
             if (groveHiZActive) {
                 const VkCommandBuffer hizCmd = commandBuffers[currentFrame];
                 endViewportRendering(hizCmd, targets, true, false);
+                // endViewportRendering exposes depth to fragment/overlay sampling.
+                // Add the compute read dependency before pyramid construction.
+                transitionSceneImage(
+                    hizCmd, targets.sceneDepth.handle, VK_IMAGE_ASPECT_DEPTH_BIT,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                    DEPTH_TEST_STAGES | VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                        VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
                 uint32_t previousWidth = targets.extent.width;
                 uint32_t previousHeight = targets.extent.height;
                 for (uint32_t level = 0; level < targets.hiZMipLevels; ++level) {
                     const uint32_t sourceWidth = level == 0 ? targets.extent.width : previousWidth;
                     const uint32_t sourceHeight = level == 0 ? targets.extent.height : previousHeight;
-                    const uint32_t destWidth = level == 0 ? sourceWidth : std::max(1u, (previousWidth + 1u) / 2u);
-                    const uint32_t destHeight = level == 0 ? sourceHeight : std::max(1u, (previousHeight + 1u) / 2u);
+                    const uint32_t destWidth = level == 0 ? sourceWidth : std::max(1u, previousWidth / 2u);
+                    const uint32_t destHeight = level == 0 ? sourceHeight : std::max(1u, previousHeight / 2u);
                     const int32_t push[4] = {static_cast<int32_t>(sourceWidth), static_cast<int32_t>(sourceHeight),
                         static_cast<int32_t>(destWidth), static_cast<int32_t>(destHeight)};
                     vkCmdBindPipeline(hizCmd, VK_PIPELINE_BIND_POINT_COMPUTE, groveHiZPipeline);
@@ -7061,15 +7092,18 @@ namespace Crescendo {
                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_WRITE_BIT,
                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_READ_BIT,
                     0, targets.hiZMipLevels);
+                groveStamp(groveColorTimingBase + 9u, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
                 groveHiZEnabledForCull = true;
                 groveHiZLevelsForCull = targets.hiZMipLevels;
                 recordGroveColorCull();
                 groveHiZEnabledForCull = false;
-                beginViewportRendering(hizCmd, targets, VK_ATTACHMENT_LOAD_OP_LOAD, true, false);
+                beginViewportRendering(hizCmd, targets, VK_ATTACHMENT_LOAD_OP_LOAD, true, false, true);
                 vkCmdSetViewport(hizCmd, 0, 1, &viewport);
                 vkCmdSetScissor(hizCmd, 0, 1, &scissor);
                 groveStats.hiZOcclusion = true;
                 groveStats.hiZPyramidLevels = targets.hiZMipLevels;
+            } else {
+                groveStamp(groveColorTimingBase + 9u, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT);
             }
             groveStamp(groveColorTimingBase + 3u, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT);
 
@@ -7594,6 +7628,9 @@ namespace Crescendo {
             vmaFlushAllocation(allocator, frameResources.groveIndirectBuffers[currentFrame].allocation, 0,
                 VkDeviceSize(groveNextCommand) * sizeof(VkDrawIndexedIndirectCommand)) != VK_SUCCESS) {
             throw std::runtime_error("Failed to flush Grove indirect commands");
+        }
+        if (groveTiming) {
+            groveStamp(GROVE_TIMESTAMP_COUNT - 1u, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
         }
         if (vkEndCommandBuffer(commandBuffers[currentFrame]) != VK_SUCCESS) {
             throw std::runtime_error("failed to record command buffer!");
@@ -8335,14 +8372,17 @@ namespace Crescendo {
 
 
         const bool useMSAA = msaaSamples != VK_SAMPLE_COUNT_1_BIT;
-        if (useMSAA) {
+        {
             VkPhysicalDeviceDepthStencilResolveProperties resolveProperties{
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES
             };
             VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
             properties.pNext = &resolveProperties;
             vkGetPhysicalDeviceProperties2(physicalDevice, &properties);
-            if ((resolveProperties.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) == 0) {
+            depthMinResolveSupported =
+                (resolveProperties.supportedDepthResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0;
+            if (useMSAA &&
+                (resolveProperties.supportedDepthResolveModes & VK_RESOLVE_MODE_SAMPLE_ZERO_BIT) == 0) {
                 std::cerr << "[Vulkan] VK_RESOLVE_MODE_SAMPLE_ZERO_BIT is required for MSAA depth resolve." << std::endl;
                 return false;
             }

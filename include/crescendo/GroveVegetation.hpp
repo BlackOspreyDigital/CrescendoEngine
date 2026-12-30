@@ -321,7 +321,9 @@ struct RenderStats {
     bool hiZOcclusionFallback = false;
     uint32_t hiZPyramidLevels = 0;
     uint32_t hiZBuildDispatches = 0;
-    uint32_t hiZCulledCandidates = 0; // previous completed frame; no synchronous readback
+    // Candidate-batch rejections from the previous completed frame (no synchronous
+    // readback). A crossfading instance can be tested against two LOD batches.
+    uint32_t hiZCulledCandidates = 0;
     uint32_t gpuDrivenCandidates = 0;
     uint32_t gpuDrivenBatches = 0;
     uint32_t uploadedGpuBatchParamsBytes = 0;
@@ -347,6 +349,9 @@ struct RenderStats {
     double gpuColorCullMs = 0.0;
     double gpuColorFinalizeMs = 0.0;
     double gpuColorRenderMs = 0.0;
+    double gpuOpaqueMs = 0.0;
+    double gpuHiZBuildMs = 0.0;
+    double gpuFrameMs = 0.0;
     double gpuImpostorMs = 0.0;
     double gpuTotalMs = 0.0;
     double completeFrameMs = 0.0;

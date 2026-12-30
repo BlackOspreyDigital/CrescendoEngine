@@ -138,10 +138,10 @@ bool HiZOccluded(const vec3 boundsMin, const vec3 boundsMax) {
     ivec2 tileMin = ivec2(0);
     ivec2 tileMax = ivec2(0);
     for (; mip <= maxMip; ++mip) {
-        const ivec2 scale = ivec2(1 << int(mip));
-        const ivec2 mipSize = max(ivec2(1), (baseSize + scale - ivec2(1)) / scale);
-        tileMin = clamp(ivec2(floor(pixelMin / vec2(scale))), ivec2(0), mipSize - ivec2(1));
-        tileMax = clamp(ivec2(floor(pixelMax / vec2(scale))), ivec2(0), mipSize - ivec2(1));
+        const ivec2 mipSize = max(ivec2(1), baseSize >> int(mip));
+        const vec2 tileScale = vec2(mipSize) / vec2(baseSize);
+        tileMin = clamp(ivec2(floor(pixelMin * tileScale)), ivec2(0), mipSize - ivec2(1));
+        tileMax = clamp(ivec2(floor(pixelMax * tileScale)), ivec2(0), mipSize - ivec2(1));
         if (tileMax.x - tileMin.x <= 1 && tileMax.y - tileMin.y <= 1) break;
     }
     if (mip > maxMip) return false;
@@ -197,10 +197,6 @@ void main() {
                 normal.z >= 0.0 ? boundsMax.z : boundsMin.z);
             if (dot(normal, furthest) + pc.planes[plane].w < 0.0) return;
         }
-        if (pc.inputKind == 5u && HiZOccluded(boundsMin, boundsMax)) {
-            atomicAdd(hiZCounter[0], 1u);
-            return;
-        }
 
         const uint tiers = min(meta.lodCount, 3u);
         const float boundsHeight = max(0.1f, meta.boundsMax.z - meta.boundsMin.z);
@@ -244,6 +240,14 @@ void main() {
             else if (batch.lod == lodNext) fade = -blend;
             else return;
         } else if (batch.lod != chosen) {
+            return;
+        }
+        // Test Hi-Z only for the LOD batch that would accept this candidate.
+        // This avoids repeating the projection and pyramid fetches for every
+        // non-selected LOD plan and makes the counter measure batch entries
+        // that would actually have been submitted (crossfade can test two).
+        if (pc.inputKind == 5u && HiZOccluded(boundsMin, boundsMax)) {
+            atomicAdd(hiZCounter[0], 1u);
             return;
         }
 
