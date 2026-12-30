@@ -4,6 +4,7 @@
 #include "servers/rendering/Vertex.hpp"
 #include "servers/rendering/vulkan/VulkanResources.hpp"
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -54,6 +55,7 @@ struct GrovePreviewState {
         std::vector<MarkerRange> normalMarkerRanges;
         MarkerRange allPivotMarkers{0, 0};
         MarkerRange allNormalMarkers{0, 0};
+        std::array<MarkerRange, 5> overlayLineRanges{};
         uint64_t uploadedHash = 0;
         bool hasContent = false;
         bool bindingsValid = false;
@@ -75,6 +77,7 @@ struct GrovePreviewState {
     VkDescriptorPool pool = VK_NULL_HANDLE;
     VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
     VkPipeline fillPipeline = VK_NULL_HANDLE;
+    VkPipeline fillCulledPipeline = VK_NULL_HANDLE;
     VkPipeline linePipeline = VK_NULL_HANDLE;
     VkPipeline gridPipeline = VK_NULL_HANDLE;
     VkPipeline markerPipeline = VK_NULL_HANDLE;
@@ -91,6 +94,12 @@ struct GrovePreviewState {
     bool branchesOnly = false;
     bool cardWireframe = false;
     bool showDebugMarkers = false;
+    bool showCanopyEnvelope = false;
+    bool showBranchSkeleton = false;
+    bool showWhorlLevels = false;
+    bool showAttachments = false;
+    bool showGroundPlane = false;
+    bool respectBackfaceCulling = false;
     std::string isolateGroup;
     std::vector<Grove::ProceduralMeshData> meshes;
     std::vector<Grove::ProceduralMaterial> materials;
@@ -98,6 +107,7 @@ struct GrovePreviewState {
     std::vector<std::string> groupNames;
     std::vector<bool> groupIsFoliage;
     std::vector<Grove::ProceduralDebugMarker> debugMarkers;
+    std::vector<Grove::ProceduralOverlayLine> overlayLines;
     std::string highlightGroup;
     int32_t highlightGroupIndex = -1;
     int32_t isolateGroupIndex = -1;

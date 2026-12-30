@@ -40,6 +40,12 @@ struct GrovePreviewSettings {
     bool cardWireframe = false;
     bool showDebugMarkers = false;
     bool isolateSelected = false;
+    bool showCanopyEnvelope = false;
+    bool showBranchSkeleton = false;
+    bool showWhorlLevels = false;
+    bool showAttachments = false;
+    bool showGroundPlane = false;
+    bool respectBackfaceCulling = false;
     glm::vec3 background{0.10f, 0.12f, 0.15f};
     glm::vec3 lightDirection{0.45f, -0.35f, 0.82f};
 };

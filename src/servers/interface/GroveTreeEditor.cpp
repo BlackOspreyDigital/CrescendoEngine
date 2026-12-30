@@ -52,6 +52,24 @@ uint64_t HashString64(std::string_view text) {
 
 bool FiniteFloat(float value) { return std::isfinite(value); }
 
+bool SameLineIfFits(float nextWidth) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x;
+    if (ImGui::GetItemRectMax().x + style.ItemSpacing.x + nextWidth <= right) {
+        ImGui::SameLine();
+        return true;
+    }
+    return false;
+}
+
+float ButtonWidth(const char* label) {
+    return ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+}
+
+float CheckboxWidth(const char* label) {
+    return ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize(label).x;
+}
+
 std::string FormatString(const char* format, ...) {
     char buffer[256];
     va_list args;
@@ -83,6 +101,43 @@ const char* ArrangementTitle(Grove::FoliageArrangement arrangement) {
     return "Random";
 }
 
+const char* BranchDistributionTitle(Grove::BranchDistribution distribution) {
+    switch (distribution) {
+        case Grove::BranchDistribution::Random: return "Random";
+        case Grove::BranchDistribution::Alternating: return "Alternating";
+        case Grove::BranchDistribution::Opposite: return "Opposite";
+        case Grove::BranchDistribution::Spiral: return "Spiral";
+        case Grove::BranchDistribution::Whorled: return "Whorled";
+        case Grove::BranchDistribution::Forked: return "Forked";
+    }
+    return "Random";
+}
+
+const char* ClumpShapeTitle(Grove::GroundClumpShape shape) {
+    switch (shape) {
+        case Grove::GroundClumpShape::Cluster: return "Cluster";
+        case Grove::GroundClumpShape::Tuft: return "Tuft";
+        case Grove::GroundClumpShape::Tall: return "Tall Reeds";
+        case Grove::GroundClumpShape::Spreading: return "Spreading";
+        case Grove::GroundClumpShape::Fan: return "Fan";
+    }
+    return "Cluster";
+}
+
+const char* CanopyShapeTitle(Grove::CanopyEnvelopeShape shape) {
+    switch (shape) {
+        case Grove::CanopyEnvelopeShape::None: return "None";
+        case Grove::CanopyEnvelopeShape::Conical: return "Conical";
+        case Grove::CanopyEnvelopeShape::Rounded: return "Rounded";
+        case Grove::CanopyEnvelopeShape::Ellipsoidal: return "Ellipsoidal";
+        case Grove::CanopyEnvelopeShape::Columnar: return "Columnar";
+        case Grove::CanopyEnvelopeShape::Spreading: return "Spreading";
+        case Grove::CanopyEnvelopeShape::InvertedCone: return "Inverted Cone";
+        case Grove::CanopyEnvelopeShape::Custom: return "Custom Curve";
+    }
+    return "None";
+}
+
 std::string GroupKindTitle(Grove::ProceduralGroupKind kind) {
     switch (kind) {
         case Grove::ProceduralGroupKind::Tree: return "Tree";
@@ -92,6 +147,8 @@ std::string GroupKindTitle(Grove::ProceduralGroupKind kind) {
         case Grove::ProceduralGroupKind::Foliage: return "Foliage";
         case Grove::ProceduralGroupKind::Mesh: return "Mesh Attachment";
         case Grove::ProceduralGroupKind::Root: return "Root";
+        case Grove::ProceduralGroupKind::GroundClump: return "Ground Clump";
+        case Grove::ProceduralGroupKind::MultiStem: return "Multi-Stem Shrub";
     }
     return "Group";
 }
@@ -105,6 +162,8 @@ ImU32 GroupKindAccent(Grove::ProceduralGroupKind kind) {
         case Grove::ProceduralGroupKind::Twig: return IM_COL32(126, 184, 150, 255);
         case Grove::ProceduralGroupKind::Foliage: return IM_COL32(127, 216, 158, 255);
         case Grove::ProceduralGroupKind::Mesh: return IM_COL32(139, 167, 235, 255);
+        case Grove::ProceduralGroupKind::GroundClump: return IM_COL32(173, 214, 104, 255);
+        case Grove::ProceduralGroupKind::MultiStem: return IM_COL32(191, 151, 109, 255);
     }
     return IM_COL32(160, 170, 180, 255);
 }
@@ -118,17 +177,21 @@ GraphIconKind GroupKindIcon(Grove::ProceduralGroupKind kind) {
         case Grove::ProceduralGroupKind::Twig: return GraphIconKind::Twig;
         case Grove::ProceduralGroupKind::Foliage: return GraphIconKind::Foliage;
         case Grove::ProceduralGroupKind::Mesh: return GraphIconKind::Mesh;
+        case Grove::ProceduralGroupKind::GroundClump: return GraphIconKind::GroundClump;
+        case Grove::ProceduralGroupKind::MultiStem: return GraphIconKind::MultiStem;
     }
     return GraphIconKind::Generic;
 }
 
 bool IsStemKind(Grove::ProceduralGroupKind kind) {
     return kind == Grove::ProceduralGroupKind::Trunk || kind == Grove::ProceduralGroupKind::Branch ||
-           kind == Grove::ProceduralGroupKind::Twig || kind == Grove::ProceduralGroupKind::Root;
+           kind == Grove::ProceduralGroupKind::Twig || kind == Grove::ProceduralGroupKind::Root ||
+           kind == Grove::ProceduralGroupKind::MultiStem;
 }
 
 bool IsLeafKind(Grove::ProceduralGroupKind kind) {
-    return kind == Grove::ProceduralGroupKind::Foliage || kind == Grove::ProceduralGroupKind::Mesh;
+    return kind == Grove::ProceduralGroupKind::Foliage || kind == Grove::ProceduralGroupKind::Mesh ||
+           kind == Grove::ProceduralGroupKind::GroundClump;
 }
 
 bool DragDouble(const char* label, double& value, double speed = 0.05,
@@ -210,7 +273,8 @@ bool ValidParent(Grove::ProceduralGroupKind child, Grove::ProceduralGroupKind pa
     if (child == Grove::ProceduralGroupKind::Tree) return false;
     if (parent == Grove::ProceduralGroupKind::Tree) {
         return child == Grove::ProceduralGroupKind::Trunk || child == Grove::ProceduralGroupKind::Root ||
-               child == Grove::ProceduralGroupKind::Mesh;
+               child == Grove::ProceduralGroupKind::Mesh || child == Grove::ProceduralGroupKind::GroundClump ||
+               child == Grove::ProceduralGroupKind::MultiStem;
     }
     if (!IsStemKind(parent)) return false;
     return child == Grove::ProceduralGroupKind::Branch || child == Grove::ProceduralGroupKind::Twig ||
@@ -548,6 +612,12 @@ struct GroveTreeEditor::Impl {
             {"card_wireframe", previewSettings.cardWireframe},
             {"show_debug_markers", previewSettings.showDebugMarkers},
             {"isolate_selected", previewSettings.isolateSelected},
+            {"show_canopy_envelope", previewSettings.showCanopyEnvelope},
+            {"show_branch_skeleton", previewSettings.showBranchSkeleton},
+            {"show_whorl_levels", previewSettings.showWhorlLevels},
+            {"show_attachments", previewSettings.showAttachments},
+            {"show_ground_plane", previewSettings.showGroundPlane},
+            {"respect_backface_culling", previewSettings.respectBackfaceCulling},
             {"background", Vec3Json(previewSettings.background)},
             {"light_direction", Vec3Json(previewSettings.lightDirection)},
         };
@@ -596,6 +666,12 @@ struct GroveTreeEditor::Impl {
             JsonBool(*previewIt, "card_wireframe", previewSettings.cardWireframe);
             JsonBool(*previewIt, "show_debug_markers", previewSettings.showDebugMarkers);
             JsonBool(*previewIt, "isolate_selected", previewSettings.isolateSelected);
+            JsonBool(*previewIt, "show_canopy_envelope", previewSettings.showCanopyEnvelope);
+            JsonBool(*previewIt, "show_branch_skeleton", previewSettings.showBranchSkeleton);
+            JsonBool(*previewIt, "show_whorl_levels", previewSettings.showWhorlLevels);
+            JsonBool(*previewIt, "show_attachments", previewSettings.showAttachments);
+            JsonBool(*previewIt, "show_ground_plane", previewSettings.showGroundPlane);
+            JsonBool(*previewIt, "respect_backface_culling", previewSettings.respectBackfaceCulling);
             if (previewSettings.foliageOnly && previewSettings.branchesOnly) previewSettings.branchesOnly = false;
             const auto background = previewIt->find("background");
             if (background != previewIt->end()) JsonVec3(*background, previewSettings.background);
@@ -972,7 +1048,8 @@ struct GroveTreeEditor::Impl {
         group.id = id;
         group.kind = kind;
         group.parent = parentId;
-        group.material = kind == Grove::ProceduralGroupKind::Foliage ? "foliage" : "bark";
+        group.material = (kind == Grove::ProceduralGroupKind::Foliage ||
+                          kind == Grove::ProceduralGroupKind::GroundClump) ? "foliage" : "bark";
         group.growthCurve = Grove::DistributionCurve::Linear(1.0, 0.9);
         group.branchAngle = {40.0, 72.0};
         group.azimuth = {0.0, 360.0};
@@ -1087,6 +1164,41 @@ struct GroveTreeEditor::Impl {
                 group.pivot = "base";
                 group.windStart = 0.3;
                 group.windEnd = 0.6;
+                group.material = "bark";
+                break;
+            case Grove::ProceduralGroupKind::GroundClump:
+                group.count = {7.0, 9.0};
+                group.clumpShape = Grove::GroundClumpShape::Cluster;
+                group.clumpRadius = 0.30;
+                group.bladeWidth = {0.035, 0.06};
+                group.bladeHeight = {0.35, 0.70};
+                group.baseSpread = 0.35;
+                group.curvature = 0.18;
+                group.heightVariation = 0.3;
+                group.radialArrangement = 0.6;
+                group.groundEmbedding = 0.01;
+                group.windStart = 0.05;
+                group.windEnd = 1.0;
+                group.windFlexibility = 0.9;
+                group.cardMode = Grove::FoliageCardMode::FoldedCard;
+                group.cardSegments = 1;
+                group.material = "foliage";
+                break;
+            case Grove::ProceduralGroupKind::MultiStem:
+                group.length = {0.7, 1.0};
+                group.baseRadius = 0.025;
+                group.tipRadius = 0.006;
+                group.taper = 0.8;
+                group.radialResolution = 4;
+                group.longitudinalResolution = 2;
+                group.curvature = 0.10;
+                group.directionalNoise = 0.08;
+                group.count = {4.0, 5.0};
+                group.scaleVariation = {0.8, 1.2};
+                group.clumpRadius = 0.32;
+                group.baseSpread = 0.65;
+                group.windStart = 0.05;
+                group.windEnd = 0.35;
                 group.material = "bark";
                 break;
             case Grove::ProceduralGroupKind::Tree:
@@ -1732,9 +1844,13 @@ struct GroveTreeEditor::Impl {
 
     std::string GroupSummary(const Grove::ProceduralGroup& group) const {
         switch (group.kind) {
-            case Grove::ProceduralGroupKind::Tree:
-                return FormatString("%u variants | %zu groups | seed %llu", definition.variants,
-                                    definition.groups.size(), static_cast<unsigned long long>(definition.seed));
+            case Grove::ProceduralGroupKind::Tree: {
+                std::string summary = FormatString("%u variants | %zu groups | seed %llu", definition.variants,
+                                                   definition.groups.size(), static_cast<unsigned long long>(definition.seed));
+                if (definition.canopy.Enabled())
+                    summary += FormatString(" | %s canopy", CanopyShapeTitle(definition.canopy.shape));
+                return summary;
+            }
             case Grove::ProceduralGroupKind::Trunk:
                 return FormatString("L %.2f-%.2f m | R %.3f -> %.3f", group.length.min, group.length.max,
                                     group.baseRadius, group.tipRadius);
@@ -1742,17 +1858,37 @@ struct GroveTreeEditor::Impl {
                 return FormatString("x%g-%g | L %.2f-%.2f m", group.count.min, group.count.max,
                                     group.length.min, group.length.max);
             case Grove::ProceduralGroupKind::Branch:
-            case Grove::ProceduralGroupKind::Twig:
-                return FormatString("x%g-%g | L %.2f-%.2f m | %g-%g deg",
-                                    group.count.min, group.count.max, group.length.min, group.length.max,
-                                    group.branchAngle.min, group.branchAngle.max);
-            case Grove::ProceduralGroupKind::Foliage:
-                return FormatString("x%g-%g | card %.2fx%.2f m", group.count.min, group.count.max,
-                                    group.cardWidth, group.cardHeight);
+            case Grove::ProceduralGroupKind::Twig: {
+                std::string summary = FormatString("x%g-%g | L %.2f-%.2f m | %g-%g deg",
+                                                   group.count.min, group.count.max, group.length.min,
+                                                   group.length.max, group.branchAngle.min, group.branchAngle.max);
+                if (group.branchDistribution != Grove::BranchDistribution::Random) {
+                    const auto name = Grove::BranchDistributionName(group.branchDistribution);
+                    summary += " | ";
+                    summary.append(name.data(), name.size());
+                }
+                if (group.forkProbability > 0.0)
+                    summary += FormatString(" | fork %.0f%%", group.forkProbability * 100.0);
+                return summary;
+            }
+            case Grove::ProceduralGroupKind::Foliage: {
+                std::string summary = FormatString("x%g-%g | %s %.2fx%.2f m", group.count.min, group.count.max,
+                                                   CardModeTitle(group.cardMode), group.cardWidth, group.cardHeight);
+                if (!group.foliageAtlas.empty()) summary += " | atlas";
+                return summary;
+            }
             case Grove::ProceduralGroupKind::Mesh:
                 return group.meshAssets.empty() ? "No mesh asset"
                     : FormatString("%zu asset%s | %s", group.meshAssets.size(),
                                    group.meshAssets.size() == 1 ? "" : "s", group.meshAssets.front().c_str());
+            case Grove::ProceduralGroupKind::GroundClump:
+                return FormatString("%s | x%g-%g blades | R %.2f m | L %.2f-%.2f m",
+                                    ClumpShapeTitle(group.clumpShape), group.count.min, group.count.max,
+                                    group.clumpRadius, group.bladeHeight.min, group.bladeHeight.max);
+            case Grove::ProceduralGroupKind::MultiStem:
+                return FormatString("x%g-%g stems | L %.2f-%.2f m | R %.2f m",
+                                    group.count.min, group.count.max, group.length.min, group.length.max,
+                                    group.clumpRadius);
         }
         return {};
     }
@@ -2126,6 +2262,35 @@ struct GroveTreeEditor::Impl {
             return;
         }
         bool changed = false;
+        if (group.kind == Grove::ProceduralGroupKind::GroundClump ||
+            group.kind == Grove::ProceduralGroupKind::MultiStem) {
+            RangeEditor(group.kind == Grove::ProceduralGroupKind::GroundClump ? "Blade Count" : "Stem Count",
+                        group.count, 0.0, static_cast<double>(Grove::MaxProceduralCount), 1.0, true);
+            if (ResetButton("count")) { group.count = defaults.count; changed = true; }
+            if (group.kind == Grove::ProceduralGroupKind::GroundClump) {
+                static const char* clumpItems[] = {"Cluster", "Tuft", "Tall Reeds", "Spreading", "Fan"};
+                int clumpShape = static_cast<int>(group.clumpShape);
+                ImGui::SetNextItemWidth(-165.0f);
+                if (ImGui::Combo("Clump Shape", &clumpShape, clumpItems, 5)) {
+                    group.clumpShape = static_cast<Grove::GroundClumpShape>(clumpShape);
+                    changed = true;
+                }
+            }
+            changed |= DragDoubleReset("Clump Radius (m)", group.clumpRadius, defaults.clumpRadius, 0.01, 0.005, 20.0,
+                                       "%.3f", "Radius of the ground attachment region");
+            changed |= DragDoubleReset("Base Spread", group.baseSpread, defaults.baseSpread, 0.01, 0.0, 1.0,
+                                       "%.3f", "Outward lean/spread of stems or blades from their base");
+            changed |= DragDoubleReset("Lean Direction (deg)", group.leanDirection, defaults.leanDirection, 1.0, 0.0, 360.0,
+                                       "%.1f", "World azimuth of the dominant lean direction");
+            if (group.kind == Grove::ProceduralGroupKind::GroundClump) {
+                changed |= DragDoubleReset("Radial Arrangement", group.radialArrangement, defaults.radialArrangement, 0.01, 0.0, 1.0,
+                                           "%.3f", "Blend between random and evenly spaced radial placement");
+                changed |= DragDoubleReset("Ground Embedding (m)", group.groundEmbedding, defaults.groundEmbedding, 0.005, 0.0, 0.5,
+                                           "%.3f", "Depth of the blade bases below the ground plane");
+            }
+            (void)changed;
+            return;
+        }
         if (group.kind != Grove::ProceduralGroupKind::Root) {
             changed |= RangeEditor("Count", group.count, 0.0, static_cast<double>(Grove::MaxProceduralCount), 1.0, true);
             if (ResetButton("count")) { group.count = defaults.count; changed = true; }
@@ -2133,10 +2298,58 @@ struct GroveTreeEditor::Impl {
                                        "%.3f", "Normalized position along the parent stem where attachments start");
             changed |= DragDoubleReset("Attach End", group.attachEnd, defaults.attachEnd, 0.01, 0.0, 1.0,
                                        "%.3f", "Normalized position along the parent stem where attachments end");
-            if (ImGui::SmallButton("Reset Curve")) { group.growthCurve = defaults.growthCurve; changed = true; }
+            if (ImGui::SmallButton("Reset Growth Curve")) { group.growthCurve = defaults.growthCurve; changed = true; }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("Reset growth distribution curve");
             if (DrawCurveEditor("##GrowthCurveEditor", group.growthCurve.points, curveEditorStates[group.id])) changed = true;
-            if (group.kind != Grove::ProceduralGroupKind::Foliage) {
+            const bool branchLike = group.kind == Grove::ProceduralGroupKind::Branch ||
+                                    group.kind == Grove::ProceduralGroupKind::Twig;
+            if (branchLike) {
+                static const char* distributionItems[] = {"Random", "Alternating", "Opposite", "Spiral", "Whorled", "Forked"};
+                int distribution = static_cast<int>(group.branchDistribution);
+                ImGui::SetNextItemWidth(-165.0f);
+                if (ImGui::Combo("Branch Distribution", &distribution, distributionItems, 6)) {
+                    group.branchDistribution = static_cast<Grove::BranchDistribution>(distribution);
+                    changed = true;
+                }
+                if (group.branchDistribution == Grove::BranchDistribution::Whorled) {
+                    int perWhorl = static_cast<int>(group.branchesPerWhorl);
+                    ImGui::SetNextItemWidth(-165.0f);
+                    if (ImGui::DragInt("Branches / Whorl", &perWhorl, 1, 1, 64)) {
+                        group.branchesPerWhorl = static_cast<uint32_t>(perWhorl);
+                        changed = true;
+                    }
+                    int whorls = static_cast<int>(group.whorlCount);
+                    ImGui::SetNextItemWidth(-165.0f);
+                    if (ImGui::DragInt("Whorl Count (0=auto)", &whorls, 1, 0, 128)) {
+                        group.whorlCount = static_cast<uint32_t>(whorls);
+                        changed = true;
+                    }
+                    changed |= DragDoubleReset("Vertical Spacing", group.verticalSpacing, defaults.verticalSpacing, 0.01, 0.0, 1.0,
+                                               "%.3f", "Normalized parent height between whorl levels (0 derives spacing)");
+                }
+                if (group.branchDistribution != Grove::BranchDistribution::Random) {
+                    changed |= DragDoubleReset("Angular Offset (deg)", group.angularOffset, defaults.angularOffset, 1.0, -3600.0, 3600.0,
+                                               "%.1f", "Degrees added per pattern level/step");
+                }
+                changed |= DragDoubleReset("Azimuth Variation (deg)", group.azimuthVariation, defaults.azimuthVariation, 0.5, 0.0, 180.0,
+                                           "%.1f", "Deterministic azimuth jitter around the pattern");
+                changed |= RangeEditor("Branch Elevation (deg)", group.branchAngle, 0.0, 180.0, 1.0);
+                if (ResetButton("branchAngle")) { group.branchAngle = defaults.branchAngle; changed = true; }
+                changed |= DragDoubleReset("Growth Direction", group.growthDirection, defaults.growthDirection, 0.01, -1.0, 1.0,
+                                           "%.3f", "Vertical growth bias: negative droops, positive ascends");
+                const auto drawCurve = [&](const char* label, const char* id, Grove::DistributionCurve& curve,
+                                           const Grove::DistributionCurve& defaultCurve) {
+                    ImGui::PushID(id);
+                    ImGui::TextDisabled("%s", label);
+                    if (ImGui::SmallButton("Reset")) { curve = defaultCurve; changed = true; }
+                    if (DrawCurveEditor("##Curve", curve.points, curveEditorStates[group.id + "." + id])) changed = true;
+                    ImGui::PopID();
+                };
+                drawCurve("Length Curve (along parent)", "LengthCurve", group.lengthCurve, defaults.lengthCurve);
+                drawCurve("Thickness Curve (along parent)", "ThicknessCurve", group.thicknessCurve, defaults.thicknessCurve);
+                drawCurve("Angle Curve (along parent)", "AngleCurve", group.angleCurve, defaults.angleCurve);
+                drawCurve("Density Curve (along parent)", "DensityCurve", group.densityCurve, defaults.densityCurve);
+            } else if (group.kind != Grove::ProceduralGroupKind::Foliage) {
                 changed |= RangeEditor("Branch Angle (deg)", group.branchAngle, 0.0, 180.0, 1.0);
                 if (ResetButton("branchAngle")) { group.branchAngle = defaults.branchAngle; changed = true; }
             }
@@ -2152,10 +2365,30 @@ struct GroveTreeEditor::Impl {
                 }
                 changed |= DragDoubleReset("Tip Clustering", group.tipClustering, defaults.tipClustering, 0.01, 0.0, 1.0,
                                            "%.3f", "Bias placement toward parent tips");
+                changed |= DragDoubleReset("Branch Tip Coverage", group.branchTipCoverage, defaults.branchTipCoverage, 0.01, 0.0, 1.0,
+                                           "%.3f", "Additional bias toward branch tips for silhouette coverage");
+                changed |= DragDoubleReset("Outer Canopy Bias", group.outerCanopyBias, defaults.outerCanopyBias, 0.01, 0.0, 1.0,
+                                           "%.3f", "Push card scale/spread toward the authored canopy shell");
+                changed |= DragDoubleReset("Interior Density", group.interiorDensity, defaults.interiorDensity, 0.01, 0.0, 2.0,
+                                           "%.3f", "Relative foliage density inside the canopy interior");
+                changed |= DragDoubleReset("Foliage Clustering", group.foliageClustering, defaults.foliageClustering, 0.01, 0.0, 1.0,
+                                           "%.3f", "Cluster cards around repeated attachment centers");
+                changed |= DragDoubleReset("Cluster Radius (m)", group.clusterRadius, defaults.clusterRadius, 0.01, 0.0, 4.0,
+                                           "%.3f", "Additional spread for clustered foliage");
+                changed |= DragDoubleReset("Cluster Orientation", group.clusterOrientation, defaults.clusterOrientation, 0.01, 0.0, 1.0,
+                                           "%.3f", "Align card roll with cluster azimuth");
+                changed |= DragDoubleReset("Density Variation", group.densityVariation, defaults.densityVariation, 0.01, 0.0, 1.0,
+                                           "%.3f", "Deterministic density variation along the parent");
+                changed |= DragDoubleReset("Minimum Spacing", group.minimumSpacing, defaults.minimumSpacing, 0.005, 0.0, 1.0,
+                                           "%.3f", "Minimum normalized spacing between foliage candidates");
                 changed |= DragDoubleReset("Radial Spread", group.radialSpread, defaults.radialSpread, 0.02, 0.0, 2.0,
                                            "%.3f", "Outward offset from the parent stem surface");
                 changed |= DragDoubleReset("Spacing Jitter", group.spacingJitter, defaults.spacingJitter, 0.01, 0.0, 1.0,
                                            "%.3f", "Random horizontal spacing variation");
+                if (ImGui::SmallButton("Reset Card Scale Curve")) { group.cardScaleCurve = defaults.cardScaleCurve; changed = true; }
+                ImGui::TextDisabled("Leaf Card Scale by Parent Position");
+                if (DrawCurveEditor("##CardScaleCurve", group.cardScaleCurve.points,
+                                    curveEditorStates[group.id + ".CardScale"])) changed = true;
             }
         } else {
             changed |= RangeEditor("Count", group.count, 0.0, static_cast<double>(Grove::MaxProceduralCount), 1.0, true);
@@ -2197,6 +2430,34 @@ struct GroveTreeEditor::Impl {
                                 "%.3f", "Smooth directional wobble amplitude")) {}
             if (DragDoubleReset("Gravity / Droop", group.gravity, defaults.gravity, 0.01, -8.0, 8.0,
                                 "%.3f", "World-down droop along the stem")) {}
+        }
+        if (group.kind == Grove::ProceduralGroupKind::GroundClump) {
+            ImGui::TextDisabled("Ground clump blades (units: metres)");
+            RangeEditor("Blade Width (m)", group.bladeWidth, 0.005, 5.0, 0.005);
+            if (ResetButton("bladeWidth")) group.bladeWidth = defaults.bladeWidth;
+            RangeEditor("Blade Height (m)", group.bladeHeight, 0.02, 20.0, 0.01);
+            if (ResetButton("bladeHeight")) group.bladeHeight = defaults.bladeHeight;
+            changed |= ImGui::Checkbox("Textured Grass Cards", &group.texturedCards);
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Generate atlas-mapped foliage card blades instead of procedural tapered blades");
+            if (group.texturedCards) {
+                static const char* modeItems[] = {"Single Quad", "Bent Card", "Crossed Cards", "Triple Crossed Cards", "Folded Card"};
+                int mode = static_cast<int>(group.cardMode);
+                ImGui::SetNextItemWidth(-165.0f);
+                if (ImGui::Combo("Card Mode", &mode, modeItems, 5)) {
+                    group.cardMode = static_cast<Grove::FoliageCardMode>(mode);
+                    changed = true;
+                }
+                int segments = static_cast<int>(group.cardSegments);
+                ImGui::SetNextItemWidth(-165.0f);
+                if (ImGui::DragInt("Card Segments", &segments, 1, 1, static_cast<int>(Grove::MaxProceduralCardSegments))) {
+                    group.cardSegments = static_cast<uint32_t>(segments);
+                    changed = true;
+                }
+                changed |= DragDoubleReset("Bend Amount", group.bendAmount, defaults.bendAmount, 0.01, 0.0, 1.0);
+                changed |= DragDoubleReset("Fold Angle (deg)", group.foldAngle, defaults.foldAngle, 1.0, 0.0, 180.0);
+            } else {
+                ImGui::TextDisabled("Procedural tapered blades (enable Textured Grass Cards for atlas cards).");
+            }
         }
         if (group.kind == Grove::ProceduralGroupKind::Foliage) {
             ImGui::TextDisabled("Foliage cards (units: metres)");
@@ -2304,7 +2565,7 @@ struct GroveTreeEditor::Impl {
     void DrawGrowthSection(Grove::ProceduralGroup& group, const Grove::ProceduralGroup& defaults) {
         if (!SectionHeader("Growth")) return;
         if (group.kind == Grove::ProceduralGroupKind::Tree || group.kind == Grove::ProceduralGroupKind::Root ||
-            group.kind == Grove::ProceduralGroupKind::Mesh) {
+            group.kind == Grove::ProceduralGroupKind::Mesh || group.kind == Grove::ProceduralGroupKind::GroundClump) {
             if (group.kind == Grove::ProceduralGroupKind::Tree) {
                 ImGui::TextDisabled("Tree-level growth is controlled by seed, variants and wind stiffness.");
                 return;
@@ -2312,6 +2573,10 @@ struct GroveTreeEditor::Impl {
             if (group.kind == Grove::ProceduralGroupKind::Root) {
                 RangeEditor("Length / Height (m)", group.length, 0.001, 200.0, 0.05);
                 if (ResetButton("length")) group.length = defaults.length;
+                return;
+            }
+            if (group.kind == Grove::ProceduralGroupKind::GroundClump) {
+                ImGui::TextDisabled("Ground clump height and lean are controlled by Blade Height, Clump Shape and Distribution.");
                 return;
             }
             ImGui::TextDisabled("Imported mesh scale comes from the source asset and attachment transform.");
@@ -2323,6 +2588,28 @@ struct GroveTreeEditor::Impl {
         if (group.kind == Grove::ProceduralGroupKind::Foliage) {
             if (DragDoubleReset("Foliage Density", group.foliageDensity, defaults.foliageDensity, 0.02, 0.0, 4.0,
                                 "%.3f", "Multiplier on the base foliage card count")) {}
+        }
+        if (group.kind == Grove::ProceduralGroupKind::Branch || group.kind == Grove::ProceduralGroupKind::Twig) {
+            ImGui::TextDisabled("Natural Branch Structure");
+            if (DragDoubleReset("Fork Probability", group.forkProbability, defaults.forkProbability, 0.01, 0.0, 1.0,
+                                "%.3f", "Probability of generating a fork child from each branch")) {}
+            if (DragDoubleReset("Fork Angle (deg)", group.forkAngle, defaults.forkAngle, 0.5, 0.0, 180.0,
+                                "%.1f", "Angle between parent branch and fork")) {}
+            if (DragDoubleReset("Child Radius Ratio", group.childRadiusRatio, defaults.childRadiusRatio, 0.01, 0.05, 2.0,
+                                "%.3f", "Fork child radius relative to parent")) {}
+            if (DragDoubleReset("Child Length Ratio", group.childLengthRatio, defaults.childLengthRatio, 0.01, 0.05, 2.0,
+                                "%.3f", "Fork child length relative to parent")) {}
+            int maxForkDepth = static_cast<int>(group.maxForkDepth);
+            ImGui::SetNextItemWidth(-165.0f);
+            if (ImGui::DragInt("Max Fork Depth", &maxForkDepth, 1, 0, 8)) group.maxForkDepth = static_cast<uint32_t>(maxForkDepth);
+            if (ResetButton("maxForkDepth")) group.maxForkDepth = defaults.maxForkDepth;
+            if (ImGui::Checkbox("Terminal Twig Formation", &group.terminalTwigFormation)) {}
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Spawn small terminal twigs at branch tips");
+            int terminalCount = static_cast<int>(group.terminalTwigCount);
+            ImGui::SetNextItemWidth(-165.0f);
+            if (ImGui::DragInt("Terminal Twig Count", &terminalCount, 1, 0, 8))
+                group.terminalTwigCount = static_cast<uint32_t>(terminalCount);
+            if (ResetButton("terminalTwigCount")) group.terminalTwigCount = defaults.terminalTwigCount;
         }
     }
 
@@ -2363,7 +2650,8 @@ struct GroveTreeEditor::Impl {
                 ImGui::EndCombo();
             }
         }
-        if (group.kind == Grove::ProceduralGroupKind::Foliage) {
+        if (group.kind == Grove::ProceduralGroupKind::Foliage ||
+            group.kind == Grove::ProceduralGroupKind::GroundClump) {
             ImGui::SeparatorText("Foliage Atlas");
             if (atlasPathBufferGroup != group.id) {
                 atlasPathBuffer = group.foliageAtlas;
@@ -2434,11 +2722,16 @@ struct GroveTreeEditor::Impl {
             return;
         }
         if (group.kind == Grove::ProceduralGroupKind::Trunk || IsStemKind(group.kind) ||
-            group.kind == Grove::ProceduralGroupKind::Foliage) {
+            group.kind == Grove::ProceduralGroupKind::Foliage ||
+            group.kind == Grove::ProceduralGroupKind::GroundClump) {
             if (DragDoubleReset("Wind Start Weight", group.windStart, defaults.windStart, 0.01, 0.0, 1.0,
                                 "%.3f", "Wind weight at the start of the stem or card")) {}
             if (DragDoubleReset("Wind End Weight", group.windEnd, defaults.windEnd, 0.01, 0.0, 1.0,
                                 "%.3f", "Wind weight at the tip of the stem or card")) {}
+            if (group.kind == Grove::ProceduralGroupKind::GroundClump) {
+                if (DragDoubleReset("Wind Flexibility", group.windFlexibility, defaults.windFlexibility, 0.02, 0.0, 1.0,
+                                    "%.3f", "Scales blade wind response above the ground")) {}
+            }
         }
         if (group.kind == Grove::ProceduralGroupKind::Mesh) {
             if (DragDoubleReset("Wind Start Weight", group.windStart, defaults.windStart, 0.01, 0.0, 1.0)) {}
@@ -2558,11 +2851,58 @@ struct GroveTreeEditor::Impl {
         Grove::ProceduralGroup defaults{};
         DrawGeometrySection(treeGroup, defaults);
         if (SectionHeader("Growth")) ImGui::TextWrapped("Tree-level growth uses the seed and variant settings.");
+        DrawCanopySection();
         DrawVariationSection(treeGroup);
         DrawMaterialsSection(treeGroup);
         DrawWindSection(treeGroup, defaults);
         DrawLodSection(nullptr);
         DrawOptimizationSection(nullptr);
+    }
+
+    void DrawCanopySection() {
+        if (!SectionHeader("Canopy Envelope")) return;
+        auto& canopy = definition.canopy;
+        const Grove::ProceduralCanopy defaults{};
+        static const char* shapeItems[] = {"None", "Conical", "Rounded", "Ellipsoidal", "Columnar",
+                                           "Spreading", "Inverted Cone", "Custom Curve"};
+        int shape = static_cast<int>(canopy.shape);
+        ImGui::SetNextItemWidth(-165.0f);
+        if (ImGui::Combo("Shape", &shape, shapeItems, 8))
+            canopy.shape = static_cast<Grove::CanopyEnvelopeShape>(shape);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Optional procedural canopy envelope influencing branch growth and foliage placement");
+        if (canopy.shape == Grove::CanopyEnvelopeShape::None) {
+            ImGui::TextDisabled("Enable a shape to guide branch extension, angle and foliage placement.");
+            return;
+        }
+        DragDoubleReset("Crown Start Height (m)", canopy.startHeight, defaults.startHeight, 0.05, 0.0, 200.0,
+                        "%.2f", "Height where the crown envelope begins");
+        DragDoubleReset("Crown Height (m)", canopy.height, defaults.height, 0.05, 0.05, 200.0,
+                        "%.2f", "Vertical extent of the crown envelope");
+        DragDoubleReset("Crown Radius (m)", canopy.radius, defaults.radius, 0.05, 0.05, 200.0,
+                        "%.2f", "Maximum horizontal radius of the crown envelope");
+        DragDoubleReset("Horizontal Asymmetry X", canopy.asymmetry.x, defaults.asymmetry.x, 0.01, -1.0, 1.0,
+                        "%.3f", "Shifts the canopy centre along world X");
+        DragDoubleReset("Horizontal Asymmetry Y", canopy.asymmetry.y, defaults.asymmetry.y, 0.01, -1.0, 1.0,
+                        "%.3f", "Shifts the canopy centre along world Y");
+        DragDoubleReset("Lower Canopy Clearance (m)", canopy.lowerClearance, defaults.lowerClearance, 0.01, 0.0, 100.0,
+                        "%.3f", "Distance above the crown start where primary branches are suppressed");
+        DragDoubleReset("Canopy Density", canopy.density, defaults.density, 0.02, 0.0, 2.0,
+                        "%.3f", "Fraction of branch candidates retained by the canopy envelope");
+        DragDoubleReset("Canopy Irregularity", canopy.irregularity, defaults.irregularity, 0.01, 0.0, 1.0,
+                        "%.3f", "Radial irregularity of the envelope profile");
+        DragDoubleReset("Branch Extension", canopy.branchExtension, defaults.branchExtension, 0.02, 0.0, 1.0,
+                        "%.3f", "Extend or shorten branches toward the envelope shell");
+        DragDoubleReset("Outer Silhouette Variation", canopy.outerVariation, defaults.outerVariation, 0.01, 0.0, 1.0,
+                        "%.3f", "Radial variation around the canopy profile");
+        if (canopy.shape == Grove::CanopyEnvelopeShape::Custom) {
+            if (ImGui::SmallButton("Reset Silhouette Curve")) canopy.silhouette = defaults.silhouette;
+            ImGui::TextDisabled("Custom silhouette radius (0 = trunk, 1 = crown radius) by normalized height");
+            if (DrawCurveEditor("##CanopySilhouetteCurve", canopy.silhouette.points,
+                                curveEditorStates["canopy.silhouette"])) {}
+        } else {
+            ImGui::TextDisabled("Envelope profile: %s", CanopyShapeTitle(canopy.shape));
+        }
     }
 
     void DrawGroupInspector(Grove::ProceduralGroup& group) {
@@ -2627,6 +2967,19 @@ struct GroveTreeEditor::Impl {
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Overlay wireframe triangles on foliage cards");
         if (ImGui::Checkbox("Pivot / Normal Markers", &previewSettings.showDebugMarkers)) workspaceDirty = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Show attachment pivot crosses and card normal lines (select a foliage group to filter)");
+        ImGui::SeparatorText("Canopy & Structure Overlays");
+        if (ImGui::Checkbox("Canopy Envelope", &previewSettings.showCanopyEnvelope)) workspaceDirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Draw the authored canopy envelope wireframe");
+        if (ImGui::Checkbox("Branch Skeleton", &previewSettings.showBranchSkeleton)) workspaceDirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Draw generated stem centerlines");
+        if (ImGui::Checkbox("Whorl Levels", &previewSettings.showWhorlLevels)) workspaceDirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mark whorled branch attachment levels");
+        if (ImGui::Checkbox("Attachments", &previewSettings.showAttachments)) workspaceDirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Mark branch, foliage and ground attachment positions");
+        if (ImGui::Checkbox("Ground Plane", &previewSettings.showGroundPlane)) workspaceDirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Draw a neutral ground reference grid");
+        if (ImGui::Checkbox("Runtime Backface Culling", &previewSettings.respectBackfaceCulling)) workspaceDirty = true;
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cull single-sided materials like the Grove runtime; double-sided foliage remains visible both ways");
         ImGui::Separator();
         if (ImGui::ColorEdit3("Background", &previewSettings.background.x)) workspaceDirty = true;
         float light[3] = {previewSettings.lightDirection.x, previewSettings.lightDirection.y, previewSettings.lightDirection.z};
@@ -2691,33 +3044,34 @@ struct GroveTreeEditor::Impl {
             workspaceDirty = true;
         }
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Preview shading mode");
-        ImGui::SameLine();
+        SameLineIfFits(CheckboxWidth("Grid"));
         if (ImGui::Checkbox("Grid", &previewSettings.showGrid)) workspaceDirty = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ground grid (1 m spacing)");
-        ImGui::SameLine();
+        SameLineIfFits(CheckboxWidth("Wind"));
         if (ImGui::Checkbox("Wind", &previewSettings.windPreview)) workspaceDirty = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Animate procedural wind sway in the preview");
-        ImGui::SameLine();
+        SameLineIfFits(CheckboxWidth("Highlight"));
         if (ImGui::Checkbox("Highlight", &previewSettings.highlightSelection)) workspaceDirty = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Highlight geometry belonging to the selected group");
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Tree"));
         if (ImGui::Button("Tree")) frameTreeRequested = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Frame the whole tree");
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Sel"));
         if (ImGui::Button("Sel")) frameSelectedRequested = true;
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Frame the selected group");
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Settings"));
         if (ImGui::Button("Settings")) previewSettingsPopupRequested = true;
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Background, lighting and camera reset");
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("Background, lighting, overlays and camera reset");
         DrawPreviewSettingsPopup();
 
+        SameLineIfFits(ImGui::CalcTextSize("Variant").x);
         ImGui::TextUnformatted("Variant");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(78.0f);
         if (ImGui::DragInt("##GrovePreviewVariant", &previewVariant, 1.0f, 0, std::max(0, static_cast<int>(definition.variants) - 1))) {
             previewDirty = true;
         }
-        ImGui::SameLine();
+        SameLineIfFits(ImGui::CalcTextSize("LOD").x);
         ImGui::TextUnformatted("LOD");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(72.0f);
@@ -2725,16 +3079,17 @@ struct GroveTreeEditor::Impl {
             previewLod = std::clamp(previewLod, 0, std::max(0, static_cast<int>(previewData.lods.size()) - 1));
         }
         if (previewValid && previewData.lods.size() > 1) {
-            ImGui::SameLine();
+            SameLineIfFits(ButtonWidth("LOD-") + 4.0f);
             if (ImGui::SmallButton("LOD-")) previewLod = std::clamp(previewLod - 1, 0, static_cast<int>(previewData.lods.size()) - 1);
-            ImGui::SameLine();
+            SameLineIfFits(ButtonWidth("LOD+") + 4.0f);
             if (ImGui::SmallButton("LOD+")) previewLod = std::clamp(previewLod + 1, 0, static_cast<int>(previewData.lods.size()) - 1);
         }
         if (previewValid && !previewData.lods.empty()) {
-            ImGui::SameLine();
             const auto& currentLod = previewData.lods[static_cast<std::size_t>(
                 std::clamp(previewLod, 0, static_cast<int>(previewData.lods.size()) - 1))];
-            ImGui::TextDisabled("| %zu tris | %u inst", currentLod.stats.triangles, currentLod.stats.instances);
+            const std::string stats = FormatString("| %zu tris | %u inst", currentLod.stats.triangles, currentLod.stats.instances);
+            SameLineIfFits(ImGui::CalcTextSize(stats.c_str()).x);
+            ImGui::TextDisabled("%s", stats.c_str());
         }
 
         const ImVec2 available = ImGui::GetContentRegionAvail();
@@ -2794,6 +3149,12 @@ struct GroveTreeEditor::Impl {
             options.branchesOnly = previewSettings.branchesOnly;
             options.cardWireframe = previewSettings.cardWireframe;
             options.showDebugMarkers = previewSettings.showDebugMarkers;
+            options.showCanopyEnvelope = previewSettings.showCanopyEnvelope;
+            options.showBranchSkeleton = previewSettings.showBranchSkeleton;
+            options.showWhorlLevels = previewSettings.showWhorlLevels;
+            options.showAttachments = previewSettings.showAttachments;
+            options.showGroundPlane = previewSettings.showGroundPlane;
+            options.respectBackfaceCulling = previewSettings.respectBackfaceCulling;
             options.isolateGroup = previewSettings.isolateSelected ? PreviewSelectedGroup() : std::string{};
             options.background = previewSettings.background;
             options.lightDirection = previewSettings.lightDirection;
@@ -2873,19 +3234,20 @@ struct GroveTreeEditor::Impl {
         ImGui::BeginChild("##GroveSpeciesList", ImVec2(0.0f, 120.0f), true);
         if (projectDefinitions.empty()) ImGui::TextDisabled("No .gtree files under assets");
         for (const auto& entry : projectDefinitions) {
-            std::string label = entry;
-            const auto pos = label.rfind("project://");
-            if (pos == 0) label = label.substr(9);
+            const auto slash = entry.find_last_of('/');
+            const std::string label = slash == std::string::npos ? entry : entry.substr(slash + 1);
             if (ImGui::Selectable(label.c_str(), selectedProjectDefinition == entry)) {
                 selectedProjectDefinition = entry;
                 if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) LoadDefinition(entry);
             }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", entry.c_str());
         }
         ImGui::EndChild();
         ImGui::Separator();
         ImGui::TextUnformatted("Definition");
         ImGui::SetNextItemWidth(-1.0f);
         ImGui::InputText("##DefinitionPath", pathBuffer, sizeof(pathBuffer));
+        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", pathBuffer);
         if (ImGui::Button("Load File")) LoadDefinition(pathBuffer);
         ImGui::SameLine();
         if (ImGui::Button("Save")) SaveDefinition(path);
@@ -2899,7 +3261,8 @@ struct GroveTreeEditor::Impl {
             : Grove::ProceduralGroupKind::Tree;
         for (const auto kind : {Grove::ProceduralGroupKind::Trunk, Grove::ProceduralGroupKind::Root,
                                 Grove::ProceduralGroupKind::Branch, Grove::ProceduralGroupKind::Twig,
-                                Grove::ProceduralGroupKind::Foliage, Grove::ProceduralGroupKind::Mesh}) {
+                                Grove::ProceduralGroupKind::Foliage, Grove::ProceduralGroupKind::Mesh,
+                                Grove::ProceduralGroupKind::GroundClump, Grove::ProceduralGroupKind::MultiStem}) {
             if (!ValidParent(kind, parentKind)) continue;
             if (ImGui::Button(GroupKindTitle(kind).c_str(), ImVec2(-1.0f, 0.0f))) AddGroup(kind, selectedId);
         }
@@ -2929,10 +3292,10 @@ struct GroveTreeEditor::Impl {
                                                             static_cast<unsigned long long>(previewGenerationCount));
                 ImGui::EndTable();
             }
-            if (triPct > 80.0f) ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "Warning: triangle count is above 80%% of the configured budget");
-            if (vertPct > 80.0f) ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "Warning: vertex count is above 80%% of the configured budget");
             for (const auto& warning : previewWarnings)
                 ImGui::TextColored(ImVec4(1.0f, 0.72f, 0.25f, 1.0f), "Warning: %s", warning.c_str());
+            if (lod.stats.foliageOverdraw > 0.0f)
+                ImGui::TextDisabled("Estimated foliage overdraw: %.2fx canopy silhouette", lod.stats.foliageOverdraw);
             if (ImGui::CollapsingHeader("Per-group contribution")) {
                 std::vector<std::pair<std::string, Grove::ProceduralGroupStats>> entries(lod.groupStats.begin(), lod.groupStats.end());
                 std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
@@ -3054,7 +3417,7 @@ struct GroveTreeEditor::Impl {
     void DrawToolbar(bool* open) {
         (void)open;
         if (ImGui::Button("New Tree")) NewTree();
-        ImGui::SameLine();
+        SameLineIfFits(120.0f);
         ImGui::SetNextItemWidth(120.0f);
         const std::string presetName = std::string(Grove::ProceduralPresetName(static_cast<Grove::ProceduralPreset>(presetSelection)));
         if (ImGui::BeginCombo("##ToolbarPreset", presetName.c_str())) {
@@ -3064,29 +3427,29 @@ struct GroveTreeEditor::Impl {
             }
             ImGui::EndCombo();
         }
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Load Preset"));
         if (ImGui::Button("Load Preset")) LoadPreset(static_cast<Grove::ProceduralPreset>(presetSelection));
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Undo"));
         if (ImGui::Button("Undo") || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
                                       ImGui::IsKeyPressed(ImGuiKey_Z, false) && ImGui::GetIO().KeyCtrl)) Undo();
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Ctrl+Z");
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Redo"));
         if (ImGui::Button("Redo") || (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
                                       ImGui::IsKeyPressed(ImGuiKey_Y, false) && ImGui::GetIO().KeyCtrl)) Redo();
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Randomize Seed"));
         if (ImGui::Button("Randomize Seed")) RandomizeTreeSeed();
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Compile Runtime..."));
         if (ImGui::Button("Compile Runtime...")) compilePopupRequested = true;
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Foliage Atlas"));
         if (ImGui::Button("Foliage Atlas")) workspace.showAtlasEditor = true;
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Panels"));
         if (ImGui::Button("Panels")) panelMenuRequested = true;
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Maximize Preview"));
         if (ImGui::Button(workspace.previewMaximized ? "Restore Layout" : "Maximize Preview")) {
             workspace.previewMaximized = !workspace.previewMaximized;
             workspaceDirty = true;
         }
-        ImGui::SameLine();
+        SameLineIfFits(ButtonWidth("Reset Layout"));
         if (ImGui::Button("Reset Layout")) ResetWorkspaceLayout();
 
         if (panelMenuRequested) {

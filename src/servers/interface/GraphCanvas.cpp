@@ -154,6 +154,31 @@ void DrawIcon(ImDrawList* draw, GraphIconKind icon, const ImVec2& center, float 
                           ImVec2(center.x + half * 0.85f, center.y + half * 0.35f), color, std::max(1.2f, size * 0.07f));
             break;
         }
+        case GraphIconKind::GroundClump: {
+            const float stroke = std::max(1.2f, size * 0.10f);
+            for (int i = -2; i <= 2; ++i) {
+                const float baseX = center.x + static_cast<float>(i) * size * 0.16f;
+                const float bend = static_cast<float>(i) * size * 0.07f;
+                draw->AddLine(ImVec2(baseX, center.y + half * 0.80f),
+                              ImVec2(baseX + bend, center.y - half * 0.45f), color, stroke);
+            }
+            draw->AddLine(ImVec2(center.x - half * 0.85f, center.y + half * 0.80f),
+                          ImVec2(center.x + half * 0.85f, center.y + half * 0.80f), soft, std::max(1.0f, stroke * 0.8f));
+            break;
+        }
+        case GraphIconKind::MultiStem: {
+            const float stroke = std::max(1.4f, size * 0.11f);
+            draw->AddLine(ImVec2(center.x, center.y + half * 0.80f),
+                          ImVec2(center.x - half * 0.58f, center.y - half * 0.45f), color, stroke);
+            draw->AddLine(ImVec2(center.x, center.y + half * 0.80f),
+                          ImVec2(center.x, center.y - half * 0.75f), color, stroke);
+            draw->AddLine(ImVec2(center.x, center.y + half * 0.80f),
+                          ImVec2(center.x + half * 0.62f, center.y - half * 0.38f), color, stroke);
+            draw->AddCircleFilled(ImVec2(center.x - half * 0.30f, center.y - half * 0.42f), size * 0.12f, soft);
+            draw->AddCircleFilled(ImVec2(center.x + half * 0.34f, center.y - half * 0.35f), size * 0.12f, soft);
+            draw->AddCircleFilled(ImVec2(center.x, center.y - half * 0.70f), size * 0.11f, soft);
+            break;
+        }
         case GraphIconKind::Generic:
         default:
             draw->AddCircleFilled(center, half * 0.65f, color);

@@ -23,6 +23,8 @@ enum class GraphIconKind {
     Twig,
     Foliage,
     Mesh,
+    GroundClump,
+    MultiStem,
 };
 
 struct GraphCanvasNode {

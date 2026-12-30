@@ -29,6 +29,7 @@ constexpr uint32_t previewTextureSlots = 17; // 16 materials + white fallback or
 
 enum class PreviewPipelineKind {
     Fill,
+    FillCulled,
     Wireframe,
     Grid,
     Marker,
@@ -88,7 +89,7 @@ void CreatePipeline(GrovePreviewState& state, PreviewPipelineKind kind, VkPipeli
 
     VkPipelineRasterizationStateCreateInfo rasterizer{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
     rasterizer.polygonMode = kind == PreviewPipelineKind::Wireframe ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
-    rasterizer.cullMode = VK_CULL_MODE_NONE;
+    rasterizer.cullMode = kind == PreviewPipelineKind::FillCulled ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
     rasterizer.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rasterizer.lineWidth = 1.0f;
     if (kind == PreviewPipelineKind::Wireframe) {
@@ -100,7 +101,9 @@ void CreatePipeline(GrovePreviewState& state, PreviewPipelineKind kind, VkPipeli
 
     VkPipelineDepthStencilStateCreateInfo depthStencil{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     depthStencil.depthTestEnable = kind == PreviewPipelineKind::Marker ? VK_FALSE : VK_TRUE;
-    depthStencil.depthWriteEnable = (kind == PreviewPipelineKind::Fill || kind == PreviewPipelineKind::Wireframe)
+    depthStencil.depthWriteEnable = (kind == PreviewPipelineKind::Fill ||
+                                     kind == PreviewPipelineKind::FillCulled ||
+                                     kind == PreviewPipelineKind::Wireframe)
         ? VK_TRUE : VK_FALSE;
     depthStencil.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
@@ -155,6 +158,7 @@ void EnsurePreviewResources(GrovePreviewState& state) {
     Check(vkCreatePipelineLayout(state.device, &layoutInfo, nullptr, &state.pipelineLayout),
           "could not create pipeline layout");
     CreatePipeline(state, PreviewPipelineKind::Fill, state.fillPipeline);
+    CreatePipeline(state, PreviewPipelineKind::FillCulled, state.fillCulledPipeline);
     CreatePipeline(state, PreviewPipelineKind::Wireframe, state.linePipeline);
     CreatePipeline(state, PreviewPipelineKind::Grid, state.gridPipeline);
     CreatePipeline(state, PreviewPipelineKind::Marker, state.markerPipeline);
@@ -305,6 +309,7 @@ GrovePreviewState::~GrovePreviewState() {
     retiredTargets.clear();
     gridVertices.destroy();
     if (fillPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, fillPipeline, nullptr);
+    if (fillCulledPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, fillCulledPipeline, nullptr);
     if (linePipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, linePipeline, nullptr);
     if (gridPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, gridPipeline, nullptr);
     if (markerPipeline != VK_NULL_HANDLE) vkDestroyPipeline(device, markerPipeline, nullptr);
@@ -362,6 +367,7 @@ VkDescriptorSet RenderingServer::requestGroveTreePreview(uint64_t contentHash, c
         state.groupNames.clear();
         state.groupIsFoliage.clear();
         state.debugMarkers.clear();
+        state.overlayLines.clear();
         if (lod && materials) {
             state.materials = *materials;
             state.textureIds.reserve(state.materials.size());
@@ -383,6 +389,7 @@ VkDescriptorSet RenderingServer::requestGroveTreePreview(uint64_t contentHash, c
             }
             std::sort(state.groupNames.begin(), state.groupNames.end());
             state.debugMarkers = lod->debugMarkers;
+            state.overlayLines = lod->overlayLines;
             state.groupIsFoliage.assign(state.groupNames.size(), false);
             std::vector<uint8_t> groupKnown(state.groupNames.size(), 0);
             for (const auto& entry : lod->groupStats) {
@@ -412,6 +419,12 @@ VkDescriptorSet RenderingServer::requestGroveTreePreview(uint64_t contentHash, c
     state.branchesOnly = options.branchesOnly;
     state.cardWireframe = options.cardWireframe;
     state.showDebugMarkers = options.showDebugMarkers;
+    state.showCanopyEnvelope = options.showCanopyEnvelope;
+    state.showBranchSkeleton = options.showBranchSkeleton;
+    state.showWhorlLevels = options.showWhorlLevels;
+    state.showAttachments = options.showAttachments;
+    state.showGroundPlane = options.showGroundPlane;
+    state.respectBackfaceCulling = options.respectBackfaceCulling;
     state.background = options.background;
     state.lightDirection = options.lightDirection;
     state.windTime = options.windTime;
@@ -486,6 +499,7 @@ void RenderingServer::recordGroveTreePreview(VkCommandBuffer command) {
         frame.normalMarkerRanges.assign(state.groupNames.size(), {0, 0});
         frame.allPivotMarkers = {0, 0};
         frame.allNormalMarkers = {0, 0};
+        frame.overlayLineRanges.fill({0, 0});
         frame.vertices.destroy();
         frame.indices.destroy();
         GrovePreviewGeometry geometry;
@@ -563,6 +577,14 @@ void RenderingServer::recordGroveTreePreview(VkCommandBuffer command) {
         };
         buildMarkers(0, frame.pivotMarkerRanges, frame.allPivotMarkers);
         buildMarkers(1, frame.normalMarkerRanges, frame.allNormalMarkers);
+        for (uint8_t kind = 0; kind < frame.overlayLineRanges.size(); ++kind) {
+            const uint32_t start = static_cast<uint32_t>(combinedVertices.size());
+            for (const auto& line : state.overlayLines) {
+                if (line.kind != kind) continue;
+                addMarkerLine(line.start, line.end);
+            }
+            frame.overlayLineRanges[kind] = {start, static_cast<uint32_t>(combinedVertices.size()) - start};
+        }
 
         if (!combinedVertices.empty()) {
             frame.vertices = VulkanBuffer(allocator, combinedVertices.size() * sizeof(Vertex),
@@ -697,7 +719,8 @@ void RenderingServer::recordGroveTreePreview(VkCommandBuffer command) {
         vkCmdBindVertexBuffers(command, 0, 1, &frame.vertices.handle, &offset);
         vkCmdBindIndexBuffer(command, frame.indices.handle, 0, VK_INDEX_TYPE_UINT32);
         const auto drawTree = [&](VkPipeline pipeline, int foliageFilter) {
-            vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+            VkPipeline boundPipeline = pipeline;
+            vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, boundPipeline);
             for (const auto& draw : frame.draws) {
                 if (state.branchesOnly) {
                     if (draw.foliage) continue;
@@ -710,6 +733,13 @@ void RenderingServer::recordGroveTreePreview(VkCommandBuffer command) {
                     draw.groupIndex != static_cast<uint32_t>(state.isolateGroupIndex)) continue;
                 const Grove::ProceduralMaterial* material = draw.materialIndex < state.materials.size()
                     ? &state.materials[draw.materialIndex] : nullptr;
+                const VkPipeline requestedPipeline = state.respectBackfaceCulling &&
+                    pipeline == state.fillPipeline && material && !material->doubleSided
+                    ? state.fillCulledPipeline : pipeline;
+                if (requestedPipeline != boundPipeline) {
+                    boundPipeline = requestedPipeline;
+                    vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, boundPipeline);
+                }
                 const bool hasTexture = draw.materialIndex < state.textureIds.size() &&
                     state.textureIds[draw.materialIndex] > 0;
                 const bool highlighted = state.highlightGroupIndex >= 0 &&
@@ -771,6 +801,32 @@ void RenderingServer::recordGroveTreePreview(VkCommandBuffer command) {
         };
         drawMarkerKind(frame.allPivotMarkers, frame.pivotMarkerRanges, {1.0f, 0.72f, 0.24f});
         drawMarkerKind(frame.allNormalMarkers, frame.normalMarkerRanges, {0.28f, 0.85f, 1.0f});
+    }
+    if ((state.showCanopyEnvelope || state.showBranchSkeleton || state.showWhorlLevels ||
+         state.showAttachments || state.showGroundPlane) &&
+        frame.vertices.handle != VK_NULL_HANDLE) {
+        VkDeviceSize offset = 0;
+        vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, state.markerPipeline);
+        vkCmdBindVertexBuffers(command, 0, 1, &frame.vertices.handle, &offset);
+        const auto drawOverlay = [&](uint8_t kind, bool enabled, const glm::vec3& color) {
+            if (!enabled || kind >= frame.overlayLineRanges.size()) return;
+            const auto range = frame.overlayLineRanges[kind];
+            if (range.second == 0) return;
+            GrovePreviewPush push{};
+            push.viewProj = viewProj;
+            push.baseColor = glm::vec4(color, 1.0f);
+            push.params = glm::vec4(16.0f, 0.0f, 4.0f, 0.0f);
+            push.lightDir = glm::vec4(light, 0.0f);
+            push.effects = glm::vec4(0.0f, 0.0f, 0.0f, 0.0f);
+            vkCmdPushConstants(command, state.pipelineLayout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+            vkCmdDraw(command, range.second, 1, range.first, 0);
+        };
+        drawOverlay(0, state.showCanopyEnvelope, {0.42f, 0.92f, 0.64f});
+        drawOverlay(1, state.showBranchSkeleton, {1.0f, 0.78f, 0.35f});
+        drawOverlay(2, state.showWhorlLevels, {0.76f, 0.58f, 1.0f});
+        drawOverlay(3, state.showAttachments, {1.0f, 0.48f, 0.24f});
+        drawOverlay(4, state.showGroundPlane, {0.40f, 0.48f, 0.56f});
     }
     vkCmdEndRendering(command);
     Transition(command, frame.color.handle, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
