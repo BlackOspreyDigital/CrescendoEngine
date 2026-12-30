@@ -371,6 +371,7 @@ file(WRITE "${_consumer_dir}/src/main.cpp" [=[
 #include <crescendo/AssetLoader.hpp>
 #include <crescendo/GroveFoliageAtlas.hpp>
 #include <crescendo/GroveProcedural.hpp>
+#include <crescendo/GroveVegetation.hpp>
 #include <imgui.h>
 #include <memory>
 
@@ -406,6 +407,18 @@ int main(int argc, char* argv[]) {
     (void)Crescendo::Grove::ParseProceduralGroupKind("ground_clump");
     (void)Crescendo::Grove::ParseProceduralGroupKind("multi_stem");
     (void)installedProceduralProbe;
+    Crescendo::Grove::GpuResidentSettings installedResidentProbe;
+    installedResidentProbe.enabled = true;
+    installedResidentProbe.maxResidentInstances = 1024;
+    installedResidentProbe.maxResidentBytes = 1024ULL * 112ULL;
+    Crescendo::Grove::VegetationSettings installedVegetationProbe;
+    installedVegetationProbe.gpuResident = installedResidentProbe;
+    Crescendo::Grove::RenderStats installedRenderStatsProbe;
+    installedRenderStatsProbe.gpuResident = true;
+    installedRenderStatsProbe.uploadedResidentBytes = 112;
+    installedRenderStatsProbe.gpuTimingAvailable = true;
+    (void)installedVegetationProbe;
+    (void)installedRenderStatsProbe;
     Crescendo::SpectraHostOptions options;
     options.windowWidth = 640;
     options.windowHeight = 480;
