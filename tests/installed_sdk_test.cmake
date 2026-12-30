@@ -413,10 +413,14 @@ int main(int argc, char* argv[]) {
     installedResidentProbe.enabled = true;
     installedResidentProbe.maxResidentInstances = 1024;
     installedResidentProbe.maxResidentBytes = 1024ULL * 112ULL;
+    installedResidentProbe.gpuDrivenSelection = true;
     Crescendo::Grove::VegetationSettings installedVegetationProbe;
     installedVegetationProbe.gpuResident = installedResidentProbe;
     Crescendo::Grove::RenderStats installedRenderStatsProbe;
     installedRenderStatsProbe.gpuResident = true;
+    installedRenderStatsProbe.gpuDrivenSelection = true;
+    installedRenderStatsProbe.gpuDrivenCandidates = 9;
+    installedRenderStatsProbe.residentMetadataBytes = 48ULL * 131072ULL;
     installedRenderStatsProbe.uploadedResidentBytes = 112;
     installedRenderStatsProbe.gpuTimingAvailable = true;
     (void)installedVegetationProbe;

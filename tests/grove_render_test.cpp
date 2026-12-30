@@ -47,6 +47,21 @@ void TestResidentSettingsValidation() {
     std::string error;
     Expect(!GroveSceneSerializer::Load(scene, vegetation, &error) && error.find("GPUResident") != std::string::npos,
            "invalid GPU-resident budgets were accepted by the Grove scene serializer");
+    nlohmann::json badDriven = {
+        {"SchemaVersion", 1},
+        {"Vegetation", {
+            {"SchemaVersion", 1},
+            {"GPUResident", {
+                {"Enabled", true},
+                {"MaxResidentInstances", 1024},
+                {"MaxResidentBytes", 1024 * 112},
+                {"GPUDrivenSelection", "yes"}
+            }}
+        }}
+    };
+    Expect(!GroveSceneSerializer::Load(badDriven, vegetation, &error) &&
+           error.find("GPUDrivenSelection") != std::string::npos,
+           "non-boolean GPUDrivenSelection was accepted by the Grove scene serializer");
 }
 
 void TestResidentCameraPrecision() {
@@ -280,6 +295,7 @@ int main() {
     engine.scene.vegetation.settings.gpuResident.enabled = true;
     engine.scene.vegetation.settings.gpuResident.maxResidentInstances = 64;
     engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 64ULL * 112ULL;
+    engine.scene.vegetation.settings.gpuResident.gpuDrivenSelection = true;
     {
         const fs::path residentRoundTripPath = cacheRoot / "resident_roundtrip.json";
         SceneSerializer writer(&engine.scene, renderer);
@@ -289,9 +305,11 @@ int main() {
         Expect(reader.Deserialize(residentRoundTripPath.string()), "resident vegetation scene did not deserialize");
         Expect(roundTrip.vegetation.settings.gpuResident.enabled &&
                roundTrip.vegetation.settings.gpuResident.maxResidentInstances == 64 &&
-               roundTrip.vegetation.settings.gpuResident.maxResidentBytes == 64ULL * 112ULL,
+               roundTrip.vegetation.settings.gpuResident.maxResidentBytes == 64ULL * 112ULL &&
+               roundTrip.vegetation.settings.gpuResident.gpuDrivenSelection,
                "GPU-resident settings did not round-trip through scene serialization");
     }
+    engine.scene.vegetation.settings.gpuResident.gpuDrivenSelection = false;
     engine.Render();
     stats = renderer->GetGroveStats();
     Expect(stats.gpuResident && !stats.gpuResidentFallback,
@@ -457,6 +475,82 @@ int main() {
     stats = renderer->GetGroveStats();
     Expect(stats.gpuResident && !stats.gpuResidentFallback && stats.visibleInstances == 9,
            "GPU-resident path did not recover after re-enabling GPU culling");
+    // Phase 11F: GPU-driven visibility/LOD selection compacts active resident slots
+    // without per-frame CPU selection or selection-list uploads.
+    engine.scene.vegetation.settings.gpuResident.gpuDrivenSelection = true;
+    engine.scene.vegetation.settings.cull.hysteresisMeters = 0.0;
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuResident && !stats.gpuResidentFallback &&
+           stats.gpuDrivenSelection && !stats.gpuDrivenFallback &&
+           stats.gpuDrivenCandidates == 9 && stats.gpuDrivenBatches > 0 &&
+           stats.uploadedGpuBatchParamsBytes > 0 && stats.uploadedSelectionBytes == 0 &&
+           stats.uploadedVisibleBytes == 0 && stats.uploadedShadowBytes == 0 &&
+           stats.uploadedResidentBytes == 0 && stats.residentInstances == 9 &&
+           stats.gpuCullDispatches > 0 && stats.gpuCullFinalizeDispatches > 0 &&
+           stats.gpuCullDraws > 0,
+           "GPU-driven selection did not compact resident slots or upload selection lists");
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuDrivenSelection && !stats.gpuDrivenFallback &&
+           stats.uploadedResidentBytes == 0 && stats.uploadedSelectionBytes == 0 &&
+           stats.uploadedGpuBatchParamsBytes > 0,
+           "stationary GPU-driven frame uploaded persistent or selection records");
+    // Crossfade and placement edits stay on the GPU-driven path and keep resident
+    // metadata/slot state in sync.
+    engine.scene.vegetation.settings.cull.lodDistances = {25.0, 60.0};
+    engine.scene.vegetation.settings.cull.crossfadeMeters = 10.0;
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuResident && stats.gpuDrivenSelection && !stats.gpuDrivenFallback &&
+           stats.uploadedSelectionBytes == 0 && stats.uploadedVisibleBytes == 0 &&
+           stats.uploadedGpuBatchParamsBytes > 0 && stats.gpuDrivenBatches > 0,
+           "GPU-driven crossfade batch selection did not stay resident/surface driven");
+    engine.scene.vegetation.settings.cull.crossfadeMeters = 0.0;
+    engine.scene.vegetation.settings.cull.lodDistances = {35.0, 90.0};
+    auto gpuDrivenEdit = engine.scene.vegetation.Placements().front();
+    gpuDrivenEdit.position.x += 0.25;
+    Expect(engine.scene.vegetation.UpdatePlacement(gpuDrivenEdit, &placementError),
+           placementError.empty() ? "could not update GPU-driven placement" : placementError.c_str());
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuDrivenSelection && !stats.gpuDrivenFallback &&
+           stats.uploadedResidentBytes == 112u && stats.gpuDrivenCandidates == 9,
+           "GPU-driven placement update did not upload its resident record");
+    const std::string gpuDrivenRemovedId = gpuDrivenEdit.id;
+    Expect(engine.scene.vegetation.RemovePlacement(gpuDrivenRemovedId, &placementError),
+           placementError.empty() ? "could not remove GPU-driven placement" : placementError.c_str());
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuDrivenSelection && stats.gpuDrivenCandidates == 8 &&
+           stats.residentPendingRetirees >= 1,
+           "GPU-driven placement removal did not retire its resident slot");
+    Expect(engine.scene.vegetation.AddPlacement(gpuDrivenEdit, &placementError),
+           placementError.empty() ? "could not restore GPU-driven placement" : placementError.c_str());
+    gpuDrivenEdit.position.x -= 0.25;
+    Expect(engine.scene.vegetation.UpdatePlacement(gpuDrivenEdit, &placementError),
+           placementError.empty() ? "could not restore GPU-driven placement position" : placementError.c_str());
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuDrivenSelection && stats.gpuDrivenCandidates == 9,
+           "GPU-driven placement restore did not return to the active resident set");
+
+    engine.scene.vegetation.settings.cull.maxVisibleInstances = 4;
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuDrivenFallback && !stats.gpuDrivenSelection &&
+           stats.visibleInstances == 4 && stats.visibleDraws > 0 &&
+           !stats.gpuDrivenBatches,
+           "GPU-driven selection did not fall back when the CPU budget could drop candidates");
+    engine.scene.vegetation.settings.cull.maxVisibleInstances = 8192;
+    engine.scene.vegetation.settings.cull.hysteresisMeters = 1.5;
+    engine.scene.vegetation.settings.gpuResident.gpuDrivenSelection = false;
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.gpuResident && !stats.gpuDrivenSelection && !stats.gpuDrivenFallback &&
+           stats.visibleInstances == 9,
+           "CPU-selected resident rendering did not recover after GPU-driven testing");
+
     engine.scene.vegetation.settings.gpuResident.enabled = false;
     engine.Render();
 
