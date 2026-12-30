@@ -172,6 +172,57 @@ budgets, workflow screenshots and limits.
   centerlines keep their cross-sections above the ground. The [visual audit](grove-phase11c-validation.md#visual-correctness-audit-and-stabilization)
   records the corrected index-offset and root-collapse defects, matched before/after captures,
   diagnostic material routing, compiled/runtime comparison and structural regression checks.
-- See [Phase 11C validation](grove-phase11c-validation.md) for the atlas schema table, card
+ - See [Phase 11C validation](grove-phase11c-validation.md) for the atlas schema table, card
   geometry LOD table, real Spectra workflow, screenshots, automated coverage, bounds and
   explicit limits.
+
+## Phase 11D: botanical generation, canopy architecture and ground vegetation
+
+Phase 11D adds artist-controllable botanical rules while preserving Phase 10/11C `.gtree`
+compatibility and runtime `.tree`/GLB formats. Full APIs, schema ranges, preset measurements,
+before/after evidence and limits are in [Phase 11D validation](grove-phase11d-validation.md).
+
+- **Branch distributions and curves.** `ProceduralGroup` adds `branchDistribution`
+  (`random`, `alternating`, `opposite`, `spiral`, `whorled`, `forked`), whorl controls
+  (`branchesPerWhorl`, `whorlCount`, `verticalSpacing`, `angularOffset`), `azimuthVariation`
+  and `growthDirection`. Branch length/thickness/angle/density vary along the parent through
+  `DistributionCurve` fields edited with the shared `CurveEditor` in Grove Studio.
+- **Canopy envelopes.** `ProceduralTreeDefinition::canopy` (`ProceduralCanopy`) supports
+  `conical`, `rounded`, `ellipsoidal`, `columnar`, `spreading`, `inverted_cone` and `custom`
+  silhouette curves with crown start/height/radius, asymmetry, lower clearance, density,
+  irregularity, branch extension and outer variation. Envelopes bias candidate density,
+  branch extension/angle and foliage placement rather than clipping finished geometry.
+- **Natural structure.** Branch/twig groups expose fork probability/angle, child radius/length
+  ratios, maximum fork depth and terminal twig formation. Fork children retain parent lineage
+  and are bounded by depth and geometry budgets.
+- **Foliage coverage.** New controls add branch-tip coverage, outer canopy bias, interior
+  density, foliage clustering/radius/orientation, card scale curve, density variation and
+  minimum spacing alongside Phase 11C atlas/card controls. `ProceduralStats::foliageOverdraw`
+  reports an estimated card-area/silhouette ratio in Studio diagnostics and CLI preset stats.
+- **Ground vegetation.** `ProceduralGroupKind::GroundClump` generates ground-anchored tapered
+  blades or atlas card blades (`textured_cards`) with no bark batch or trunk, using clump
+  shape/radius, spread/lean, curvature, height variation, radial arrangement, ground embedding
+  and wind flexibility. `MultiStem` generates shrub stems from independent ground positions
+  and supports normal child branches/foliage. Both must be parented to the tree root.
+- **Grove Studio.** New graph icons/Add Child buttons cover Ground Clump and Multi-Stem; the
+  Tree inspector adds **Canopy Envelope**, branch Group inspectors add distribution, fork and
+  curve controls, and Ground Clump inspectors add blade/card controls. Preview **Settings**
+  adds Canopy Envelope, Branch Skeleton, Whorl Levels, Attachments, Ground Plane and Runtime
+  Backface Culling overlays. Species lists display file names with full-path tooltips, budget
+  warnings are deduplicated, toolbar/control strips wrap, and node summaries include
+  distribution/canopy/clump details.
+- **Branch identity for future sculpting.** `ProceduralLodData::branchIdentities` exposes
+  deterministic branch IDs, parent IDs, group, depth, fork level and attachment `t`. IDs remain
+  stable across unrelated foliage/material/layout edits and retained LOD subsets; they change
+  when seed/variant/group structure or branch-generating parameters change. See the Phase 11D
+  validation document for the full invalidation table and future override keying guidance.
+- **Revised starter species.** Pine (layered whorls, conical crown, visible leader), Birch
+  (slender ascending/irregular), Maple (spreading forked crown), Broadleaf (mature hierarchy,
+  now with placeholder atlas support), Bush (multi-stem shrub) and Grass (dedicated ground
+  clump without trunk/bark) target 1500–2000 / 1200–1800 / 1500–2000 / 2000–3500 / 150–400 /
+  8–32 LOD0 triangles, with stronger LOD silhouette retention.
+- `CrescendoGrove --preset` now prints per-variant triangles, vertices, instances, branch and
+  foliage counts, overdraw estimate and generation time for each LOD.
+- See [Phase 11D validation](grove-phase11d-validation.md) for schema tables, measured preset
+  stats, matched before/after captures, angles/isolation/canopy/wireframe/variant/LOD
+  screenshots, mixed woodland runtime render, automated coverage and explicit limitations.

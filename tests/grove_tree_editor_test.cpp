@@ -376,6 +376,12 @@ int main() {
         layoutPreview.cardWireframe = true;
         layoutPreview.showDebugMarkers = true;
         layoutPreview.isolateSelected = true;
+        layoutPreview.showCanopyEnvelope = true;
+        layoutPreview.showBranchSkeleton = true;
+        layoutPreview.showWhorlLevels = true;
+        layoutPreview.showAttachments = true;
+        layoutPreview.showGroundPlane = true;
+        layoutPreview.respectBackfaceCulling = true;
         layoutEditor.SetPreviewSettings(layoutPreview);
         Require(layoutEditor.SaveDefinition(layoutPath), layoutEditor.LastStatus());
         Require(ReadTextFile(root / layoutPath) == treeBytesBefore,
@@ -394,7 +400,10 @@ int main() {
         const GrovePreviewSettings reloadedPreviewSettings = layoutReloaded.PreviewSettings();
         Require(reloadedPreviewSettings.foliageOnly && !reloadedPreviewSettings.branchesOnly &&
                 reloadedPreviewSettings.cardWireframe && reloadedPreviewSettings.showDebugMarkers &&
-                reloadedPreviewSettings.isolateSelected,
+                reloadedPreviewSettings.isolateSelected &&
+                reloadedPreviewSettings.showCanopyEnvelope && reloadedPreviewSettings.showBranchSkeleton &&
+                reloadedPreviewSettings.showWhorlLevels && reloadedPreviewSettings.showAttachments &&
+                reloadedPreviewSettings.showGroundPlane && reloadedPreviewSettings.respectBackfaceCulling,
                 "preview isolation/debug settings did not round-trip through the sidecar");
 
         // Reusable curve editor helpers and Grove editor API integration.
@@ -618,6 +627,37 @@ int main() {
                 std::fabs(workspaceReloaded.WorkspaceLayout().leftWidth - 232.0f) < 0.01f &&
                 !workspaceReloaded.WorkspaceLayout().hierarchyMode,
                 "reset workspace layout did not restore defaults");
+
+        // Phase 11D ground vegetation and multi-stem authoring through the editor API.
+        {
+            GroveTreeEditor groundEditor;
+            groundEditor.NewTree();
+            Require(groundEditor.AddGroup(ProceduralGroupKind::GroundClump, "tree"),
+                    "could not add a ground clump group under the tree root");
+            const std::string clumpId = groundEditor.SelectedGroupId();
+            Require(Find(groundEditor.Definition(), clumpId) != nullptr &&
+                    Find(groundEditor.Definition(), clumpId)->kind == ProceduralGroupKind::GroundClump,
+                    "ground clump group kind was not stored");
+            Require(groundEditor.AddGroup(ProceduralGroupKind::MultiStem, "tree"),
+                    "could not add a multi-stem group under the tree root");
+            const std::string stemsId = groundEditor.SelectedGroupId();
+            Require(Find(groundEditor.Definition(), stemsId) != nullptr &&
+                    Find(groundEditor.Definition(), stemsId)->kind == ProceduralGroupKind::MultiStem,
+                    "multi-stem group kind was not stored");
+            Require(!groundEditor.AddGroup(ProceduralGroupKind::Branch, "tree"),
+                    "branch directly under tree root was accepted in a ground editor");
+            Require(groundEditor.EnsurePreview() && groundEditor.PreviewValid(), groundEditor.PreviewError());
+            const auto generated = GenerateProceduralVariant(groundEditor.Definition(), 0);
+            Require(generated && !generated.variant->lods.empty(),
+                    "editor ground clump and multi-stem preview did not generate");
+            Require(generated.variant->lods.front().groupStats.count(clumpId) == 1 &&
+                    generated.variant->lods.front().groupStats.count(stemsId) == 1,
+                    "ground clump and multi-stem stats are missing from generated preview");
+            Require(groundEditor.Undo() && Find(groundEditor.Definition(), stemsId) == nullptr,
+                    "undo did not remove the multi-stem group");
+            Require(groundEditor.Redo() && Find(groundEditor.Definition(), stemsId) != nullptr,
+                    "redo did not restore the multi-stem group");
+        }
 
         // Phase 10 .gtree compatibility: raw definition without sidecar loads and auto-lays out.
         const auto legacyDefinition = MakeProceduralPreset(ProceduralPreset::Broadleaf, {});

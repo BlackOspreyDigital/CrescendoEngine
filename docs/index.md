@@ -21,6 +21,7 @@ Crescendo is a native-first C++17 game engine and world-authoring SDK. These pag
 | [Grove Phase 10 validation](grove-phase10-validation.md) | Spectra tree editor workflow, Vulkan preview validation, Turismo procedural species and showcase scenes, SDK coverage and limits. |
 | [Grove Phase 11 validation](grove-phase11-validation.md) | Grove Studio workspace, reusable node graph, visual reparenting/undo, dynamic preview, grouped inspector, workflow screenshots and test results. |
 | [Grove Phase 11C validation](grove-phase11c-validation.md) | Foliage atlas schema and authoring, configurable card geometry/distribution, reusable curve editor, preview isolation/debug overlays, visual correctness audit with matched before/after evidence, starter budgets, workflow screenshots and test results. |
+| [Grove Phase 11D validation](grove-phase11d-validation.md) | Branch distributions and curves, canopy envelopes, forks/terminal twigs, foliage coverage/overdraw, ground clumps and multi-stem shrubs, revised starter species, stable branch identities, Studio integration and matched visual/runtime evidence. |
 | [Native auxiliary scene view](SDK_DISTRIBUTION.md#native-auxiliary-scene-view) | HUD-only native secondary render API, entity exclusion, PSX display sampling and lifecycle limits. |
 | [Runtime and project integration](runtime.md) | Project manifests, launch modes, external C++ sessions, lifecycle, and VFS namespaces. |
 | [SDK distribution and CMake](SDK_DISTRIBUTION.md) | Dependencies, install layout, CMake exports, host builds, and runtime resource staging. |

@@ -414,6 +414,33 @@ int main() {
     Expect(isolatedDescriptor != VK_NULL_HANDLE, "isolated-group preview did not keep a display texture");
     engine.Render();
     previewOptions.isolateGroup.clear();
+
+    // Phase 11D canopy/skeleton/whorl/attachment/ground overlays and runtime backface culling.
+    previewOptions.showCanopyEnvelope = true;
+    previewOptions.showBranchSkeleton = true;
+    previewOptions.showWhorlLevels = true;
+    previewOptions.showAttachments = true;
+    previewOptions.showGroundPlane = true;
+    previewOptions.respectBackfaceCulling = true;
+    const auto overlayDescriptor = renderer->requestGroveTreePreview(
+        34, &previewLod, &previewDefinition.materials, 0.7f, 0.25f, 13.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    Expect(overlayDescriptor != VK_NULL_HANDLE, "overlay/backface-culled preview did not keep a display texture");
+    engine.Render();
+    const auto whorlPreviewDefinition = Grove::MakeProceduralPreset(Grove::ProceduralPreset::Pine);
+    const auto whorlPreviewVariant = Grove::GenerateProceduralVariant(whorlPreviewDefinition, 0);
+    Expect(bool(whorlPreviewVariant) && !whorlPreviewVariant.variant->lods.empty(),
+           "Pine whorl preview fixture did not generate");
+    const auto& whorlPreviewLod = whorlPreviewVariant.variant->lods.front();
+    const auto whorlDescriptor = renderer->requestGroveTreePreview(
+        35, &whorlPreviewLod, &whorlPreviewDefinition.materials, 0.7f, 0.25f, 13.0f, {0.0f, 0.0f, 4.0f}, previewOptions);
+    Expect(whorlDescriptor != VK_NULL_HANDLE, "whorl overlay preview did not keep a display texture");
+    engine.Render();
+    previewOptions.showCanopyEnvelope = false;
+    previewOptions.showBranchSkeleton = false;
+    previewOptions.showWhorlLevels = false;
+    previewOptions.showAttachments = false;
+    previewOptions.showGroundPlane = false;
+    previewOptions.respectBackfaceCulling = false;
     previewOptions.width = 640;
     previewOptions.height = 360;
     const auto restoredPreviewDescriptor = renderer->requestGroveTreePreview(
@@ -467,6 +494,12 @@ int main() {
     previewOptions.width = 256;
     previewOptions.height = 144;
     previewOptions.wireframe = false;
+    previewOptions.showCanopyEnvelope = false;
+    previewOptions.showBranchSkeleton = false;
+    previewOptions.showWhorlLevels = false;
+    previewOptions.showAttachments = false;
+    previewOptions.showGroundPlane = false;
+    previewOptions.respectBackfaceCulling = false;
     previewOptions.shadedWireframe = false;
     previewOptions.showGrid = true;
     previewOptions.windStrength = 0.35f;

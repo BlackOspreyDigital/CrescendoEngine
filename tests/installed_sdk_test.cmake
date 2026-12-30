@@ -370,6 +370,7 @@ file(WRITE "${_consumer_dir}/src/main.cpp" [=[
 #include <crescendo/ProjectSession.hpp>
 #include <crescendo/AssetLoader.hpp>
 #include <crescendo/GroveFoliageAtlas.hpp>
+#include <crescendo/GroveProcedural.hpp>
 #include <imgui.h>
 #include <memory>
 
@@ -397,6 +398,14 @@ int main(int argc, char* argv[]) {
     Crescendo::Grove::FoliageAtlas installedAtlasProbe;
     installedAtlasProbe.id = "installed_sdk_probe";
     (void)installedAtlasProbe;
+    Crescendo::Grove::ProceduralTreeDefinition installedProceduralProbe =
+        Crescendo::Grove::MakeProceduralPreset(Crescendo::Grove::ProceduralPreset::Pine);
+    installedProceduralProbe.canopy.shape = Crescendo::Grove::CanopyEnvelopeShape::Conical;
+    (void)Crescendo::Grove::ParseBranchDistribution("whorled");
+    (void)Crescendo::Grove::ParseGroundClumpShape("tuft");
+    (void)Crescendo::Grove::ParseProceduralGroupKind("ground_clump");
+    (void)Crescendo::Grove::ParseProceduralGroupKind("multi_stem");
+    (void)installedProceduralProbe;
     Crescendo::SpectraHostOptions options;
     options.windowWidth = 640;
     options.windowHeight = 480;
