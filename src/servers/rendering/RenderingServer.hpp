@@ -3,6 +3,7 @@
 #include <crescendo/GroveProcedural.hpp>
 
 #include "servers/rendering/MaterialTexturePreview.hpp"
+#include "servers/rendering/GroveResidentStorage.hpp"
 
 #include <array>
 #include <cstdint>
@@ -322,6 +323,8 @@ namespace Crescendo {
         glm::uvec4 lightingDiagnostics; // x = LightingDebugView
         glm::vec4 groveWind; // xy = world wind direction, z = steady bend radians, w = gust bend radians
         glm::vec4 groveWindParams; // x = gust frequency, y = flutter frequency, z = flutter amplitude, w = enabled
+        glm::vec4 groveCameraOriginHigh; // power-of-two aligned world anchor base for resident instances
+        glm::vec4 groveCameraOriginLow; // camera world position relative to groveCameraOriginHigh
     };
 
     struct SceneLightSources {
@@ -421,6 +424,9 @@ namespace Crescendo {
         int GetRetroRenderHeight() const override;
         void calculateCascades(Camera& camera, float aspectRatio, GlobalUniforms& globalData);
         void SetMSAASamples(VkSampleCountFlagBits newSamples);
+        void SetVSyncEnabled(bool enabled);
+        // Deterministic wind/animation clock for synchronized visual validation. Negative disables.
+        void SetSimulationTimeOverride(double seconds) { simulationTimeOverride = seconds; }
         TextureFiltering GetMaterialTextureFiltering() const { return materialTextureFiltering; }
         bool SetMaterialTextureFiltering(TextureFiltering filtering);
         ShadowSettings GetShadowSettings() const { return shadowSettings; }
@@ -547,6 +553,8 @@ namespace Crescendo {
         VkQueue graphicsQueue = VK_NULL_HANDLE;
         VkQueue presentQueue = VK_NULL_HANDLE;
         VkSwapchainKHR swapChain = VK_NULL_HANDLE;
+        bool vsyncEnabled = true;
+        double simulationTimeOverride = -1.0;
 
         VmaAllocator allocator = nullptr;
         static constexpr int MAX_FRAMES_IN_FLIGHT = 2;
@@ -617,6 +625,8 @@ namespace Crescendo {
         static constexpr size_t MAX_FOLIAGE_INSTANCES = 16384;
         static constexpr size_t MAX_GROVE_INSTANCES = Grove::MaxGroveInstances;
         static constexpr size_t MAX_GROVE_INDIRECT_COMMANDS = 8192;
+        static constexpr uint32_t MAX_GROVE_TIMESTAMP_SHADOW_PASSES = 20;
+        static constexpr uint32_t GROVE_TIMESTAMP_COUNT = 2 + MAX_GROVE_TIMESTAMP_SHADOW_PASSES * 5 + 7;
 
         struct GroveMaterialGPU {
             EntityData data{};
@@ -649,6 +659,17 @@ namespace Crescendo {
         Grove::CullState groveCullState;
         const Scene* groveCullScene = nullptr;
         Grove::RenderStats groveStats{};
+        GroveResidentStorage groveResident;
+        const Scene* groveResidentScene = nullptr;
+        uint64_t groveResidentRevision = 0;
+        VkQueryPool groveTimestampPool = VK_NULL_HANDLE;
+        bool groveTimestampSupported = false;
+        uint32_t groveTimestampValidBits = 0;
+        float groveTimestampPeriod = 0.0f;
+        std::array<uint64_t, MAX_FRAMES_IN_FLIGHT> groveTimestampSubmitSerials{};
+        std::array<uint8_t, MAX_FRAMES_IN_FLIGHT> groveTimingRecorded{};
+        std::array<uint32_t, MAX_FRAMES_IN_FLIGHT> groveTimingShadowPasses{};
+        void collectGroveGpuTimings(uint32_t frameIndex, uint64_t completedSubmitSerial);
         void ensureGroveResources(Scene& scene);
         bool createGrovePipelines();
         bool createGroveImpostorPipeline();

@@ -2866,6 +2866,20 @@ namespace {
                 vegetation.settings.cull.gpuCulling = gpuCulling;
             }
             ImGui::SetItemTooltip("Compute shader compacts per-batch instances and writes indirect draw counts for color and shadow passes.");
+            bool residentEnabled = vegetation.settings.gpuResident.enabled;
+            if (ImGui::Checkbox("GPU-Resident Instance Storage", &residentEnabled))
+                vegetation.settings.gpuResident.enabled = residentEnabled;
+            ImGui::SetItemTooltip("Persistent device-local instance records with dirty-range staging updates. Requires GPU culling.");
+            if (vegetation.settings.gpuResident.enabled) {
+                int maxResident = static_cast<int>(vegetation.settings.gpuResident.maxResidentInstances);
+                if (ImGui::InputInt("Max Resident Instances", &maxResident, 1024, 8192))
+                    vegetation.settings.gpuResident.maxResidentInstances =
+                        static_cast<uint32_t>(std::clamp(maxResident, 1, static_cast<int>(Grove::MaxGroveInstances)));
+                double maxMiB = static_cast<double>(vegetation.settings.gpuResident.maxResidentBytes) / (1024.0 * 1024.0);
+                if (ImGui::InputDouble("Max Resident Budget (MiB)", &maxMiB, 1.0, 8.0, "%.1f"))
+                    vegetation.settings.gpuResident.maxResidentBytes = static_cast<uint64_t>(
+                        std::clamp(maxMiB, 0.1, 1024.0) * 1024.0 * 1024.0);
+            }
             const auto& layers = vegetation.ScatterLayers();
             if (layers.empty()) {
                 ImGui::TextDisabled("No scatter cells yet. Rebuild scatter to populate forest residency.");
@@ -2883,10 +2897,23 @@ namespace {
                 }
             }
             const auto& render = rendererRef ? rendererRef->GetGroveStats() : Grove::RenderStats{};
+            const auto& rendererStats = rendererRef ? rendererRef->GetGroveStats() : Grove::RenderStats{};
             ImGui::BulletText("GPU culling: %s%s | dispatches %u (%u finalize) | indirect draws %u",
                               render.gpuCulling ? "active" : "inactive",
                               render.gpuCullFallback ? " (fallback)" : "",
                               render.gpuCullDispatches, render.gpuCullFinalizeDispatches, render.gpuCullDraws);
+            if (vegetation.settings.gpuResident.enabled) {
+                ImGui::BulletText("GPU residency: %s%s | %u/%u records | pending retire %u | overflow %u | evictions %u",
+                                  rendererStats.gpuResident ? "active" : "inactive",
+                                  rendererStats.gpuResidentFallback ? " (fallback)" : "",
+                                  rendererStats.residentInstances, rendererStats.residentCapacity,
+                                  rendererStats.residentPendingRetirees, rendererStats.residentOverflow,
+                                  rendererStats.residentEvictions);
+                ImGui::BulletText("Resident upload: %u bytes in %u ranges/frame | selection %u bytes | memory %.2f MiB",
+                                  rendererStats.uploadedResidentBytes, rendererStats.residentUploadRanges,
+                                  rendererStats.uploadedSelectionBytes,
+                                  static_cast<double>(rendererStats.residentBytes) / (1024.0 * 1024.0));
+            }
         }
 
         // --- COLLISION & STATS ---
@@ -2914,12 +2941,26 @@ namespace {
             ImGui::BulletText("Visible: %u (%u draws) | Shadow: %u (%u draws)",
                               render.visibleInstances, render.visibleDraws,
                               render.shadowInstances, render.shadowDraws);
-            ImGui::BulletText("Uploaded bytes: visible %u, shadow %u",
+            ImGui::BulletText("Legacy instance upload: visible %u, shadow %u bytes",
                               render.uploadedVisibleBytes, render.uploadedShadowBytes);
+            ImGui::BulletText("GPU resident upload: %u bytes in %u ranges | selection %u bytes",
+                              render.uploadedResidentBytes, render.residentUploadRanges, render.uploadedSelectionBytes);
             ImGui::BulletText("GPU culling: %s%s | dispatches %u (%u finalize) | indirect draws %u",
                               render.gpuCulling ? "active" : "inactive",
                               render.gpuCullFallback ? " (fallback)" : "",
                               render.gpuCullDispatches, render.gpuCullFinalizeDispatches, render.gpuCullDraws);
+            ImGui::BulletText("CPU measurements: selection %.3f ms, preparation %.3f ms, render+present %.3f ms",
+                              render.lastSelectionMs, render.lastPreparationMs, render.completeFrameMs);
+            if (render.gpuTimingAvailable) {
+                ImGui::BulletText("GPU timing (Grove phases): upload %.3f, shadow cull %.3f, shadow finalize %.3f, shadow draws %.3f ms",
+                                  render.gpuUploadMs, render.gpuShadowCullMs, render.gpuShadowFinalizeMs,
+                                  render.gpuShadowRenderMs);
+                ImGui::BulletText("GPU timing (Grove phases): color cull %.3f, color finalize %.3f, color draws %.3f, impostor %.3f, Grove total %.3f ms",
+                                  render.gpuColorCullMs, render.gpuColorFinalizeMs, render.gpuColorRenderMs,
+                                  render.gpuImpostorMs, render.gpuTotalMs);
+            } else {
+                ImGui::TextDisabled("GPU timestamps unavailable on this queue/device.");
+            }
             ImGui::BulletText("Wind: %s | Crossfade visible %u, shadow %u",
                               render.windEnabled ? "enabled" : "disabled",
                               render.visibleCrossfade, render.shadowCrossfade);

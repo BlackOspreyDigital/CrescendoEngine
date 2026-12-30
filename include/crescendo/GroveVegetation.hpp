@@ -174,6 +174,16 @@ struct StreamingStats {
     double lastUpdateMs = 0.0;
 };
 
+struct GpuResidentSettings {
+    // Opt-in first production slice. The legacy per-frame upload path remains
+    // available as the reference renderer when disabled.
+    bool enabled = false;
+    uint32_t maxResidentInstances = 65536;
+    // Logical budget for resident instance records. The renderer also caps the
+    // backing allocation at Grove::MaxGroveInstances records.
+    uint64_t maxResidentBytes = 8ULL * 1024ULL * 1024ULL;
+};
+
 struct VegetationSettings {
     bool enabled = true;
     double cellSize = 64.0;
@@ -182,6 +192,7 @@ struct VegetationSettings {
     double impostorDistance = 0.0;
     StreamingSettings streaming;
     WindSettings wind;
+    GpuResidentSettings gpuResident;
 };
 
 struct InstanceRef {
@@ -259,6 +270,32 @@ struct RenderStats {
     uint32_t gpuCullFinalizeDispatches = 0;
     uint32_t gpuCullDraws = 0;
     double lastSelectionMs = 0.0;
+    double lastPreparationMs = 0.0;
+    bool gpuResident = false;
+    bool gpuResidentFallback = false;
+    uint32_t residentInstances = 0;
+    uint32_t residentCapacity = 0;
+    uint32_t residentOverflow = 0;
+    uint32_t residentEvictions = 0;
+    uint32_t residentPendingRetirees = 0;
+    uint32_t residentUploadRanges = 0;
+    uint32_t uploadedResidentBytes = 0;
+    uint32_t uploadedSelectionBytes = 0;
+    uint64_t residentBytes = 0;
+    uint64_t residentBackingBytes = 0;
+    uint64_t residentStagingBytes = 0;
+    uint64_t residentSelectionBytes = 0;
+    bool gpuTimingAvailable = false;
+    double gpuUploadMs = 0.0;
+    double gpuShadowCullMs = 0.0;
+    double gpuShadowFinalizeMs = 0.0;
+    double gpuShadowRenderMs = 0.0;
+    double gpuColorCullMs = 0.0;
+    double gpuColorFinalizeMs = 0.0;
+    double gpuColorRenderMs = 0.0;
+    double gpuImpostorMs = 0.0;
+    double gpuTotalMs = 0.0;
+    double completeFrameMs = 0.0;
 };
 
 // Content identity for prepared geometry; independent of scene entities and GPU handles.

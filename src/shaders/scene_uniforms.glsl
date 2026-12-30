@@ -58,6 +58,8 @@ layout(set = 0, binding = 3) uniform GlobalUniforms {
     uvec4 lightingDiagnostics; // x = lighting debug view, y = auxiliary PSX display effects
     vec4 groveWind; // xy = world wind direction, z = steady bend radians, w = gust bend radians
     vec4 groveWindParams; // x = gust frequency, y = flutter frequency, z = flutter amplitude, w = enabled
+    vec4 groveCameraOriginHigh; // power-of-two aligned world anchor base for resident instances
+    vec4 groveCameraOriginLow; // camera world position relative to groveCameraOriginHigh
 } global;
 
 vec3 volumeLocalOffset(vec3 delta, vec4 q) {

@@ -245,6 +245,24 @@ bool ReadSettings(const Json& root, Grove::VegetationSettings& settings, std::st
         if (!Grove::ValidateWindSettings(wind, &error)) return Fail(&error, windPath + ": " + error);
         settings.wind = wind;
     }
+    if (const auto residentNode = root.find("GPUResident"); residentNode != root.end()) {
+        if (!residentNode->is_object()) return Fail(&error, path + ".GPUResident must be an object");
+        const std::string residentPath = path + ".GPUResident";
+        Grove::GpuResidentSettings resident = settings.gpuResident;
+        if (const auto enabled = residentNode->find("Enabled"); enabled != residentNode->end()) {
+            if (!enabled->is_boolean()) return Fail(&error, residentPath + ".Enabled must be boolean");
+            resident.enabled = enabled->get<bool>();
+        }
+        if (!ReadUnsigned(*residentNode, "MaxResidentInstances", resident.maxResidentInstances, false, error,
+                          residentPath) ||
+            !ReadUnsigned64(*residentNode, "MaxResidentBytes", resident.maxResidentBytes, false, error,
+                            residentPath))
+            return false;
+        if (resident.maxResidentInstances == 0 || resident.maxResidentInstances > Grove::MaxGroveInstances ||
+            resident.maxResidentBytes == 0 || resident.maxResidentBytes > (1ULL << 30))
+            return Fail(&error, residentPath + " has invalid resident instance budgets");
+        settings.gpuResident = resident;
+    }
     return true;
 }
 
@@ -548,6 +566,12 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
         {"PredictiveSeconds", streaming.predictiveSeconds},
         {"MaxResidentCells", streaming.maxResidentCells},
         {"MaxResidentInstances", streaming.maxResidentInstances}
+    };
+    const auto& resident = vegetation.settings.gpuResident;
+    result["GPUResident"] = {
+        {"Enabled", resident.enabled},
+        {"MaxResidentInstances", resident.maxResidentInstances},
+        {"MaxResidentBytes", resident.maxResidentBytes}
     };
     const auto& wind = vegetation.settings.wind;
     result["Wind"] = {

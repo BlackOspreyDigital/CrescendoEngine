@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "scene_uniforms.glsl"
 
 layout(local_size_x = 64) in;
 
@@ -6,6 +8,18 @@ struct GroveGPUInstance {
     mat4 model;
     vec4 tint;
     vec4 wind;
+};
+
+struct GroveResidentInstance {
+    mat4 model;
+    vec4 tint;
+    vec4 wind;
+    vec4 anchorHigh;
+};
+
+struct GroveResidentSelection {
+    uint slot;
+    float fade;
 };
 
 layout(std430, set = 0, binding = 12) readonly buffer ColorInput {
@@ -22,6 +36,14 @@ layout(std430, set = 0, binding = 14) writeonly buffer CulledOutput {
 
 layout(std430, set = 0, binding = 15) buffer IndirectCommands {
     uint commands[];
+};
+
+layout(std430, set = 0, binding = 16) readonly buffer ResidentInput {
+    GroveResidentInstance residentInput[];
+};
+
+layout(std430, set = 0, binding = 17) readonly buffer ResidentSelectionInput {
+    GroveResidentSelection residentSelection[];
 };
 
 layout(push_constant) uniform Push {
@@ -50,9 +72,22 @@ void main() {
     }
     if (index >= pc.inputCount) return;
 
-    const GroveGPUInstance instance = pc.inputKind == 0u
-        ? colorInput[pc.inputOffset + index]
-        : shadowInput[pc.inputOffset + index];
+    GroveGPUInstance instance;
+    if (pc.inputKind == 3u || pc.inputKind == 4u) {
+        const GroveResidentSelection selection = residentSelection[pc.inputOffset + index];
+        const GroveResidentInstance source = residentInput[selection.slot];
+        instance.model = source.model;
+        const vec3 cameraRelativeAnchor = (source.anchorHigh.xyz - global.groveCameraOriginHigh.xyz)
+            - global.groveCameraOriginLow.xyz;
+        instance.model[3].xyz = source.model[3].xyz + cameraRelativeAnchor;
+        instance.tint = vec4(source.tint.rgb, selection.fade);
+        instance.wind = source.wind;
+    } else {
+        instance = pc.inputKind == 0u
+            ? colorInput[pc.inputOffset + index]
+            : shadowInput[pc.inputOffset + index];
+    }
+
     const vec3 center = instance.model[3].xyz;
     const float radius = max(pc.boundingRadius, 0.0f);
     bool visible = true;
