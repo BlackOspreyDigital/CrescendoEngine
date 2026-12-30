@@ -5,6 +5,7 @@
 #include <crescendo/BaseEntity.hpp>
 #include <crescendo/FoliageTypes.hpp>
 #include <crescendo/GroveVegetation.hpp>
+#include <crescendo/Surface.hpp>
 
 namespace Crescendo {
 
@@ -113,6 +114,13 @@ namespace Crescendo {
         void ClearGroveCollision();
         std::size_t GroveCollisionBodyCount() const;
 
+        // Landscape/material surface sampling. Returns the first valid provider sample;
+        // heightfield terrain tiles are sampled through their entity transform.
+        bool SampleSurface(const SurfaceQuery& query, SurfaceSample& out) const;
+        std::vector<std::string> SurfaceLayerNames() const;
+        bool HasSurfaceLayer(std::string_view name) const;
+        uint64_t SurfaceRevision() const;
+
         void Clear(bool keepSky = false) {
             CBaseEntity* sky = nullptr;
             if (keepSky) {
@@ -139,7 +147,14 @@ namespace Crescendo {
         }
 
     private:
-        std::vector<uint32_t> groveCollisionBodies;
+        struct GroveCollisionEntry {
+            std::string id;
+            std::string species;
+            glm::dvec3 position{0.0};
+            float scale = 1.0f;
+            uint32_t body = 0;
+        };
+        std::vector<GroveCollisionEntry> groveCollisionEntries;
         PhysicsServer* groveCollisionPhysics = nullptr;
         uint64_t groveCollisionRevision = 0;
         bool groveCollisionEnabled = false;

@@ -9,6 +9,7 @@
 #include "scene/components/TransformComponent.hpp"
 #include "servers/physics/PhysicsServer.hpp"
 #include "servers/rendering/RenderingServer.hpp"
+#include <crescendo/Surface.hpp>
 #include <glm/gtc/constants.hpp>
 #include <algorithm>
 #include <cmath>
@@ -212,6 +213,15 @@ const char* EditorUI::ApplyTerrainChanges(const std::vector<TerrainChange>& chan
         const auto reverse = direction == Direction::Undo ? Direction::Redo : Direction::Undo;
         if (const auto* rollback = apply(reverse)) AddLog(rollback);
         return error;
+    }
+    if (historyScene && !historyScene->vegetation.ScatterRecipes().empty()) {
+        std::string scatterError;
+        Grove::ScatterStats stats;
+        if (!historyScene->vegetation.RebuildScatter(*historyScene, false, &stats, &scatterError)) {
+            if (!scatterError.empty()) AddLog(scatterError);
+        } else {
+            historyScene->SyncGroveCollision();
+        }
     }
     return nullptr;
 }
@@ -568,6 +578,78 @@ void EditorUI::DrawTerrainViewport(Scene& scene, TerrainComponent& terrain, cons
         }
         tile.previewed = true;
     }
+}
+
+void EditorUI::DrawGroveSurfaceEligibilityOverlay(Scene& scene, const Camera& camera, ImVec2 pos, ImVec2 size) {
+    const auto& recipes = scene.vegetation.ScatterRecipes();
+    const Grove::ScatterRecipe* recipe = nullptr;
+    if (groveSelectedRecipe >= 0 && groveSelectedRecipe < static_cast<int>(recipes.size()))
+        recipe = &recipes[static_cast<std::size_t>(groveSelectedRecipe)];
+    if (!recipe) {
+        for (const auto& candidate : recipes) {
+            if (candidate.enabled) {
+                recipe = &candidate;
+                break;
+            }
+        }
+    }
+    if (!recipe) return;
+    const ViewportProjection view(camera, pos, size);
+    auto* draw = ImGui::GetWindowDrawList();
+    const ImVec2 end(pos.x + size.x, pos.y + size.y);
+    draw->PushClipRect(pos, end, true);
+    for (auto* entity : scene.entities) {
+        if (!entity) continue;
+        const auto* terrain = entity->GetComponent<TerrainComponent>();
+        if (!terrain || !HeightfieldGrid::ValidLayout(terrain->Data())) continue;
+        const auto& field = terrain->Data();
+        const auto transform = SurfaceTransform::FromEntity(entity->origin, entity->angles, entity->scale);
+        const int nx = std::clamp(field.cells.x, 1, 40);
+        const int ny = std::clamp(field.cells.y, 1, 40);
+        const auto sampleAt = [&](glm::dvec2 localXY, SurfaceSample& sample) {
+            const glm::dvec3 world = transform.ToWorld(glm::dvec3(localXY, 0.0));
+            SurfaceQuery query;
+            query.position = {world.x, world.y, transform.origin.z};
+            return scene.SampleSurface(query, sample);
+        };
+        for (int iy = 0; iy <= ny; ++iy) {
+            for (int ix = 0; ix <= nx; ++ix) {
+                const glm::dvec2 local(
+                    field.size.x * static_cast<double>(ix) / nx,
+                    field.size.y * static_cast<double>(iy) / ny);
+                SurfaceSample sample;
+                if (!sampleAt(local, sample)) continue;
+                const auto result = Grove::EvaluateScatterSurfaceFilter(recipe->surface, sample);
+                ImU32 color = IM_COL32(78, 214, 108, 190);
+                if (result.state == Grove::SurfaceEligibility::MissingData) {
+                    color = IM_COL32(235, 184, 64, 210);
+                } else if (result.state == Grove::SurfaceEligibility::Disallowed) {
+                    color = IM_COL32(220, 74, 74, 170);
+                } else if (recipe->surface.enabled && recipe->surface.edgeClearance > 0.0) {
+                    bool clear = true;
+                    for (int direction = 0; direction < 8 && clear; ++direction) {
+                        const double angle = glm::two_pi<double>() * direction / 8.0;
+                        const glm::dvec2 offset = local + recipe->surface.edgeClearance *
+                            glm::dvec2(std::cos(angle), std::sin(angle));
+                        SurfaceSample ringSample;
+                        if (!sampleAt(offset, ringSample) ||
+                            Grove::EvaluateScatterSurfaceFilter(recipe->surface, ringSample).state !=
+                                Grove::SurfaceEligibility::Allowed) {
+                            clear = false;
+                        }
+                    }
+                    if (!clear) color = IM_COL32(235, 184, 64, 190);
+                }
+                if (const auto projected = view.project(sample.position + glm::dvec3(sample.up) * 0.06)) {
+                    const ImVec2 pixel(projected->pixel.x, projected->pixel.y);
+                    if (pixel.x < pos.x || pixel.x > end.x || pixel.y < pos.y || pixel.y > end.y) continue;
+                    draw->AddRectFilled({pixel.x - 1.6f, pixel.y - 1.6f},
+                                        {pixel.x + 1.6f, pixel.y + 1.6f}, color);
+                }
+            }
+        }
+    }
+    draw->PopClipRect();
 }
 
 void EditorUI::DrawTerrainInspector(TerrainComponent& terrain, Camera& camera) {

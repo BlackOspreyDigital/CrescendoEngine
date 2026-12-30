@@ -18,6 +18,7 @@ namespace Crescendo {
         std::string GetName() const override { return "Terrain"; }
 
         const Heightfield& Data() const { return field; }
+        uint64_t SurfaceRevision() const { return surfaceRevision; }
         bool HasPaintedSurface() const { return paintedSurface; }
         const std::array<int, 2>& LayerTextureIDs() const { return layerTextureIDs; }
         // A failed commit leaves the authored grid, mesh and collider unchanged.
@@ -38,6 +39,7 @@ namespace Crescendo {
         std::array<int, 2> layerTextureCache{-1, -1};
         glm::dvec3 colliderOrigin{0.0};
         int meshSlot = -1;
+        uint64_t surfaceRevision = 1;
         bool paintedSurface = false;
         bool meshPreviewed = false;
     };

@@ -2,6 +2,7 @@
 
 #include <crescendo/Grove.hpp>
 #include <crescendo/GroveImpostor.hpp>
+#include <crescendo/Surface.hpp>
 
 #include <array>
 #include <cstddef>
@@ -38,6 +39,22 @@ struct Placement {
     float windPhase = 0.0f; // Additive phase offset in radians; renderer also uses a stable ID-derived phase.
 };
 
+struct ScatterSurfaceFilter {
+    bool enabled = false;
+    // Stable landscape layer names (for example "grass", "dirt", "base"). Empty lists
+    // impose no constraint on that side.
+    std::vector<std::string> allowedLayers;
+    std::vector<std::string> excludedLayers;
+    // Allowed total weight must reach this threshold; excluded total weight must not exceed
+    // `excludedThreshold`. Both are expressed in the landscape renderer's normalized weights.
+    double minAllowedWeight = 0.5;
+    double excludedThreshold = 0.05;
+    // 0 = uniform recipe density, 1 = density scales linearly with allowed layer weight.
+    double densityFromWeight = 0.0;
+    // Reject candidates within this distance of a disallowed / invalid surface boundary.
+    double edgeClearance = 0.0;
+};
+
 struct ScatterExclusion {
     enum class Shape { Circle, Polygon };
     Shape shape = Shape::Circle;
@@ -71,6 +88,8 @@ struct ScatterRecipe {
     bool includeRoadBarriers = true;
     bool enabled = true;
     std::vector<ScatterExclusion> exclusions;
+    // Optional landscape material filter. Disabled recipes preserve legacy scatter output.
+    ScatterSurfaceFilter surface;
 };
 
 struct ScatterStats {
@@ -84,10 +103,27 @@ struct ScatterStats {
     uint32_t rejectedRoad = 0;
     uint32_t rejectedExclusion = 0;
     uint32_t rejectedSpacing = 0;
+    uint32_t rejectedSurface = 0;
+    uint32_t rejectedSurfaceMissing = 0;
+    uint32_t rejectedSurfaceEdge = 0;
+    uint32_t rejectedSurfaceDensity = 0;
     uint32_t skippedDisabled = 0;
 };
 
 bool ValidateScatterRecipe(const ScatterRecipe& recipe, std::string* error = nullptr);
+
+enum class SurfaceEligibility { Allowed, Disallowed, MissingData };
+struct SurfaceFilterResult {
+    SurfaceEligibility state = SurfaceEligibility::Allowed;
+    float allowedWeight = 1.0f;
+    float excludedWeight = 0.0f;
+    SurfaceLayerId missingLayer = 0;
+};
+
+// Evaluates a scatter surface filter against one sampled surface. Disabled filters always
+// allow. Enabled filters reject invalid samples and layers absent from the surface.
+SurfaceFilterResult EvaluateScatterSurfaceFilter(const ScatterSurfaceFilter& filter,
+                                                 const SurfaceSample& sample);
 
 // Planes are normalized; inside is dot(normal, point) + w >= 0.
 struct Frustum {

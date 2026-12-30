@@ -161,6 +161,7 @@ namespace Crescendo {
         void ExtendTerrainTile(Scene& scene, TerrainComponent& source, glm::ivec2 direction);
         void DrawTerrainExtension(Scene& scene, TerrainComponent& terrain, const ViewportProjection& view);
         void DrawTerrainViewport(Scene& scene, TerrainComponent& terrain, const Camera& camera, ImVec2 pos, ImVec2 size);
+        void DrawGroveSurfaceEligibilityOverlay(Scene& scene, const Camera& camera, ImVec2 pos, ImVec2 size);
         void DrawTerrainInspector(TerrainComponent& terrain, Camera& camera);
         void DrawFlatGroundConversion(CBaseEntity& entity, Scene& scene);
         void AddLandscapeTerrain(Scene& scene, const Camera& camera);
@@ -260,6 +261,7 @@ namespace Crescendo {
         std::string groveStatus;
         bool groveStatusError = false;
         int groveSelectedRecipe = -1;
+        bool showGroveSurfaceOverlay = false;
         Grove::ScatterRecipe groveRecipeDraft;
         char groveRecipeId[65]{};
         std::unique_ptr<FluxWorkspace> fluxWorkspace;

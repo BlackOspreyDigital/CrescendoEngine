@@ -512,6 +512,36 @@ bool LoadOrValidate(const Json& sceneJson, const std::string* candidateRoot, Gro
                     recipe.exclusions.push_back(std::move(exclusion));
                 }
             }
+            if (const auto surfaceNode = item.find("Surface"); surfaceNode != item.end()) {
+                if (!surfaceNode->is_object())
+                    return Fail(outError, path + ".Surface must be an object");
+                const std::string surfacePath = path + ".Surface";
+                auto& surface = recipe.surface;
+                if (const auto it = surfaceNode->find("Enabled"); it != surfaceNode->end()) {
+                    if (!it->is_boolean()) return Fail(outError, surfacePath + ".Enabled must be boolean");
+                    surface.enabled = it->get<bool>();
+                }
+                const auto readLayers = [&](const char* key, std::vector<std::string>& out) -> bool {
+                    const auto it = surfaceNode->find(key);
+                    if (it == surfaceNode->end()) return true;
+                    if (!it->is_array()) return Fail(outError, surfacePath + "." + key + " must be an array");
+                    out.clear();
+                    for (const auto& layer : *it) {
+                        if (!layer.is_string())
+                            return Fail(outError, surfacePath + "." + key + " entries must be strings");
+                        out.push_back(layer.get<std::string>());
+                    }
+                    return true;
+                };
+                if (!readLayers("AllowedLayers", surface.allowedLayers) ||
+                    !readLayers("ExcludedLayers", surface.excludedLayers))
+                    return false;
+                if (!ReadNumber(*surfaceNode, "MinAllowedWeight", surface.minAllowedWeight, false, error, surfacePath) ||
+                    !ReadNumber(*surfaceNode, "ExcludedThreshold", surface.excludedThreshold, false, error, surfacePath) ||
+                    !ReadNumber(*surfaceNode, "DensityFromWeight", surface.densityFromWeight, false, error, surfacePath) ||
+                    !ReadNumber(*surfaceNode, "EdgeClearance", surface.edgeClearance, false, error, surfacePath))
+                    return Fail(outError, error);
+            }
             if (!Grove::ValidateScatterRecipe(recipe, &error))
                 return Fail(outError, path + ": " + error);
             if (!scatterIds.insert(recipe.id).second)
@@ -644,6 +674,22 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
             item["ScaleMax"] = recipe.scaleMax;
             item["IncludeRoadBarriers"] = recipe.includeRoadBarriers;
             item["Enabled"] = recipe.enabled;
+            const auto& surface = recipe.surface;
+            const bool surfaceSerialized = surface.enabled || !surface.allowedLayers.empty() ||
+                !surface.excludedLayers.empty() || surface.minAllowedWeight != 0.5 ||
+                surface.excludedThreshold != 0.05 || surface.densityFromWeight != 0.0 ||
+                surface.edgeClearance != 0.0;
+            if (surfaceSerialized) {
+                item["Surface"] = {
+                    {"Enabled", surface.enabled},
+                    {"AllowedLayers", surface.allowedLayers},
+                    {"ExcludedLayers", surface.excludedLayers},
+                    {"MinAllowedWeight", surface.minAllowedWeight},
+                    {"ExcludedThreshold", surface.excludedThreshold},
+                    {"DensityFromWeight", surface.densityFromWeight},
+                    {"EdgeClearance", surface.edgeClearance}
+                };
+            }
             auto& exclusions = item["Exclusions"] = Json::array();
             for (const auto& exclusion : recipe.exclusions) {
                 Json entry;

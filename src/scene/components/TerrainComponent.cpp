@@ -142,6 +142,8 @@ const char* TerrainComponent::Commit(Heightfield next, const std::vector<Terrain
     const bool hadField = !field.heights.empty() && field.size.x > 0.0 && field.size.y > 0.0;
     const glm::dvec2 oldMin(colliderOrigin.x, colliderOrigin.y);
     const glm::dvec2 oldMax = oldMin + field.size;
+    const glm::dvec2 newMin(owner->origin.x, owner->origin.y);
+    const glm::dvec2 newMax = newMin + next.size;
 
     auto& physics = *scene.physics;
     auto& bodies = physics.entityBodyMap;
@@ -213,12 +215,48 @@ const char* TerrainComponent::Commit(Heightfield next, const std::vector<Terrain
     owner->roadTerrain = true;
     owner->angles = glm::vec3(0.0f);
     owner->scale = glm::vec3(1.0f);
-    field = std::move(next);
+    // Compute the smallest changed sample rectangle before swapping the grid. This keeps
+    // paint/undo/redo edits to dirty scatter cells around the edit instead of the whole tile.
+    std::optional<std::pair<glm::dvec2, glm::dvec2>> changedBounds;
+    const bool layoutChanged = !hadField || field.size != next.size || field.cells != next.cells ||
+        colliderOrigin != owner->origin;
     if (!scene.vegetation.ScatterRecipes().empty()) {
-        if (hadField) scene.vegetation.MarkScatterDirtyBounds(oldMin, oldMax);
-        const glm::dvec2 newMin(owner->origin.x, owner->origin.y);
-        scene.vegetation.MarkScatterDirtyBounds(newMin, newMin + field.size);
+        if (layoutChanged) {
+            if (hadField) scene.vegetation.MarkScatterDirtyBounds(oldMin, oldMax);
+            changedBounds = std::make_pair(newMin, newMax);
+        } else {
+            const int stride = next.cells.x + 1;
+            int minX = next.cells.x + 1, minY = next.cells.y + 1, maxX = -1, maxY = -1;
+            for (int y = 0; y <= next.cells.y; ++y) {
+                for (int x = 0; x <= next.cells.x; ++x) {
+                    const size_t index = static_cast<size_t>(y * stride + x);
+                    const bool heightsChanged = field.heights[index] != next.heights[index];
+                    const bool weightsShapeChanged = field.surfaceWeights.empty() != next.surfaceWeights.empty();
+                    const bool weightsChanged = !weightsShapeChanged &&
+                        !field.surfaceWeights.empty() && field.surfaceWeights[index] != next.surfaceWeights[index];
+                    if (!heightsChanged && !weightsShapeChanged && !weightsChanged) continue;
+                    minX = std::min(minX, x);
+                    maxX = std::max(maxX, x);
+                    minY = std::min(minY, y);
+                    maxY = std::max(maxY, y);
+                }
+            }
+            if (maxX >= minX && maxY >= minY) {
+                // A changed sample affects the triangles and surface samples in all adjacent cells.
+                const int x0 = std::max(0, minX - 1);
+                const int y0 = std::max(0, minY - 1);
+                const int x1 = std::min(next.cells.x, maxX + 1);
+                const int y1 = std::min(next.cells.y, maxY + 1);
+                const glm::dvec2 step = next.size / glm::dvec2(next.cells);
+                changedBounds = std::make_pair(
+                    newMin + glm::dvec2(x0, y0) * step,
+                    newMin + glm::dvec2(x1, y1) * step);
+            }
+        }
     }
+    field = std::move(next);
+    ++surfaceRevision;
+    if (changedBounds) scene.vegetation.MarkScatterDirtyBounds(changedBounds->first, changedBounds->second);
     return nullptr;
 }
 

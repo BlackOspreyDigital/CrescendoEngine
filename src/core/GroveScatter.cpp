@@ -15,6 +15,7 @@
 #include <thread>
 #include <tuple>
 #include <crescendo/Heightfield.hpp>
+#include <crescendo/Surface.hpp>
 
 namespace Crescendo::Grove {
 namespace {
@@ -75,11 +76,19 @@ double Unit(uint64_t value) {
 }
 
 struct TerrainTileSnapshot {
-    glm::dvec3 origin{0.0};
-    glm::dvec2 size{0.0};
-    glm::ivec2 cells{0};
-    std::vector<float> heights;
+    Heightfield field;
+    SurfaceTransform transform;
+    uint64_t revision = 0;
+
+    glm::dvec3 Origin() const { return transform.origin; }
+    glm::dvec2 Size() const { return field.size; }
 };
+
+bool IdentityPlacement(const SurfaceTransform& transform) {
+    const glm::dquat identity{1.0, 0.0, 0.0, 0.0};
+    return glm::abs(glm::dot(transform.rotation, identity)) > 1.0 - 1e-12 &&
+        glm::all(glm::epsilonEqual(transform.scale, glm::dvec3(1.0), 1e-12));
+}
 
 struct RoadSnapshot {
     std::vector<glm::dvec2> centers;
@@ -106,27 +115,37 @@ std::pair<int, double> SnapshotGridInterval(double position, double size, int ce
 }
 
 bool HeightAtSnapshot(const TerrainTileSnapshot& tile, glm::dvec2 worldXY, double& height) {
-    if (tile.heights.empty()) return false;
-    const glm::dvec2 xy = worldXY - glm::dvec2(tile.origin);
+    const auto& field = tile.field;
+    if (field.heights.empty()) return false;
+    glm::dvec3 localCoords;
+    if (IdentityPlacement(tile.transform)) {
+        localCoords = {worldXY.x - tile.transform.origin.x, worldXY.y - tile.transform.origin.y, 0.0};
+    } else {
+        localCoords = tile.transform.ToLocal(
+            glm::dvec3(worldXY.x, worldXY.y, tile.transform.origin.z));
+    }
     const auto inside = [](double position, double size, int cells) {
         return position >= 0.0 && position <= HeightfieldGrid::Coordinate(size, cells, cells);
     };
-    if (!inside(xy.x, tile.size.x, tile.cells.x) || !inside(xy.y, tile.size.y, tile.cells.y)) return false;
-    const auto [x, u] = SnapshotGridInterval(xy.x, tile.size.x, tile.cells.x);
-    const auto [y, v] = SnapshotGridInterval(xy.y, tile.size.y, tile.cells.y);
-    const int stride = tile.cells.x + 1;
+    if (!inside(localCoords.x, field.size.x, field.cells.x) ||
+        !inside(localCoords.y, field.size.y, field.cells.y)) return false;
+    const auto [x, u] = SnapshotGridInterval(localCoords.x, field.size.x, field.cells.x);
+    const auto [y, v] = SnapshotGridInterval(localCoords.y, field.size.y, field.cells.y);
+    const int stride = field.cells.x + 1;
     const int i = y * stride + x;
-    const double b = tile.heights[i + 1], c = tile.heights[i + stride];
+    const double b = field.heights[i + 1], c = field.heights[i + stride];
     const double local = u + v <= 1.0
-        ? (1.0 - u - v) * tile.heights[i] + u * b + v * c
-        : (1.0 - v) * b + (u + v - 1.0) * tile.heights[i + stride + 1] + (1.0 - u) * c;
-    height = tile.origin.z + local;
+        ? (1.0 - u - v) * field.heights[i] + u * b + v * c
+        : (1.0 - v) * b + (u + v - 1.0) * field.heights[i + stride + 1] + (1.0 - u) * c;
+    if (IdentityPlacement(tile.transform)) height = tile.transform.origin.z + local;
+    else height = tile.transform.ToWorld(glm::dvec3(localCoords.x, localCoords.y, local)).z;
     return true;
 }
 
-bool TerrainSampleAt(const ScatterSnapshot& snapshot, glm::dvec2 xy, double& height, glm::dvec3& normal) {
+bool TerrainSampleAt(const ScatterSnapshot& snapshot, glm::dvec2 xy, double& height, glm::dvec3& normal,
+                     SurfaceSample* surface = nullptr) {
     for (const auto& tile : snapshot.terrains) {
-        if (tile.heights.empty()) continue;
+        if (tile.field.heights.empty()) continue;
         const double eps = 0.25;
         if (!HeightAtSnapshot(tile, xy, height)) continue;
         double dhdx = 0.0, dhdy = 0.0;
@@ -146,8 +165,15 @@ bool TerrainSampleAt(const ScatterSnapshot& snapshot, glm::dvec2 xy, double& hei
         else if (hasUp) dhdy = (upHeight - height) / eps;
         else if (hasDown) dhdy = (height - downHeight) / eps;
         normal = glm::normalize(glm::dvec3(-dhdx, -dhdy, 1.0));
+        if (surface) {
+            SurfaceQuery query;
+            query.position = {xy.x, xy.y, height};
+            if (!SampleHeightfieldSurface(tile.field, tile.transform, tile.revision, query, *surface))
+                *surface = {};
+        }
         return true;
     }
+    if (surface) *surface = {};
     return false;
 }
 
@@ -159,10 +185,9 @@ ScatterSnapshot BuildScatterSnapshot(const Scene& scene) {
             const auto& field = terrain->Data();
             if (field.heights.empty()) continue;
             TerrainTileSnapshot tile;
-            tile.origin = entity->origin;
-            tile.size = field.size;
-            tile.cells = field.cells;
-            tile.heights = field.heights;
+            tile.field = field;
+            tile.transform = SurfaceTransform::FromEntity(entity->origin, entity->angles, entity->scale);
+            tile.revision = terrain->SurfaceRevision();
             snapshot.terrains.push_back(std::move(tile));
         }
         if (const auto* road = entity->GetComponent<RoadSplineComponent>()) {
@@ -326,6 +351,74 @@ std::string GeneratedId(const ScatterRecipe& recipe, int32_t cellX, int32_t cell
         std::to_string(index);
 }
 
+struct CompiledSurfaceFilter {
+    bool enabled = false;
+    std::vector<SurfaceLayerId> allowed;
+    std::vector<SurfaceLayerId> excluded;
+    double minAllowedWeight = 0.0;
+    double excludedThreshold = 0.0;
+    double densityFromWeight = 0.0;
+    double edgeClearance = 0.0;
+};
+
+CompiledSurfaceFilter CompileSurfaceFilter(const ScatterSurfaceFilter& filter) {
+    CompiledSurfaceFilter compiled;
+    compiled.enabled = filter.enabled;
+    compiled.allowed.reserve(filter.allowedLayers.size());
+    compiled.excluded.reserve(filter.excludedLayers.size());
+    for (const auto& layer : filter.allowedLayers) compiled.allowed.push_back(SurfaceLayerIdOf(layer));
+    for (const auto& layer : filter.excludedLayers) compiled.excluded.push_back(SurfaceLayerIdOf(layer));
+    compiled.minAllowedWeight = filter.minAllowedWeight;
+    compiled.excludedThreshold = filter.excludedThreshold;
+    compiled.densityFromWeight = filter.densityFromWeight;
+    compiled.edgeClearance = filter.edgeClearance;
+    return compiled;
+}
+
+enum class SurfaceDecision { Allow, Reject, Missing };
+
+SurfaceDecision EvaluateSurfaceFilter(const CompiledSurfaceFilter& filter, const SurfaceSample& sample,
+                                      double* allowedWeightOut = nullptr) {
+    if (!filter.enabled) {
+        if (allowedWeightOut) *allowedWeightOut = 1.0;
+        return SurfaceDecision::Allow;
+    }
+    if (!sample.valid) return SurfaceDecision::Missing;
+    double allowedWeight = 0.0;
+    if (!filter.allowed.empty()) {
+        for (const SurfaceLayerId id : filter.allowed) {
+            if (!sample.HasLayer(id)) return SurfaceDecision::Missing;
+            allowedWeight += sample.Weight(id);
+        }
+    }
+    double excludedWeight = 0.0;
+    for (const SurfaceLayerId id : filter.excluded) excludedWeight += sample.Weight(id);
+    if (filter.allowed.empty())
+        allowedWeight = std::max(0.0, double(sample.TotalWeight()) - excludedWeight);
+    if (allowedWeightOut) *allowedWeightOut = std::clamp(allowedWeight, 0.0, 1.0);
+    if (allowedWeight + 1e-5 < filter.minAllowedWeight) return SurfaceDecision::Reject;
+    if (!filter.excluded.empty() && excludedWeight > filter.excludedThreshold + 1e-5)
+        return SurfaceDecision::Reject;
+    return SurfaceDecision::Allow;
+}
+
+bool SatisfiesSurfaceEdgeClearance(const ScatterSnapshot& snapshot, const CompiledSurfaceFilter& filter,
+                                   glm::dvec2 xy) {
+    if (filter.edgeClearance <= 0.0) return true;
+    constexpr int directions = 8;
+    for (int i = 0; i < directions; ++i) {
+        const double angle = (2.0 * 3.14159265358979323846 * i) / directions;
+        const glm::dvec2 offset(std::cos(angle), std::sin(angle));
+        double height = 0.0;
+        glm::dvec3 normal;
+        SurfaceSample sample;
+        if (!TerrainSampleAt(snapshot, xy + offset * filter.edgeClearance, height, normal, &sample))
+            return false;
+        if (EvaluateSurfaceFilter(filter, sample) != SurfaceDecision::Allow) return false;
+    }
+    return true;
+}
+
 std::pair<std::vector<Placement>, ScatterStats> GenerateCellCandidates(
     const ScatterSnapshot& snapshot, const ScatterRecipe& recipe, std::size_t variantCount,
     int32_t x, int32_t y, const std::atomic<bool>* cancel = nullptr) {
@@ -344,6 +437,7 @@ std::pair<std::vector<Placement>, ScatterStats> GenerateCellCandidates(
     const double fraction = expected - static_cast<double>(base);
     uint64_t count = base;
     if (fraction > 0.0 && Unit(HashCell(recipe, x, y, 0, 0xA1)) < fraction) ++count;
+    const CompiledSurfaceFilter surfaceFilter = CompileSurfaceFilter(recipe.surface);
     for (uint32_t index = 0; index < static_cast<uint32_t>(count); ++index) {
         if (cancel && (index & 63u) == 0 && cancel->load(std::memory_order_relaxed)) break;
         ++stats.candidates;
@@ -352,7 +446,8 @@ std::pair<std::vector<Placement>, ScatterStats> GenerateCellCandidates(
             baseY + Unit(HashCell(recipe, x, y, index, 0xB2)) * recipe.cellSize);
         double height = 0.0;
         glm::dvec3 normal;
-        if (!TerrainSampleAt(snapshot, xy, height, normal)) {
+        SurfaceSample surface;
+        if (!TerrainSampleAt(snapshot, xy, height, normal, surfaceFilter.enabled ? &surface : nullptr)) {
             ++stats.rejectedTerrain;
             continue;
         }
@@ -364,6 +459,30 @@ std::pair<std::vector<Placement>, ScatterStats> GenerateCellCandidates(
         if (slope > recipe.maxSlopeDegrees) {
             ++stats.rejectedSlope;
             continue;
+        }
+        if (surfaceFilter.enabled) {
+            double allowedWeight = 1.0;
+            const SurfaceDecision decision = EvaluateSurfaceFilter(surfaceFilter, surface, &allowedWeight);
+            if (decision != SurfaceDecision::Allow) {
+                if (decision == SurfaceDecision::Missing) ++stats.rejectedSurfaceMissing;
+                ++stats.rejectedSurface;
+                continue;
+            }
+            if (!SatisfiesSurfaceEdgeClearance(snapshot, surfaceFilter, xy)) {
+                ++stats.rejectedSurfaceEdge;
+                ++stats.rejectedSurface;
+                continue;
+            }
+            if (surfaceFilter.densityFromWeight > 0.0) {
+                const double modulation = std::clamp(1.0 - surfaceFilter.densityFromWeight +
+                    surfaceFilter.densityFromWeight * allowedWeight, 0.0, 1.0);
+                if (modulation <= 0.0 ||
+                    Unit(HashCell(recipe, x, y, index, 0xB7)) >= modulation) {
+                    ++stats.rejectedSurfaceDensity;
+                    ++stats.rejectedSurface;
+                    continue;
+                }
+            }
         }
         if (ExcludedByRoad(snapshot, recipe, xy) || ExcludedByRoadEdgeBand(snapshot, recipe, xy)) {
             ++stats.rejectedRoad;
@@ -391,6 +510,42 @@ std::pair<std::vector<Placement>, ScatterStats> GenerateCellCandidates(
 }
 
 } // namespace
+
+SurfaceFilterResult EvaluateScatterSurfaceFilter(const ScatterSurfaceFilter& filter,
+                                                 const SurfaceSample& sample) {
+    SurfaceFilterResult result;
+    if (!filter.enabled) return result;
+    if (!sample.valid) {
+        result.state = SurfaceEligibility::MissingData;
+        result.allowedWeight = 0.0f;
+        return result;
+    }
+    double allowedWeight = 0.0;
+    if (!filter.allowedLayers.empty()) {
+        for (const auto& layer : filter.allowedLayers) {
+            const SurfaceLayerId id = SurfaceLayerIdOf(layer);
+            if (!sample.HasLayer(id)) {
+                result.state = SurfaceEligibility::MissingData;
+                result.missingLayer = id;
+                result.allowedWeight = 0.0f;
+                return result;
+            }
+            allowedWeight += sample.Weight(id);
+        }
+    }
+    double excludedWeight = 0.0;
+    for (const auto& layer : filter.excludedLayers)
+        excludedWeight += sample.Weight(SurfaceLayerIdOf(layer));
+    if (filter.allowedLayers.empty())
+        allowedWeight = std::max(0.0, double(sample.TotalWeight()) - excludedWeight);
+    result.allowedWeight = static_cast<float>(std::clamp(allowedWeight, 0.0, 1.0));
+    result.excludedWeight = static_cast<float>(std::clamp(excludedWeight, 0.0, 1.0));
+    if (allowedWeight + 1e-5 < filter.minAllowedWeight ||
+        (!filter.excludedLayers.empty() && excludedWeight > filter.excludedThreshold + 1e-5)) {
+        result.state = SurfaceEligibility::Disallowed;
+    }
+    return result;
+}
 
 bool ValidateScatterRecipe(const ScatterRecipe& recipe, std::string* error) {
     if (!ValidRecipeId(recipe.id))
@@ -429,6 +584,31 @@ bool ValidateScatterRecipe(const ScatterRecipe& recipe, std::string* error) {
     if (!Finite(recipe.scaleMin) || !Finite(recipe.scaleMax) || recipe.scaleMin <= 0.0 ||
         recipe.scaleMax < recipe.scaleMin || recipe.scaleMax > 100.0)
         return Fail(error, "scatter scale range must be positive, finite and ordered up to 100");
+    const auto& surface = recipe.surface;
+    if (surface.allowedLayers.size() > MaxSurfaceLayers || surface.excludedLayers.size() > MaxSurfaceLayers)
+        return Fail(error, "scatter surface filter lists at most " + std::to_string(MaxSurfaceLayers) + " layers per side");
+    const auto validLayerName = [](const std::string& name) {
+        return !name.empty() && name.size() <= 64;
+    };
+    std::set<std::string> allowedSet;
+    for (const auto& layer : surface.allowedLayers) {
+        if (!validLayerName(layer)) return Fail(error, "scatter allowed surface layer names must be 1–64 characters");
+        if (!allowedSet.insert(layer).second)
+            return Fail(error, "scatter surface filter duplicates allowed layer '" + layer + "'");
+    }
+    std::set<std::string> excludedSet;
+    for (const auto& layer : surface.excludedLayers) {
+        if (!validLayerName(layer)) return Fail(error, "scatter excluded surface layer names must be 1–64 characters");
+        if (!excludedSet.insert(layer).second)
+            return Fail(error, "scatter surface filter duplicates excluded layer '" + layer + "'");
+        if (allowedSet.find(layer) != allowedSet.end())
+            return Fail(error, "scatter surface layer '" + layer + "' cannot be both allowed and excluded");
+    }
+    if (!Finite(surface.minAllowedWeight) || surface.minAllowedWeight < 0.0 || surface.minAllowedWeight > 1.0 ||
+        !Finite(surface.excludedThreshold) || surface.excludedThreshold < 0.0 || surface.excludedThreshold > 1.0 ||
+        !Finite(surface.densityFromWeight) || surface.densityFromWeight < 0.0 || surface.densityFromWeight > 1.0 ||
+        !Finite(surface.edgeClearance) || surface.edgeClearance < 0.0 || surface.edgeClearance > 1'000'000.0)
+        return Fail(error, "scatter surface thresholds/density must be in [0, 1] and edge clearance in [0, 1000000] meters");
     for (const auto& exclusion : recipe.exclusions) {
         if (exclusion.shape == ScatterExclusion::Shape::Circle) {
             if (!Finite(exclusion.center.x) || !Finite(exclusion.center.y) || !Finite(exclusion.radius) ||
@@ -498,10 +678,11 @@ void Vegetation::MarkScatterDirtyBounds(glm::dvec2 min, glm::dvec2 max) {
         auto found = scatterLayers_.find(recipe.id);
         if (found == scatterLayers_.end() || !found->second.initialized) continue;
         auto& layer = found->second;
-        const int32_t x0 = static_cast<int32_t>(std::floor((min.x - 0.5) / recipe.cellSize));
-        const int32_t x1 = static_cast<int32_t>(std::floor((max.x + 0.5) / recipe.cellSize));
-        const int32_t y0 = static_cast<int32_t>(std::floor((min.y - 0.5) / recipe.cellSize));
-        const int32_t y1 = static_cast<int32_t>(std::floor((max.y + 0.5) / recipe.cellSize));
+        const double absorb = 0.5 + (recipe.surface.enabled ? recipe.surface.edgeClearance : 0.0);
+        const int32_t x0 = static_cast<int32_t>(std::floor((min.x - absorb) / recipe.cellSize));
+        const int32_t x1 = static_cast<int32_t>(std::floor((max.x + absorb) / recipe.cellSize));
+        const int32_t y0 = static_cast<int32_t>(std::floor((min.y - absorb) / recipe.cellSize));
+        const int32_t y1 = static_cast<int32_t>(std::floor((max.y + absorb) / recipe.cellSize));
         for (int32_t y = y0; y <= y1; ++y) {
             for (int32_t x = x0; x <= x1; ++x) MarkCellDirty(layer, x, y);
         }
@@ -812,6 +993,10 @@ bool Vegetation::RebuildScatterInternal(const Scene& scene, bool rebuildAll, Sca
                 stats.rejectedSlope += source.rejectedSlope;
                 stats.rejectedRoad += source.rejectedRoad;
                 stats.rejectedExclusion += source.rejectedExclusion;
+                stats.rejectedSurface += source.rejectedSurface;
+                stats.rejectedSurfaceMissing += source.rejectedSurfaceMissing;
+                stats.rejectedSurfaceEdge += source.rejectedSurfaceEdge;
+                stats.rejectedSurfaceDensity += source.rejectedSurfaceDensity;
             } else {
                 auto generated = GenerateCellCandidates(snapshot, recipe, species->prepared.variants.size(), x, y);
                 cell.candidates = std::move(generated.first);
@@ -821,6 +1006,10 @@ bool Vegetation::RebuildScatterInternal(const Scene& scene, bool rebuildAll, Sca
                 stats.rejectedSlope += generated.second.rejectedSlope;
                 stats.rejectedRoad += generated.second.rejectedRoad;
                 stats.rejectedExclusion += generated.second.rejectedExclusion;
+                stats.rejectedSurface += generated.second.rejectedSurface;
+                stats.rejectedSurfaceMissing += generated.second.rejectedSurfaceMissing;
+                stats.rejectedSurfaceEdge += generated.second.rejectedSurfaceEdge;
+                stats.rejectedSurfaceDensity += generated.second.rejectedSurfaceDensity;
             }
             cell.candidatesValid = true;
         }
@@ -1107,11 +1296,13 @@ bool Vegetation::UpdateStreaming(const Scene& scene, glm::dvec3 cameraPosition, 
             std::vector<std::pair<double, std::pair<int32_t, int32_t>>> cells;
             const double searchRadius = settings.streaming.unloadRadius + recipe.minSpacing + recipe.cellSize;
             for (const auto& terrain : snapshot.terrains) {
-                if (terrain.size.x <= 0.0 || terrain.size.y <= 0.0) continue;
-                const int32_t cx0 = static_cast<int32_t>(std::floor(terrain.origin.x / recipe.cellSize));
-                const int32_t cx1 = static_cast<int32_t>(std::floor((terrain.origin.x + terrain.size.x - 1e-7) / recipe.cellSize));
-                const int32_t cy0 = static_cast<int32_t>(std::floor(terrain.origin.y / recipe.cellSize));
-                const int32_t cy1 = static_cast<int32_t>(std::floor((terrain.origin.y + terrain.size.y - 1e-7) / recipe.cellSize));
+                if (terrain.Size().x <= 0.0 || terrain.Size().y <= 0.0) continue;
+                const glm::dvec3 terrainOrigin = terrain.Origin();
+                const glm::dvec2 terrainSize = terrain.Size();
+                const int32_t cx0 = static_cast<int32_t>(std::floor(terrainOrigin.x / recipe.cellSize));
+                const int32_t cx1 = static_cast<int32_t>(std::floor((terrainOrigin.x + terrainSize.x - 1e-7) / recipe.cellSize));
+                const int32_t cy0 = static_cast<int32_t>(std::floor(terrainOrigin.y / recipe.cellSize));
+                const int32_t cy1 = static_cast<int32_t>(std::floor((terrainOrigin.y + terrainSize.y - 1e-7) / recipe.cellSize));
                 for (int32_t y = cy0; y <= cy1; ++y) {
                     for (int32_t x = cx0; x <= cx1; ++x) {
                         const double d = std::min(

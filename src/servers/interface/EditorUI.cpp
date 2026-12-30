@@ -1263,6 +1263,10 @@ namespace {
         }
         const glm::vec2 position(viewportPos.x, viewportPos.y);
         const glm::vec2 size(viewportSize.x, viewportSize.y);
+        if (engineState == EngineState::Editor && showGroveSurfaceOverlay && scene &&
+            viewportSize.x > 0.0f && viewportSize.y > 0.0f) {
+            DrawGroveSurfaceEligibilityOverlay(*scene, camera, viewportPos, viewportSize);
+        }
         if (session && engineState != EngineState::Editor)
             session->DrawViewportOverlay(position, size, *ImGui::GetWindowDrawList());
 
@@ -2705,6 +2709,83 @@ namespace {
             ImGui::Checkbox("Enabled", &groveRecipeDraft.enabled);
 
             ImGui::Separator();
+            ImGui::TextDisabled("Surface Filtering");
+            ImGui::Checkbox("Enable Surface Filtering", &groveRecipeDraft.surface.enabled);
+            ImGui::SetItemTooltip("Require candidates to lie on permitted landscape material layers. Filtered recipes reject missing or invalid surface data.");
+            const std::vector<std::string> sceneLayers = scene.SurfaceLayerNames();
+            const auto listedIn = [](const std::vector<std::string>& list, const std::string& name) {
+                return std::find(list.begin(), list.end(), name) != list.end();
+            };
+            auto& surfaceFilter = groveRecipeDraft.surface;
+            const auto warningText = [&](const char* fmt, const auto&... args) {
+                ImGui::PushStyleColor(ImGuiCol_Text, palette.warning);
+                ImGui::TextWrapped(fmt, args...);
+                ImGui::PopStyleColor();
+            };
+            if (sceneLayers.empty()) {
+                warningText("No landscape surface layers in this scene; enabled surface filters reject every candidate.");
+            } else {
+                ImGui::TextDisabled("Stable layers come from the scene landscape (base = terrain base material).");
+                for (const auto& layerName : sceneLayers) {
+                    ImGui::PushID(layerName.c_str());
+                    bool allowed = listedIn(surfaceFilter.allowedLayers, layerName);
+                    if (ImGui::Checkbox("Allowed", &allowed)) {
+                        auto found = std::find(surfaceFilter.allowedLayers.begin(),
+                                               surfaceFilter.allowedLayers.end(), layerName);
+                        if (allowed) {
+                            if (found == surfaceFilter.allowedLayers.end())
+                                surfaceFilter.allowedLayers.push_back(layerName);
+                            auto excludedFound = std::find(surfaceFilter.excludedLayers.begin(),
+                                                          surfaceFilter.excludedLayers.end(), layerName);
+                            if (excludedFound != surfaceFilter.excludedLayers.end())
+                                surfaceFilter.excludedLayers.erase(excludedFound);
+                        } else if (found != surfaceFilter.allowedLayers.end()) {
+                            surfaceFilter.allowedLayers.erase(found);
+                        }
+                    }
+                    ImGui::SameLine();
+                    bool excluded = listedIn(surfaceFilter.excludedLayers, layerName);
+                    if (ImGui::Checkbox("Excluded", &excluded)) {
+                        auto found = std::find(surfaceFilter.excludedLayers.begin(),
+                                               surfaceFilter.excludedLayers.end(), layerName);
+                        if (excluded) {
+                            if (found == surfaceFilter.excludedLayers.end())
+                                surfaceFilter.excludedLayers.push_back(layerName);
+                            auto allowedFound = std::find(surfaceFilter.allowedLayers.begin(),
+                                                          surfaceFilter.allowedLayers.end(), layerName);
+                            if (allowedFound != surfaceFilter.allowedLayers.end())
+                                surfaceFilter.allowedLayers.erase(allowedFound);
+                        } else if (found != surfaceFilter.excludedLayers.end()) {
+                            surfaceFilter.excludedLayers.erase(found);
+                        }
+                    }
+                    ImGui::SameLine();
+                    ImGui::TextUnformatted(layerName.c_str());
+                    ImGui::PopID();
+                }
+            }
+            for (const auto& layer : surfaceFilter.allowedLayers) {
+                if (!listedIn(sceneLayers, layer))
+                    warningText("Missing allowed layer '%s': candidates will be rejected until this landscape layer exists.",
+                        layer.c_str());
+            }
+            for (const auto& layer : surfaceFilter.excludedLayers) {
+                if (!listedIn(sceneLayers, layer))
+                    warningText("Excluded layer '%s' is not present in this scene; the exclusion has no effect.",
+                        layer.c_str());
+            }
+            if (ImGui::InputDouble("Min Allowed Weight", &surfaceFilter.minAllowedWeight, 0.05, 0.1, "%.2f"))
+                surfaceFilter.minAllowedWeight = std::clamp(surfaceFilter.minAllowedWeight, 0.0, 1.0);
+            if (ImGui::InputDouble("Excluded Weight Threshold", &surfaceFilter.excludedThreshold, 0.01, 0.05, "%.2f"))
+                surfaceFilter.excludedThreshold = std::clamp(surfaceFilter.excludedThreshold, 0.0, 1.0);
+            if (ImGui::InputDouble("Density From Layer Weight", &surfaceFilter.densityFromWeight, 0.05, 0.1, "%.2f"))
+                surfaceFilter.densityFromWeight = std::clamp(surfaceFilter.densityFromWeight, 0.0, 1.0);
+            if (ImGui::InputDouble("Surface Edge Clearance (m)", &surfaceFilter.edgeClearance, 0.25, 1.0, "%.2f"))
+                surfaceFilter.edgeClearance = std::clamp(surfaceFilter.edgeClearance, 0.0, 1000000.0);
+            ImGui::Checkbox("Surface Eligibility Overlay", &showGroveSurfaceOverlay);
+            ImGui::SetItemTooltip("Draws green/red/amber sample points in the viewport for the selected recipe's surface filter.");
+
+            ImGui::Separator();
             ImGui::TextDisabled("Circle Exclusions");
             if (ImGui::Button("Add Circle Exclusion")) {
                 Grove::ScatterExclusion exclusion;
@@ -2931,6 +3012,9 @@ namespace {
             ImGui::BulletText("Rejected: terrain %u, height %u, slope %u, road %u, exclusion %u, spacing %u",
                               scatter.rejectedTerrain, scatter.rejectedHeight, scatter.rejectedSlope,
                               scatter.rejectedRoad, scatter.rejectedExclusion, scatter.rejectedSpacing);
+            ImGui::BulletText("Surface rejected: %u (missing %u, edge %u, density %u)",
+                              scatter.rejectedSurface, scatter.rejectedSurfaceMissing,
+                              scatter.rejectedSurfaceEdge, scatter.rejectedSurfaceDensity);
 
             ImGui::Separator();
             const Grove::RenderStats render = rendererRef ? rendererRef->GetGroveStats() : Grove::RenderStats{};

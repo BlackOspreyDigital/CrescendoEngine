@@ -5,6 +5,9 @@
 #include <cmath>
 #include <cstdint>
 #include <iostream>
+#include <unordered_map>
+#include <string>
+#include <vector>
 
 #include <glm/gtc/quaternion.hpp>
 #include <glm/trigonometric.hpp>
@@ -24,17 +27,19 @@ void Scene::SyncGroveCollision(PhysicsServer* physicsServer) {
         return;
     }
 
-    const auto destroyOwned = [&] {
-        if (groveCollisionPhysics && groveCollisionPhysics->bodyInterface) {
-            for (const uint32_t body : groveCollisionBodies) {
-                if (body != 0) groveCollisionPhysics->DestroyCollider(body);
-            }
-        }
-        groveCollisionBodies.clear();
+    const auto destroyEntry = [](PhysicsServer* physicsServer, GroveCollisionEntry& entry) {
+        if (physicsServer && physicsServer->bodyInterface && entry.body != 0)
+            physicsServer->DestroyCollider(entry.body);
+        entry.body = 0;
+    };
+    const auto destroyAll = [&] {
+        for (auto& entry : groveCollisionEntries) destroyEntry(groveCollisionPhysics, entry);
+        groveCollisionEntries.clear();
     };
 
+    if (target != groveCollisionPhysics) destroyAll();
     if (!target || !target->bodyInterface || !enabled) {
-        destroyOwned();
+        destroyAll();
         if (target && target->bodyInterface && !enabled) {
             groveCollisionPhysics = target;
             groveCollisionRevision = revision;
@@ -47,31 +52,70 @@ void Scene::SyncGroveCollision(PhysicsServer* physicsServer) {
         return;
     }
 
-    destroyOwned();
-    const glm::quat rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+    struct Desired {
+        std::string id;
+        std::string species;
+        glm::dvec3 position{0.0};
+        float scale = 1.0f;
+        const Grove::TrunkCapsule* capsule = nullptr;
+    };
+    std::vector<Desired> desired;
+    desired.reserve(groveCollisionEntries.size());
     bool truncated = false;
     for (const auto& placement : vegetation.Placements()) {
         const auto* species = vegetation.FindSpecies(placement.species);
         if (!species || !species->prepared.collision) continue;
-        if (groveCollisionBodies.size() >= MaxGroveCollisionBodies) {
+        if (desired.size() >= MaxGroveCollisionBodies) {
             truncated = true;
             break;
         }
-        const auto& capsule = *species->prepared.collision;
-        const double scale = static_cast<double>(placement.scale);
-        const double radius = capsule.radius * scale;
-        const double height = capsule.height * scale;
-        const glm::dvec3 center = placement.position + glm::dvec3(0.0, 0.0, height * 0.5);
-        const float halfHeight = static_cast<float>(std::max(0.0, height * 0.5 - radius));
-        const uint32_t body = target->CreateStaticCapsuleBody(
-            center, halfHeight, static_cast<float>(radius), rotation, 0.0f);
-        if (body != 0) groveCollisionBodies.push_back(body);
+        desired.push_back({placement.id, placement.species, placement.position, placement.scale,
+            &*species->prepared.collision});
+    }
+
+    std::unordered_map<std::string, size_t> existingById;
+    existingById.reserve(groveCollisionEntries.size());
+    for (size_t i = 0; i < groveCollisionEntries.size(); ++i)
+        existingById.emplace(groveCollisionEntries[i].id, i);
+    std::vector<bool> keep(groveCollisionEntries.size(), false);
+    std::vector<GroveCollisionEntry> next;
+    next.reserve(desired.size());
+    const glm::quat rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+    for (const auto& item : desired) {
+        GroveCollisionEntry entry;
+        entry.id = item.id;
+        entry.species = item.species;
+        entry.position = item.position;
+        entry.scale = item.scale;
+        const auto found = existingById.find(item.id);
+        if (found != existingById.end()) {
+            const size_t index = found->second;
+            const auto& existing = groveCollisionEntries[index];
+            if (!keep[index] && existing.species == item.species &&
+                existing.position == item.position && existing.scale == item.scale) {
+                entry.body = existing.body;
+                keep[index] = true;
+            }
+        }
+        if (entry.body == 0) {
+            const double scale = static_cast<double>(item.scale);
+            const double radius = item.capsule->radius * scale;
+            const double height = item.capsule->height * scale;
+            const glm::dvec3 center = item.position + glm::dvec3(0.0, 0.0, height * 0.5);
+            const float halfHeight = static_cast<float>(std::max(0.0, height * 0.5 - radius));
+            entry.body = target->CreateStaticCapsuleBody(
+                center, halfHeight, static_cast<float>(radius), rotation, 0.0f);
+        }
+        if (entry.body != 0) next.push_back(std::move(entry));
+    }
+    for (size_t i = 0; i < groveCollisionEntries.size(); ++i) {
+        if (!keep[i]) destroyEntry(target, groveCollisionEntries[i]);
     }
     if (truncated) {
         std::cerr << "[Grove] Collision body limit (" << MaxGroveCollisionBodies
                   << ") reached; additional planted colliders were skipped.\n";
     }
-
+    groveCollisionEntries = std::move(next);
     groveCollisionPhysics = target;
     groveCollisionRevision = revision;
     groveCollisionEnabled = true;
@@ -79,17 +123,17 @@ void Scene::SyncGroveCollision(PhysicsServer* physicsServer) {
 
 void Scene::ClearGroveCollision() {
     if (groveCollisionPhysics && groveCollisionPhysics->bodyInterface) {
-        for (const uint32_t body : groveCollisionBodies) {
-            if (body != 0) groveCollisionPhysics->DestroyCollider(body);
+        for (const auto& entry : groveCollisionEntries) {
+            if (entry.body != 0) groveCollisionPhysics->DestroyCollider(entry.body);
         }
     }
-    groveCollisionBodies.clear();
+    groveCollisionEntries.clear();
     groveCollisionPhysics = nullptr;
     groveCollisionRevision = 0;
     groveCollisionEnabled = false;
 }
 
 std::size_t Scene::GroveCollisionBodyCount() const {
-    return groveCollisionBodies.size();
+    return groveCollisionEntries.size();
 }
 }
