@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -48,15 +49,24 @@ namespace Crescendo {
         double unloadRadius = 640.0;
         uint32_t maxResidentCells = 16;
         uint32_t maxResidentInstances = 2048;
+        // Opt-in bounded async cell generation. Disabled keeps the synchronous
+        // Phase 13C behavior. Worker count is clamped to [1, 4].
+        bool async = false;
+        int workerThreads = 1;
+        int maxPendingJobs = 8;
     };
 
     struct PlanetGroveScatterStreamingStats {
+        bool async = false;
         uint32_t residentCells = 0;
         uint32_t loadedCells = 0;
         uint32_t unloadedCells = 0;
         uint32_t generatedCells = 0;
         uint32_t skippedCells = 0;
         uint32_t placements = 0;
+        uint32_t pendingJobs = 0;
+        uint64_t discardedStaleResults = 0;
+        uint64_t cancelledJobs = 0;
         uint64_t serial = 0;
     };
 
@@ -71,6 +81,9 @@ namespace Crescendo {
                                    const Grove::ScatterRecipe& recipe,
                                    std::size_t variantCount,
                                    const PlanetGroveScatterStreamingSettings& settings = {});
+        ~PlanetGroveScatterStreamer();
+        PlanetGroveScatterStreamer(const PlanetGroveScatterStreamer&) = delete;
+        PlanetGroveScatterStreamer& operator=(const PlanetGroveScatterStreamer&) = delete;
 
         void SetReferenceFrame(const PlanetReferenceFrame& frame);
         void SetRecipe(const Grove::ScatterRecipe& recipe, std::size_t variantCount);
@@ -78,6 +91,8 @@ namespace Crescendo {
         bool Update(glm::dvec3 cameraWorldPosition, std::string* error = nullptr);
         void Invalidate();
         void Clear();
+        void Shutdown();
+        bool Pending() const;
         bool SyncToVegetation(Grove::Vegetation& vegetation, std::string* error = nullptr) const;
 
         const std::vector<Grove::Placement>& Placements() const { return placements_; }
@@ -85,6 +100,12 @@ namespace Crescendo {
         const PlanetGroveScatterStreamingStats& Stats() const { return stats_; }
 
     private:
+        struct AsyncState;
+        void EnsureWorkers();
+        void StopWorkers();
+        bool shutdown_ = false;
+        uint64_t epoch_ = 0;
+        std::unique_ptr<AsyncState> async_;
         PlanetDefinition definition_;
         PlanetReferenceFrame frame_;
         Grove::ScatterRecipe recipe_;

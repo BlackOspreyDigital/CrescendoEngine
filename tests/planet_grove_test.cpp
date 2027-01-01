@@ -6,12 +6,14 @@
 #include "IO/GroveSceneSerializer.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace Crescendo;
@@ -425,6 +427,128 @@ void CheckPlanetGroveStreaming() {
             "planet Grove clear left provider placements in Grove");
 }
 
+void CheckPlanetGroveAsyncStreaming() {
+    const PlanetDefinition definition = TestPlanet();
+    const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(
+        {500000.0, -250000.0, 100000.0}, {10.0f, 20.0f, 30.0f}, {1.0f, 1.0f, 1.0f});
+    Grove::ScatterRecipe recipe = TestRecipe();
+    recipe.species = "oak";
+    recipe.densityPerHectare = 10.0;
+    recipe.surface.allowedLayers = {"planet_lowland", "planet_rock", "planet_highland"};
+    recipe.surface.minAllowedWeight = 0.99;
+    PlanetGroveScatterStreamingSettings syncSettings;
+    syncSettings.loadRadius = 420.0;
+    syncSettings.unloadRadius = 520.0;
+    syncSettings.maxResidentCells = 6;
+    syncSettings.maxResidentInstances = 2000;
+    PlanetGroveScatterStreamingSettings asyncSettings = syncSettings;
+    asyncSettings.async = true;
+    asyncSettings.workerThreads = 2;
+    asyncSettings.maxPendingJobs = 3;
+    const glm::dvec3 direction = glm::normalize(glm::dvec3(0.2, -0.7, 0.6));
+    const glm::dvec3 cameraWorld = frame.ToWorld(
+        direction * static_cast<double>(definition.radius + 200.0));
+    std::string error;
+
+    PlanetGroveScatterStreamer syncStreamer(definition, frame, recipe, 1, syncSettings);
+    Require(syncStreamer.Update(cameraWorld, &error),
+            "synchronous parity streamer update failed: " + error);
+    const std::vector<Grove::Placement> syncPlacements = syncStreamer.Placements();
+    Require(!syncPlacements.empty(), "synchronous parity streamer produced no placements");
+
+    PlanetGroveScatterStreamer asyncStreamer(definition, frame, recipe, 1, asyncSettings);
+    Require(asyncStreamer.Update(cameraWorld, &error),
+            "async planet Grove scatter update failed: " + error);
+    const PlanetGroveScatterStreamingStats queuedStats = asyncStreamer.Stats();
+    Require(queuedStats.async && queuedStats.pendingJobs <= 3 && asyncStreamer.Pending(),
+            "async planet Grove scatter did not queue bounded pending jobs");
+
+    bool settled = false;
+    for (int i = 0; i < 600; ++i) {
+        Require(asyncStreamer.Update(cameraWorld, &error),
+                "async planet Grove scatter pump update failed: " + error);
+        const PlanetGroveScatterStreamingStats stats = asyncStreamer.Stats();
+        if (!asyncStreamer.Pending() && stats.residentCells == syncStreamer.Stats().residentCells) {
+            settled = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    Require(settled, "async planet Grove scatter did not settle to synchronous residency");
+    const std::vector<Grove::Placement>& asyncPlacements = asyncStreamer.Placements();
+    Require(asyncPlacements.size() == syncPlacements.size(),
+            "async planet Grove scatter placement count differs from synchronous path");
+    for (std::size_t i = 0; i < syncPlacements.size(); ++i) {
+        Require(asyncPlacements[i].id == syncPlacements[i].id &&
+                asyncPlacements[i].planetId == syncPlacements[i].planetId &&
+                asyncPlacements[i].regionId == syncPlacements[i].regionId &&
+                asyncPlacements[i].position == syncPlacements[i].position &&
+                asyncPlacements[i].up == syncPlacements[i].up,
+                "async planet Grove scatter placement differs from synchronous path");
+    }
+
+    const uint32_t settledGenerated = asyncStreamer.Stats().generatedCells;
+    Require(asyncStreamer.Update(cameraWorld, &error),
+            "async planet Grove scatter repeat update failed: " + error);
+    Require(!asyncStreamer.Pending() &&
+            asyncStreamer.Stats().generatedCells == settledGenerated,
+            "async planet Grove scatter regenerated resident cells unnecessarily");
+
+    const glm::dvec3 opposite = frame.ToWorld(
+        -direction * static_cast<double>(definition.radius + 200.0));
+    PlanetGroveScatterStreamer oppositeSync(definition, frame, recipe, 1, syncSettings);
+    Require(oppositeSync.Update(opposite, &error),
+            "opposite synchronous streamer update failed: " + error);
+    PlanetGroveScatterStreamer movingStreamer(definition, frame, recipe, 1, asyncSettings);
+    Require(movingStreamer.Update(cameraWorld, &error),
+            "async streamer initial update before teleport failed: " + error);
+    Require(movingStreamer.Update(opposite, &error),
+            "async streamer teleport update failed: " + error);
+    bool movedSettled = false;
+    for (int i = 0; i < 600; ++i) {
+        Require(movingStreamer.Update(opposite, &error),
+                "async streamer teleport pump failed: " + error);
+        if (!movingStreamer.Pending() &&
+            movingStreamer.Stats().residentCells == oppositeSync.Stats().residentCells) {
+            movedSettled = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    Require(movedSettled, "async planet Grove scatter teleport did not settle");
+    Require(movingStreamer.Placements().size() == oppositeSync.Placements().size(),
+            "async teleport placements differ from synchronous path");
+    std::set<std::string> oldIds;
+    for (const Grove::Placement& placement : asyncPlacements) oldIds.insert(placement.id);
+    for (const Grove::Placement& placement : movingStreamer.Placements()) {
+        Require(oldIds.find(placement.id) == oldIds.end(),
+                "async teleport retained a stale placement id");
+    }
+
+    Grove::Vegetation vegetation;
+    Require(vegetation.AddSpecies("oak", BudgetSpecies(), &error),
+            "async provider species failed: " + error);
+    Require(asyncStreamer.SyncToVegetation(vegetation, &error),
+            "async sync to vegetation failed: " + error);
+    Require(vegetation.ProviderPlacementCount(recipe.id) == asyncStreamer.Placements().size(),
+            "async provider placement count is wrong");
+    asyncStreamer.Clear();
+    Require(asyncStreamer.SyncToVegetation(vegetation, &error),
+            "async clear sync failed: " + error);
+    Require(vegetation.ProviderPlacementCount(recipe.id) == 0 &&
+            vegetation.Placements().empty(),
+            "async clear left provider placements in Grove");
+
+    PlanetGroveScatterStreamer shutdownStreamer(definition, frame, recipe, 1, asyncSettings);
+    Require(shutdownStreamer.Update(cameraWorld, &error),
+            "shutdown streamer update failed: " + error);
+    Require(shutdownStreamer.Pending(), "shutdown test did not queue async work");
+    shutdownStreamer.Shutdown();
+    Require(!shutdownStreamer.Pending(), "shutdown left pending async jobs");
+    Require(!shutdownStreamer.Update(cameraWorld, &error) && !error.empty(),
+            "shutdown streamer accepted another update");
+}
+
 } // namespace
 
 int main() {
@@ -434,6 +558,7 @@ int main() {
         CheckRegionCapacityBudgets();
         CheckRegionBudgetSerialization();
         CheckPlanetGroveStreaming();
+        CheckPlanetGroveAsyncStreaming();
         std::cout << "planet Grove placement tests passed\n";
         return 0;
     } catch (const std::exception& exception) {

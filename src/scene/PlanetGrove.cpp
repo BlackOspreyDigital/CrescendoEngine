@@ -4,12 +4,16 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
+#include <thread>
 #include <tuple>
+#include <utility>
 
 namespace Crescendo {
     namespace {
@@ -175,6 +179,17 @@ namespace Crescendo {
             const double radius = field.SurfaceRadiusAt(direction);
             if (!std::isfinite(radius) || radius <= 0.0) return glm::dvec3(0.0);
             return frame.ToWorld(direction * radius);
+        }
+
+        PlanetGroveScatterStreamingSettings ClampPlanetStreamingSettings(
+            PlanetGroveScatterStreamingSettings settings) {
+            settings.loadRadius = std::max(0.0, settings.loadRadius);
+            settings.unloadRadius = std::max(settings.loadRadius, settings.unloadRadius);
+            settings.maxResidentCells = std::max(1u, settings.maxResidentCells);
+            settings.maxResidentInstances = std::max(1u, settings.maxResidentInstances);
+            settings.workerThreads = std::clamp(settings.workerThreads, 1, 4);
+            settings.maxPendingJobs = std::clamp(settings.maxPendingJobs, 1, 64);
+            return settings;
         }
 
         std::string PlanetPlacementId(const Grove::ScatterRecipe& recipe,
@@ -404,16 +419,87 @@ namespace Crescendo {
             std::tie(b.planetId, b.face, b.level, b.x, b.y, b.radialBand);
     }
 
+    struct PlanetGroveScatterStreamer::AsyncState {
+        struct Job {
+            PlanetDefinition definition;
+            PlanetReferenceFrame frame;
+            Grove::ScatterRecipe recipe;
+            std::size_t variantCount = 0;
+            PlanetChunkKey key;
+            uint64_t epoch = 0;
+        };
+        struct Completed {
+            PlanetChunkKey key;
+            uint64_t epoch = 0;
+            std::vector<Grove::Placement> placements;
+        };
+        std::mutex mutex;
+        std::condition_variable cv;
+        std::deque<Job> queue;
+        std::vector<Completed> completed;
+        std::set<PlanetChunkKey, PlanetGroveCellOrder> scheduled;
+        std::vector<std::thread> workers;
+        uint32_t active = 0;
+        bool stop = false;
+    };
+
     PlanetGroveScatterStreamer::PlanetGroveScatterStreamer(
         const PlanetDefinition& definition, const PlanetReferenceFrame& frame,
         const Grove::ScatterRecipe& recipe, std::size_t variantCount,
         const PlanetGroveScatterStreamingSettings& settings)
         : definition_(definition), frame_(frame), recipe_(recipe),
-          variantCount_(variantCount), settings_(settings) {
-        settings_.loadRadius = std::max(0.0, settings_.loadRadius);
-        settings_.unloadRadius = std::max(settings_.loadRadius, settings_.unloadRadius);
-        settings_.maxResidentCells = std::max(1u, settings_.maxResidentCells);
-        settings_.maxResidentInstances = std::max(1u, settings_.maxResidentInstances);
+          variantCount_(variantCount), settings_(ClampPlanetStreamingSettings(settings)) {}
+
+    PlanetGroveScatterStreamer::~PlanetGroveScatterStreamer() {
+        Shutdown();
+    }
+
+    void PlanetGroveScatterStreamer::EnsureWorkers() {
+        if (shutdown_ || !settings_.async) return;
+        if (!async_) async_ = std::make_unique<AsyncState>();
+        AsyncState* state = async_.get();
+        if (!state->workers.empty()) return;
+        state->stop = false;
+        const int count = std::clamp(settings_.workerThreads, 1, 4);
+        for (int i = 0; i < count; ++i) {
+            state->workers.emplace_back([state]() {
+                for (;;) {
+                    AsyncState::Job job;
+                    {
+                        std::unique_lock<std::mutex> lock(state->mutex);
+                        state->cv.wait(lock, [&]() { return state->stop || !state->queue.empty(); });
+                        if (state->stop && state->queue.empty()) return;
+                        job = std::move(state->queue.front());
+                        state->queue.pop_front();
+                        ++state->active;
+                    }
+                    std::vector<Grove::Placement> placements = GeneratePlanetGroveCell(
+                        job.definition, job.frame, job.recipe, job.variantCount, job.key, nullptr, nullptr);
+                    {
+                        std::lock_guard<std::mutex> lock(state->mutex);
+                        --state->active;
+                        state->completed.push_back({job.key, job.epoch, std::move(placements)});
+                    }
+                    state->cv.notify_all();
+                }
+            });
+        }
+    }
+
+    void PlanetGroveScatterStreamer::StopWorkers() {
+        if (!async_) return;
+        {
+            std::lock_guard<std::mutex> lock(async_->mutex);
+            async_->stop = true;
+            async_->queue.clear();
+            async_->scheduled.clear();
+            async_->completed.clear();
+        }
+        async_->cv.notify_all();
+        for (std::thread& worker : async_->workers) {
+            if (worker.joinable()) worker.join();
+        }
+        async_.reset();
     }
 
     void PlanetGroveScatterStreamer::SetReferenceFrame(const PlanetReferenceFrame& frame) {
@@ -432,15 +518,16 @@ namespace Crescendo {
 
     void PlanetGroveScatterStreamer::SetStreamingSettings(
         const PlanetGroveScatterStreamingSettings& settings) {
-        settings_ = settings;
-        settings_.loadRadius = std::max(0.0, settings_.loadRadius);
-        settings_.unloadRadius = std::max(settings_.loadRadius, settings_.unloadRadius);
-        settings_.maxResidentCells = std::max(1u, settings_.maxResidentCells);
-        settings_.maxResidentInstances = std::max(1u, settings_.maxResidentInstances);
+        settings_ = ClampPlanetStreamingSettings(settings);
+        if (!settings_.async) StopWorkers();
     }
 
     bool PlanetGroveScatterStreamer::Update(glm::dvec3 cameraWorldPosition, std::string* error) {
         if (error) error->clear();
+        if (shutdown_) {
+            if (error) *error = "planet Grove scatter streamer is shut down";
+            return false;
+        }
         if (variantCount_ == 0) {
             Clear();
             return true;
@@ -520,6 +607,128 @@ namespace Crescendo {
             return PlanetGroveCellOrder{}(a.second, b.second);
         });
 
+        if (settings_.async) {
+            EnsureWorkers();
+            if (!async_) {
+                if (error) *error = "planet Grove scatter async worker state is unavailable";
+                return false;
+            }
+            AsyncState& state = *async_;
+            std::set<PlanetChunkKey, PlanetGroveCellOrder> wantedSet;
+            for (const auto& [key, distance] : wanted) {
+                (void)distance;
+                wantedSet.insert(key);
+            }
+            std::vector<AsyncState::Completed> completed;
+            uint64_t cancelledNow = 0;
+            {
+                std::lock_guard<std::mutex> lock(state.mutex);
+                completed.swap(state.completed);
+                for (const AsyncState::Completed& item : completed) {
+                    state.scheduled.erase(item.key);
+                }
+                for (auto it = state.queue.begin(); it != state.queue.end();) {
+                    if (wantedSet.find(it->key) == wantedSet.end()) {
+                        state.scheduled.erase(it->key);
+                        it = state.queue.erase(it);
+                        ++cancelledNow;
+                    } else {
+                        ++it;
+                    }
+                }
+            }
+            uint32_t generated = 0;
+            uint64_t discarded = 0;
+            std::set<PlanetChunkKey, PlanetGroveCellOrder> freshKeys;
+            for (AsyncState::Completed& item : completed) {
+                if (item.epoch != epoch_ || wantedSet.find(item.key) == wantedSet.end() ||
+                    cells_.find(item.key) != cells_.end()) {
+                    ++discarded;
+                    continue;
+                }
+                freshKeys.insert(item.key);
+                cells_.emplace(item.key, std::move(item.placements));
+                ++generated;
+            }
+
+            std::map<PlanetChunkKey, std::vector<Grove::Placement>, PlanetGroveCellOrder> nextCells;
+            std::vector<PlanetChunkKey> missing;
+            uint32_t residentPlacements = 0;
+            uint32_t loaded = 0;
+            uint32_t skipped = 0;
+            for (const auto& [distance, key] : ordered) {
+                (void)distance;
+                if (nextCells.size() + missing.size() >= settings_.maxResidentCells) {
+                    ++skipped;
+                    continue;
+                }
+                const auto old = cells_.find(key);
+                if (old != cells_.end()) {
+                    const uint32_t count = static_cast<uint32_t>(old->second.size());
+                    if (count > settings_.maxResidentInstances ||
+                        residentPlacements + count > settings_.maxResidentInstances) {
+                        ++skipped;
+                        continue;
+                    }
+                    nextCells.emplace(key, std::move(old->second));
+                    residentPlacements += count;
+                    if (freshKeys.find(key) != freshKeys.end()) ++loaded;
+                    continue;
+                }
+                missing.push_back(key);
+            }
+
+            uint32_t pending = 0;
+            {
+                std::lock_guard<std::mutex> lock(state.mutex);
+                const size_t maxPending = static_cast<size_t>(
+                    std::clamp(settings_.maxPendingJobs, 1, 64));
+                for (const PlanetChunkKey& key : missing) {
+                    if (state.scheduled.size() >= maxPending) break;
+                    if (state.scheduled.find(key) != state.scheduled.end()) continue;
+                    state.scheduled.insert(key);
+                    AsyncState::Job job;
+                    job.definition = definition_;
+                    job.frame = frame_;
+                    job.recipe = recipe_;
+                    job.variantCount = variantCount_;
+                    job.key = key;
+                    job.epoch = epoch_;
+                    state.queue.push_back(std::move(job));
+                }
+                state.cv.notify_all();
+                pending = static_cast<uint32_t>(
+                    state.queue.size() + state.active + state.completed.size());
+            }
+
+            uint32_t unloaded = 0;
+            for (const auto& [key, placements] : cells_) {
+                (void)placements;
+                if (nextCells.find(key) == nextCells.end()) ++unloaded;
+            }
+            cells_ = std::move(nextCells);
+            residentCells_.clear();
+            placements_.clear();
+            residentCells_.reserve(cells_.size());
+            placements_.reserve(residentPlacements);
+            for (const auto& [key, cellPlacements] : cells_) {
+                residentCells_.push_back(key);
+                placements_.insert(placements_.end(), cellPlacements.begin(), cellPlacements.end());
+            }
+            stats_.async = true;
+            stats_.residentCells = static_cast<uint32_t>(cells_.size());
+            stats_.loadedCells = loaded;
+            stats_.unloadedCells = unloaded;
+            stats_.generatedCells += generated;
+            stats_.skippedCells = skipped;
+            stats_.placements = static_cast<uint32_t>(placements_.size());
+            stats_.pendingJobs = pending;
+            stats_.discardedStaleResults += discarded;
+            stats_.cancelledJobs += cancelledNow;
+            stats_.serial++;
+            return true;
+        }
+
         std::map<PlanetChunkKey, std::vector<Grove::Placement>, PlanetGroveCellOrder> nextCells;
         uint32_t residentPlacements = 0;
         uint32_t loaded = 0;
@@ -571,6 +780,7 @@ namespace Crescendo {
             residentCells_.push_back(key);
             placements_.insert(placements_.end(), cellPlacements.begin(), cellPlacements.end());
         }
+        stats_.async = false;
         stats_.residentCells = static_cast<uint32_t>(cells_.size());
         stats_.loadedCells = loaded;
         stats_.unloadedCells = unloaded;
@@ -582,15 +792,41 @@ namespace Crescendo {
     }
 
     void PlanetGroveScatterStreamer::Invalidate() {
+        ++epoch_;
         cells_.clear();
         residentCells_.clear();
         placements_.clear();
+        if (async_) {
+            std::lock_guard<std::mutex> lock(async_->mutex);
+            async_->queue.clear();
+            async_->scheduled.clear();
+            async_->completed.clear();
+        }
         stats_ = {};
+        stats_.async = settings_.async;
         stats_.serial++;
     }
 
     void PlanetGroveScatterStreamer::Clear() {
         Invalidate();
+    }
+
+    void PlanetGroveScatterStreamer::Shutdown() {
+        if (shutdown_) return;
+        StopWorkers();
+        cells_.clear();
+        residentCells_.clear();
+        placements_.clear();
+        stats_ = {};
+        stats_.async = settings_.async;
+        stats_.serial++;
+        shutdown_ = true;
+    }
+
+    bool PlanetGroveScatterStreamer::Pending() const {
+        if (!async_) return false;
+        std::lock_guard<std::mutex> lock(async_->mutex);
+        return !async_->queue.empty() || async_->active > 0 || !async_->completed.empty();
     }
 
     bool PlanetGroveScatterStreamer::SyncToVegetation(Grove::Vegetation& vegetation,

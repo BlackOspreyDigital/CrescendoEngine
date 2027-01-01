@@ -491,6 +491,14 @@ int main(int argc, char* argv[]) {
     if (!Crescendo::PlanetGroveCellForWorld(installedPlanetProbe, {}, 256.0,
             {50000.0, 0.0, 0.0}, installedGroveCell) ||
         installedGroveCell.planetId != installedPlanetProbe.id) return 21;
+    Crescendo::PlanetGroveScatterStreamingSettings installedScatterSettingsProbe;
+    installedScatterSettingsProbe.async = true;
+    installedScatterSettingsProbe.workerThreads = 2;
+    installedScatterSettingsProbe.maxPendingJobs = 4;
+    Crescendo::PlanetGroveScatterStreamingStats installedScatterStatsProbe;
+    installedScatterStatsProbe.async = installedScatterSettingsProbe.async;
+    installedScatterStatsProbe.pendingJobs = 1;
+    (void)installedScatterStatsProbe;
     (void)installedPlanetProbe;
     Crescendo::Grove::ProceduralTreeDefinition installedProceduralProbe =
         Crescendo::Grove::MakeProceduralPreset(Crescendo::Grove::ProceduralPreset::Pine);
