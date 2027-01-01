@@ -112,7 +112,8 @@ Keep imported meshes project-relative and within Grove's existing material restr
 - Native Spectra preview requires Vulkan; Emscripten builds retain runtime Grove support but do
   not build the native preview panel implementation.
 - Placeholder bark/foliage textures are original procedural patterns intended for authoring and
-  validation; replace them with project art at the same paths for production art direction.
+  validation; they store neutral luminance detail so the material base color remains the glTF
+  base-color factor. Replace them with project art at the same paths for production art direction.
 - Turismo-specific showcase files live in the Turismo project (`SteelMile_Turismo_Procedural.json`
   and `assets/grove/procedural/`), including the `species_gallery.json` and `distant_forest.json`
   showcase scenes; none live in the reusable engine core.

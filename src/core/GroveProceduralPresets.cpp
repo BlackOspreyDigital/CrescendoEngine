@@ -941,15 +941,12 @@ bool WritePresetPlaceholderTextures(ProceduralPreset preset, std::string_view te
     const ProceduralTreeDefinition definition = MakeProceduralPreset(preset, textureDirectory);
     auto& vfs = VirtualFileSystem::Get();
     std::string foliageTexture;
-    glm::vec4 foliageColor{0.38f, 0.55f, 0.20f, 1.0f};
-    bool foliageColorFound = false;
     for (const auto& material : definition.materials) {
-        if (material.id == "foliage") {
-            foliageTexture = material.baseColorTexture;
-            foliageColor = material.baseColor;
-            foliageColorFound = true;
-        }
+        if (material.id == "foliage") foliageTexture = material.baseColorTexture;
     }
+    // Preset textures carry neutral luminance/alpha detail; the material base
+    // color remains the glTF baseColorFactor multiplied by the shader.
+    const glm::vec4 neutralColor{1.0f, 1.0f, 1.0f, 1.0f};
     // Ground clumps generated as procedural blades do not reference a material
     // texture, but still ship an atlas for the optional textured-card mode.
     if (foliageTexture.empty() && preset == ProceduralPreset::Grass)
@@ -962,9 +959,9 @@ bool WritePresetPlaceholderTextures(ProceduralPreset preset, std::string_view te
             const uint32_t seed = static_cast<uint32_t>(preset) * 7919u + (foliage ? 104729u : 1299709u);
             const bool atlasTexture = foliage && atlas.has_value();
             const std::vector<uint8_t> pixels = foliage
-                ? (atlasTexture ? MakeFoliageAtlasTexture(preset, material.baseColor, seed)
-                                : MakeFoliageTexture(preset, material.baseColor, seed))
-                : MakeBarkTexture(material.baseColor, seed);
+                ? (atlasTexture ? MakeFoliageAtlasTexture(preset, neutralColor, seed)
+                                : MakeFoliageTexture(preset, neutralColor, seed))
+                : MakeBarkTexture(neutralColor, seed);
             const int width = foliage ? (atlasTexture ? 256 : 128) : 64;
             const int height = width;
             std::vector<unsigned char> png;
@@ -986,8 +983,7 @@ bool WritePresetPlaceholderTextures(ProceduralPreset preset, std::string_view te
     if (atlas) {
         if (!foliageTexture.empty() && !vfs.Exists(foliageTexture)) {
             const uint32_t seed = static_cast<uint32_t>(preset) * 7919u + 104729u;
-            const std::vector<uint8_t> pixels = MakeFoliageAtlasTexture(
-                preset, foliageColorFound ? foliageColor : glm::vec4{0.38f, 0.55f, 0.20f, 1.0f}, seed);
+            const std::vector<uint8_t> pixels = MakeFoliageAtlasTexture(preset, neutralColor, seed);
             std::vector<unsigned char> png;
             const auto writeCallback = [](void* context, void* data, int size) {
                 auto* output = static_cast<std::vector<unsigned char>*>(context);

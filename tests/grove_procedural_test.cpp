@@ -7,6 +7,7 @@
 #include "deps/json/json.hpp"
 #include "deps/stb/stb_image_write.h"
 #include "modules/gltf/GroveModel.hpp"
+#include "modules/image/ImageLoader.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -523,6 +524,26 @@ void TestSerializationAndCompile() {
             Require(!material.baseColorTexture.empty() &&
                     fs::is_regular_file(root / material.baseColorTexture),
                     "placeholder texture was not written: " + material.baseColorTexture);
+        }
+        for (const std::string& relative : {textureDirectory + "/pine_bark.png",
+                                            textureDirectory + "/pine_foliage.png"}) {
+            const auto png = VirtualFileSystem::Get().ReadFile(relative);
+            Crescendo::RawImageData image = Crescendo::ImageLoader::decodeStandardTexture(png.data(), png.size());
+            Require(image.pixels != nullptr && image.width > 0 && image.height > 0,
+                    "placeholder texture could not be decoded: " + relative);
+            long sumR = 0, sumG = 0, sumB = 0;
+            int count = 0;
+            for (int i = 0; i < image.width * image.height; ++i) {
+                const unsigned char* pixel = image.pixels + static_cast<std::size_t>(i) * 4;
+                if (pixel[3] < 115) continue;
+                sumR += pixel[0];
+                sumG += pixel[1];
+                sumB += pixel[2];
+                ++count;
+            }
+            image.free();
+            Require(count > 0 && std::abs(sumR - sumG) <= count && std::abs(sumR - sumB) <= count,
+                    "placeholder texture bakes baseColor into RGB and double-tints foliage");
         }
         const fs::path barkPath = root / "assets/grove/placeholder_textures/pine_bark.png";
         const std::string marker = "artist-replacement-marker";
