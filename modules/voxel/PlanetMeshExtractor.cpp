@@ -383,10 +383,18 @@ namespace Crescendo::Voxel {
             static_cast<uint32_t>(cells);
         if (!hierarchy.IsValid(key)) return mesh;
 
+        // Marching tetrahedra splits each radial face from low tangent/low radius
+        // to high tangent/high radius. Orient both tangents toward increasing
+        // cube coordinates so neighbors agree even when their face axes reverse.
+        const glm::dvec3 high = hierarchy.FaceToDirection(key.face, 1.0, 1.0);
+        const glm::dvec3 increasing(1.0);
+        const bool flipU = glm::dot(high - hierarchy.FaceToDirection(key.face, -1.0, 1.0), increasing) < 0.0;
+        const bool flipV = glm::dot(high - hierarchy.FaceToDirection(key.face, 1.0, -1.0), increasing) < 0.0;
+
         const int dim = cells + 1;
-        const GridPosition positionAt = [&hierarchy, &key, cells](int x, int y, int z) {
-            return hierarchy.SampleLocal(key, static_cast<double>(x) / cells,
-                static_cast<double>(y) / cells, static_cast<double>(z) / cells);
+        const GridPosition positionAt = [&hierarchy, &key, cells, flipU, flipV](int x, int y, int z) {
+            return hierarchy.SampleLocal(key, static_cast<double>(flipU ? cells - x : x) / cells,
+                static_cast<double>(flipV ? cells - y : y) / cells, static_cast<double>(z) / cells);
         };
         const auto index = [dim](int x, int y, int z) -> size_t {
             return static_cast<size_t>(x) + static_cast<size_t>(dim) *

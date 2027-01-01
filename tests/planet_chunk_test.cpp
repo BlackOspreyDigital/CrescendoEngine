@@ -261,6 +261,83 @@ void CheckSelectionAndNeighborRestriction() {
     }
 }
 
+void CheckExtractedChunkSeams() {
+    const PlanetDefinition definition = TestPlanet();
+    const PlanetChunkHierarchy hierarchy(definition, {4, 2, 1});
+    const PlanetDensityField field(definition);
+    // Vertices are planet-local floats; compare within a few ULPs at this radius.
+    constexpr double tolerance = 0.0005;
+    using Segment = std::pair<glm::dvec3, glm::dvec3>;
+    const auto boundary = [&](const PlanetChunkKey& key, const glm::dvec3& normal) {
+        const ChunkMesh mesh = PlanetMeshExtractor::ExtractChunk(field, hierarchy, key, 4);
+        std::vector<Segment> segments;
+        for (size_t i = 0; i < mesh.indices.size(); i += 3) {
+            for (size_t j = 0; j < 3; ++j) {
+                const glm::dvec3 a(mesh.vertices[mesh.indices[i + j]].pos);
+                const glm::dvec3 b(mesh.vertices[mesh.indices[i + (j + 1) % 3]].pos);
+                if (std::abs(glm::dot(normal, a)) <= tolerance &&
+                    std::abs(glm::dot(normal, b)) <= tolerance) {
+                    segments.emplace_back(a, b);
+                }
+            }
+        }
+        return segments;
+    };
+    const auto checkSeam = [&](const PlanetChunkKey& a, const PlanetChunkKey& b,
+                               const glm::dvec3& normal, const std::string& label) {
+        auto left = boundary(a, normal);
+        auto right = boundary(b, normal);
+        Require(!left.empty() && left.size() == right.size(), label + ": boundary segment count mismatch");
+        const auto near = [](const glm::dvec3& x, const glm::dvec3& y) {
+            return glm::length(x - y) <= tolerance;
+        };
+        for (const auto& [start, end] : left) {
+            const auto match = std::find_if(right.begin(), right.end(), [&](const Segment& segment) {
+                return (near(start, segment.first) && near(end, segment.second)) ||
+                    (near(start, segment.second) && near(end, segment.first));
+            });
+            Require(match != right.end(), label + ": extracted boundary segment mismatch");
+            *match = right.back();
+            right.pop_back();
+        }
+        return left;
+    };
+
+    // Use the noisy density fixture, not a boundary point or sphere sample comparison.
+    const auto plusX = PlanetCubeFace::PositiveX;
+    const auto plusY = PlanetCubeFace::PositiveY;
+    checkSeam(hierarchy.MakeKey(plusX, 1, 0, 0), hierarchy.MakeKey(plusY, 1, 1, 1),
+        glm::normalize(glm::dvec3(1, -1, 0)), "+X/+Y equal-LOD seam");
+
+    for (int a = 0; a < PlanetCubeFaceCount; ++a) {
+        const auto face = static_cast<PlanetCubeFace>(a);
+        const auto axis = hierarchy.FaceToDirection(face, 0, 0);
+        const auto left = hierarchy.MakeKey(face, 1, 0, 0);
+        const auto right = hierarchy.MakeKey(face, 1, 1, 0);
+        const auto plane = glm::normalize(glm::cross(hierarchy.SampleLocal(left, 1, 0, 1),
+            hierarchy.SampleLocal(left, 1, 1, 1)));
+        checkSeam(left, right, plane, "same-face seam " + std::to_string(a));
+
+        for (int b = a + 1; b < PlanetCubeFaceCount; ++b) {
+            const auto neighbor = static_cast<PlanetCubeFace>(b);
+            const auto neighborAxis = hierarchy.FaceToDirection(neighbor, 0, 0);
+            if (glm::dot(axis, neighborAxis) != 0.0) continue;
+            const std::string label = "cube edge " + std::to_string(a) + "/" + std::to_string(b);
+            const auto segments = checkSeam(hierarchy.RootKey(face), hierarchy.RootKey(neighbor),
+                glm::normalize(axis - neighborAxis), label);
+            for (double sign : {-1.0, 1.0}) {
+                const auto ray = glm::normalize(axis + neighborAxis + sign * glm::cross(axis, neighborAxis));
+                const auto onCorner = [&](const glm::dvec3& point) {
+                    return glm::dot(ray, point) > 0.0 && glm::length(glm::cross(ray, point)) <= tolerance;
+                };
+                Require(std::any_of(segments.begin(), segments.end(), [&](const Segment& segment) {
+                    return onCorner(segment.first) || onCorner(segment.second);
+                }), label + ": extracted segments do not reach cube corner");
+            }
+        }
+    }
+}
+
 void CheckChunkExtractionAndPreview() {
     const PlanetDefinition definition = TestPlanet();
     const PlanetChunkHierarchy hierarchy(definition, {4, 2, 1});
@@ -475,6 +552,7 @@ int main() {
         CheckBoundsAndBoundarySamples();
         CheckSelectionAndNeighborRestriction();
         CheckLodPolicy();
+        CheckExtractedChunkSeams();
         CheckChunkExtractionAndPreview();
         CheckVisibilityHelpers();
         std::cout << "planet chunk hierarchy tests passed\n";
