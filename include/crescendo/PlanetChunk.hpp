@@ -154,6 +154,10 @@ namespace Crescendo {
                                                  double radialFraction = 0.5) const;
         PlanetChunkBounds Bounds(const PlanetChunkKey& key) const;
 
+        // One mask per key (left, right, bottom, top in bits 0..3). Only the
+        // coarse side of a 2:1 edge is marked. Returns false for an unbalanced cover.
+        bool TransitionMasks(const std::vector<PlanetChunkKey>& cover, std::vector<uint8_t>& masks) const;
+
         // Deterministic bounded LOD selection. `previous` supplies hysteresis
         // from the previous frame/camera; the returned vector is sorted.
         std::vector<PlanetChunkKey> Select(const PlanetChunkSelectionSettings& selection,

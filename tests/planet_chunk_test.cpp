@@ -268,8 +268,9 @@ void CheckExtractedChunkSeams() {
     // Vertices are planet-local floats; compare within a few ULPs at this radius.
     constexpr double tolerance = 0.0005;
     using Segment = std::pair<glm::dvec3, glm::dvec3>;
-    const auto boundary = [&](const PlanetChunkKey& key, const glm::dvec3& normal) {
-        const ChunkMesh mesh = PlanetMeshExtractor::ExtractChunk(field, hierarchy, key, 4);
+    const auto boundary = [&](const PlanetChunkKey& key, const glm::dvec3& normal, int cells = 4,
+                              uint8_t mask = 0) {
+        const ChunkMesh mesh = PlanetMeshExtractor::ExtractChunk(field, hierarchy, key, cells, mask);
         std::vector<Segment> segments;
         for (size_t i = 0; i < mesh.indices.size(); i += 3) {
             for (size_t j = 0; j < 3; ++j) {
@@ -283,11 +284,8 @@ void CheckExtractedChunkSeams() {
         }
         return segments;
     };
-    const auto checkSeam = [&](const PlanetChunkKey& a, const PlanetChunkKey& b,
-                               const glm::dvec3& normal, const std::string& label) {
-        auto left = boundary(a, normal);
-        auto right = boundary(b, normal);
-        Require(!left.empty() && left.size() == right.size(), label + ": boundary segment count mismatch");
+    const auto sameSegments = [](const std::vector<Segment>& left, std::vector<Segment> right) {
+        if (left.empty() || left.size() != right.size()) return false;
         const auto near = [](const glm::dvec3& x, const glm::dvec3& y) {
             return glm::length(x - y) <= tolerance;
         };
@@ -296,11 +294,35 @@ void CheckExtractedChunkSeams() {
                 return (near(start, segment.first) && near(end, segment.second)) ||
                     (near(start, segment.second) && near(end, segment.first));
             });
-            Require(match != right.end(), label + ": extracted boundary segment mismatch");
+            if (match == right.end()) return false;
             *match = right.back();
             right.pop_back();
         }
+        return true;
+    };
+    const auto checkSeam = [&](const PlanetChunkKey& a, const PlanetChunkKey& b,
+                               const glm::dvec3& normal, const std::string& label) {
+        auto left = boundary(a, normal);
+        Require(sameSegments(left, boundary(b, normal)), label + ": extracted boundary segments differ");
         return left;
+    };
+    const auto checkMixed = [&](const PlanetChunkKey& coarse, const std::vector<PlanetChunkKey>& cover,
+                                const glm::dvec3& normal, int cells, bool checkUnstitched) {
+        std::vector<uint8_t> masks;
+        Require(hierarchy.TransitionMasks(cover, masks) && masks.front() != 0,
+            "2:1 cover did not mark a transition on the coarse edge");
+        std::vector<Segment> fine;
+        for (size_t i = 1; i < cover.size(); ++i) {
+            Require(masks[i] == 0, "fine side was marked for a coarse-side transition");
+            const auto segments = boundary(cover[i], normal, cells);
+            fine.insert(fine.end(), segments.begin(), segments.end());
+        }
+        if (checkUnstitched) {
+            Require(!sameSegments(boundary(coarse, normal, cells), fine),
+                "mixed LOD regression did not expose an unstitched crack");
+        }
+        Require(sameSegments(boundary(coarse, normal, cells, masks.front()), fine),
+            "stitched 2:1 coarse/fine boundary segments differ");
     };
 
     // Use the noisy density fixture, not a boundary point or sphere sample comparison.
@@ -317,14 +339,21 @@ void CheckExtractedChunkSeams() {
         const auto plane = glm::normalize(glm::cross(hierarchy.SampleLocal(left, 1, 0, 1),
             hierarchy.SampleLocal(left, 1, 1, 1)));
         checkSeam(left, right, plane, "same-face seam " + std::to_string(a));
+        auto sameFaceFine = hierarchy.Children(right);
+        sameFaceFine.insert(sameFaceFine.begin(), left);
+        checkMixed(left, sameFaceFine, plane, 3, false);
 
         for (int b = a + 1; b < PlanetCubeFaceCount; ++b) {
             const auto neighbor = static_cast<PlanetCubeFace>(b);
             const auto neighborAxis = hierarchy.FaceToDirection(neighbor, 0, 0);
             if (glm::dot(axis, neighborAxis) != 0.0) continue;
             const std::string label = "cube edge " + std::to_string(a) + "/" + std::to_string(b);
-            const auto segments = checkSeam(hierarchy.RootKey(face), hierarchy.RootKey(neighbor),
-                glm::normalize(axis - neighborAxis), label);
+            const auto coarse = hierarchy.RootKey(face);
+            const auto normal = glm::normalize(axis - neighborAxis);
+            const auto segments = checkSeam(coarse, hierarchy.RootKey(neighbor), normal, label);
+            auto crossFaceFine = hierarchy.Children(hierarchy.RootKey(neighbor));
+            crossFaceFine.insert(crossFaceFine.begin(), coarse);
+            checkMixed(coarse, crossFaceFine, normal, 6, face == plusX && neighbor == plusY);
             for (double sign : {-1.0, 1.0}) {
                 const auto ray = glm::normalize(axis + neighborAxis + sign * glm::cross(axis, neighborAxis));
                 const auto onCorner = [&](const glm::dvec3& point) {
@@ -336,6 +365,28 @@ void CheckExtractedChunkSeams() {
             }
         }
     }
+
+    const auto cornerRoot = hierarchy.RootKey(plusX);
+    const auto plusZ = PlanetCubeFace::PositiveZ;
+    const auto yChildren = hierarchy.Children(hierarchy.RootKey(plusY));
+    const auto zChildren = hierarchy.Children(hierarchy.RootKey(plusZ));
+    std::vector<PlanetChunkKey> cornerCover{cornerRoot};
+    cornerCover.insert(cornerCover.end(), yChildren.begin(), yChildren.end());
+    cornerCover.insert(cornerCover.end(), zChildren.begin(), zChildren.end());
+    std::vector<uint8_t> cornerMasks;
+    Require(hierarchy.TransitionMasks(cornerCover, cornerMasks) && cornerMasks.front() == 0x5,
+        "cube corner did not mark both coarse edges");
+    const auto cornerSide = [&](const auto& children, const glm::dvec3& normal) {
+        std::vector<Segment> fine;
+        for (const auto& child : children) {
+            const auto segments = boundary(child, normal, 6);
+            fine.insert(fine.end(), segments.begin(), segments.end());
+        }
+        Require(sameSegments(boundary(cornerRoot, normal, 6, cornerMasks.front()), fine),
+            "transition with two split edges cracked at a cube corner");
+    };
+    cornerSide(yChildren, glm::normalize(glm::dvec3(1, -1, 0)));
+    cornerSide(zChildren, glm::normalize(glm::dvec3(1, 0, -1)));
 }
 
 void CheckChunkExtractionAndPreview() {

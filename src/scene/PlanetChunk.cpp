@@ -1,5 +1,6 @@
 #include <crescendo/PlanetChunk.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -171,7 +172,7 @@ namespace Crescendo {
         const double t1 = 2.0 * static_cast<double>(key.y + 1) / resolution - 1.0;
         const double sm = (s0 + s1) * 0.5;
         const double tm = (t0 + t1) * 0.5;
-        const double epsilon = 1e-4;
+        const double epsilon = 0.25 / resolution;
 
         const auto sameFaceOrCross = [&](double nudgedS, double nudgedT) -> PlanetChunkKey {
             const glm::dvec3 cube = FaceToCube(key.face, nudgedS, nudgedT);
@@ -197,6 +198,56 @@ namespace Crescendo {
         if (key.y + 1 < resolution) neighbors.push_back(MakeKey(key.face, key.level, key.x, key.y + 1, key.radialBand));
         else neighbors.push_back(sameFaceOrCross(sm, t1 + epsilon));
         return neighbors;
+    }
+
+    bool PlanetChunkHierarchy::TransitionMasks(const std::vector<PlanetChunkKey>& cover,
+                                               std::vector<uint8_t>& masks) const {
+        struct Edge {
+            // Radial band, varying axis, and fixed cube coordinates in integer lattice units.
+            std::array<int, 5> line;
+            int start, end;
+            size_t chunk;
+            uint8_t side;
+        };
+        masks.assign(cover.size(), 0);
+        const int extent = 1 << settings_.maxLevel;
+        std::vector<Edge> edges;
+        edges.reserve(4 * cover.size());
+        for (size_t i = 0; i < cover.size(); ++i) {
+            const auto& key = cover[i];
+            const auto basis = BasisFor(key.face);
+            const glm::ivec3 u(basis.u), v(basis.v);
+            const int step = 2 * (extent >> key.level);
+            const glm::ivec3 p = glm::ivec3(basis.normal) * extent +
+                u * (key.x * step - extent) + v * (key.y * step - extent);
+            const auto addEdge = [&](glm::ivec3 start, glm::ivec3 direction, uint8_t side) {
+                int axis = direction.x != 0 ? 0 : (direction.y != 0 ? 1 : 2);
+                const int a = start[axis];
+                const int b = a + step * direction[axis];
+                start[axis] = 0;
+                edges.push_back({{key.radialBand, axis, start.x, start.y, start.z},
+                    std::min(a, b), std::max(a, b), i, side});
+            };
+            addEdge(p, v, 0);
+            addEdge(p + step * u, v, 1);
+            addEdge(p, u, 2);
+            addEdge(p + step * v, u, 3);
+        }
+        std::sort(edges.begin(), edges.end(), [](const Edge& a, const Edge& b) {
+            return std::tie(a.line, a.start) < std::tie(b.line, b.start);
+        });
+        for (size_t i = 0; i < edges.size(); ++i) {
+            const Edge& a = edges[i];
+            for (size_t j = i + 1; j < edges.size(); ++j) {
+                const Edge& b = edges[j];
+                if (b.line != a.line || b.start >= a.end) break;
+                const int delta = cover[a.chunk].level - cover[b.chunk].level;
+                if (std::abs(delta) > 1) return false;
+                if (delta < 0) masks[a.chunk] |= static_cast<uint8_t>(1u << a.side);
+                if (delta > 0) masks[b.chunk] |= static_cast<uint8_t>(1u << b.side);
+            }
+        }
+        return true;
     }
 
     glm::dvec3 PlanetChunkHierarchy::SampleLocal(const PlanetChunkKey& key, double u, double v,

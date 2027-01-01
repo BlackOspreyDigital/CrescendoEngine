@@ -314,6 +314,34 @@ int RunHandoffChild(Engine& engine, RenderingServer& renderer) {
         }
         throw std::runtime_error(std::string(phase) + ": timed out waiting for handoff");
     };
+    const auto checkSubmittedMeshes = [&](bool refined) {
+        std::vector<PlanetChunkKey> cover;
+        for (int i = 0; i < PlanetCubeFaceCount; ++i) {
+            const auto key = hierarchy.RootKey(static_cast<PlanetCubeFace>(i));
+            if (refined && key == root) cover.insert(cover.end(), children.begin(), children.end());
+            else cover.push_back(key);
+        }
+        std::vector<uint8_t> masks;
+        if (!hierarchy.TransitionMasks(cover, masks)) throw std::runtime_error("unbalanced fixture cover");
+        const PlanetDensityField field(component->settings);
+        uint64_t expectedTriangles = 0;
+        uint64_t unstitchedTriangles = 0;
+        for (const auto& key : renderer.GetSubmittedPlanetChunkKeys()) {
+            if (key.planetId != id) continue;
+            const auto found = std::find(cover.begin(), cover.end(), key);
+            if (found == cover.end()) throw std::runtime_error("submitted a key outside the fixture cover");
+            const auto mask = masks[found - cover.begin()];
+            const auto regular = Voxel::PlanetMeshExtractor::ExtractChunk(
+                field, hierarchy, key, streaming.cellsPerChunk).triangleCount;
+            unstitchedTriangles += regular;
+            expectedTriangles += mask ? Voxel::PlanetMeshExtractor::ExtractChunk(
+                field, hierarchy, key, streaming.cellsPerChunk, mask).triangleCount : regular;
+        }
+        if (refined && expectedTriangles == unstitchedTriangles)
+            throw std::runtime_error("fixture did not submit a mixed-LOD transition");
+        if (renderer.GetPlanetRenderStats().submittedTriangles != expectedTriangles)
+            throw std::runtime_error("submitted triangle counts do not match the stitched cover");
+    };
     const auto ready = [](unsigned, const PlanetStreamingStats& stats) { return stats.readyChunks > 0; };
     const auto drained = [](unsigned, const PlanetStreamingStats& stats) {
         return stats.pendingJobs == 0 && stats.readyChunks == 0;
@@ -339,6 +367,7 @@ int RunHandoffChild(Engine& engine, RenderingServer& renderer) {
         pump("refinement", coarse, fine, [](unsigned mask, const PlanetStreamingStats& stats) {
             return mask == fine && stats.residentChunks == 9;
         });
+        checkSubmittedMeshes(true);
 
         selection.maxLevel = 0;
         streaming.maxUploadsPerUpdate = 0;
@@ -352,6 +381,7 @@ int RunHandoffChild(Engine& engine, RenderingServer& renderer) {
         });
         if (renderer.GetPlanetRenderStats().residentChunks <= 6)
             throw std::runtime_error("coarsening did not exercise deferred retirement");
+        checkSubmittedMeshes(false);
     } catch (const std::exception& error) {
         std::cerr << "[planet-handoff] " << error.what() << '\n';
         return 96;

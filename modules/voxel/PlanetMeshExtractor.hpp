@@ -11,7 +11,8 @@ namespace Crescendo::Voxel {
                                        glm::dvec3 maxCorner, int resolution);
         static ChunkMesh ExtractChunk(const PlanetDensityField& field,
                                       const PlanetChunkHierarchy& hierarchy,
-                                      const PlanetChunkKey& key, int cellsPerChunk);
+                                      const PlanetChunkKey& key, int cellsPerChunk,
+                                      uint8_t transitionMask = 0);
 
         // Deterministic selected-region LOD preview used by tests/diagnostics.
         // `debugLodColors` writes per-LOD vertex colors for open debug captures;

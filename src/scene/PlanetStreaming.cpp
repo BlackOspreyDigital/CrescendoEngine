@@ -130,6 +130,8 @@ namespace Crescendo {
             uint32_t triangles = 0;
             int level = 0;
             bool drawn = false;
+            bool nextDrawn = false;
+            uint8_t transitionMask = 0;
         };
 
         struct Retire {
@@ -294,7 +296,6 @@ namespace Crescendo {
             target_.clear();
             targetSet_.clear();
             lastSelected_.clear();
-            emptyTargets_.clear();
             hasLastCamera_ = false;
         }
 
@@ -310,7 +311,7 @@ namespace Crescendo {
 
         void PushResidencyEventLocked(PlanetChunkResidencyChange change,
                                       const PlanetChunkKey& key, const Resident& resident) {
-            if (!residencyCallback_) return;
+            if (!residencyCallback_ || !resident.handle) return;
             PlanetChunkResidencyEvent event;
             event.key = key;
             event.streamRevision = revision_;
@@ -420,6 +421,78 @@ namespace Crescendo {
                 residentBytes_ <= settings_.maxResidentBytes - bytes;
         }
 
+        void PublishStitchedCoverLocked() {
+            std::vector<PlanetChunkKey> cover;
+            std::vector<Resident*> entries;
+            for (auto& [key, resident] : resident_) {
+                if (!resident.nextDrawn) continue;
+                cover.push_back(key);
+                entries.push_back(&resident);
+            }
+            std::vector<uint8_t> masks;
+            if (!hierarchy_.TransitionMasks(cover, masks)) return;
+
+            struct Replacement {
+                size_t index;
+                Resident resident;
+            };
+            std::vector<Replacement> replacements;
+            const PlanetDensityField field(definition_);
+            const auto releaseStaged = [&] {
+                for (const auto& replacement : replacements) {
+                    const Resident& resident = replacement.resident;
+                    if (resident.handle) sink_->ReleaseChunk(resident.handle);
+                    if (resident.collisionHandle) collisionSink_->ReleaseChunk(resident.collisionHandle);
+                }
+            };
+            for (size_t i = 0; i < cover.size(); ++i) {
+                if (entries[i]->transitionMask == masks[i]) continue;
+                auto mesh = Voxel::PlanetMeshExtractor::ExtractChunk(
+                    field, hierarchy_, cover[i], settings_.cellsPerChunk, masks[i]);
+                if (mesh.nonFiniteNormals != 0) {
+                    releaseStaged();
+                    return;
+                }
+                Resident replacement = *entries[i];
+                replacement.transitionMask = masks[i];
+                replacement.drawn = false;
+                replacement.handle = 0;
+                replacement.collisionHandle = 0;
+                replacement.bytes = MeshBytes(mesh.vertices, mesh.indices);
+                replacement.triangles = mesh.triangleCount;
+                if (mesh.hasGeometry) {
+                    if (collisionSink_) {
+                        replacement.collisionHandle = collisionSink_->AcquireChunk(
+                            cover[i], revision_, mesh.vertices, mesh.indices);
+                    }
+                    replacement.handle = sink_->AcquireChunk(
+                        cover[i], revision_, std::move(mesh.vertices), std::move(mesh.indices));
+                    if (!replacement.handle) {
+                        if (replacement.collisionHandle) collisionSink_->ReleaseChunk(replacement.collisionHandle);
+                        releaseStaged();
+                        return;
+                    }
+                    sink_->SetChunkDrawn(replacement.handle, false);
+                }
+                replacements.push_back({i, replacement});
+            }
+
+            for (const auto& [i, replacement] : replacements) {
+                Resident& previous = *entries[i];
+                PushResidencyEventLocked(PlanetChunkResidencyChange::Evicted, cover[i], previous);
+                RetireResidentLocked(previous);
+                residentBytes_ = residentBytes_ - previous.bytes + replacement.bytes;
+                previous = replacement;
+                PushResidencyEventLocked(PlanetChunkResidencyChange::Loaded, cover[i], previous);
+            }
+            peakResidentBytes_ = std::max(peakResidentBytes_, residentBytes_);
+            for (auto& [key, resident] : resident_) {
+                if (resident.drawn == resident.nextDrawn) continue;
+                if (resident.handle) sink_->SetChunkDrawn(resident.handle, resident.nextDrawn);
+                resident.drawn = resident.nextDrawn;
+            }
+        }
+
         void SwitchDrawnCoverageLocked() {
             // Both the current draw set and the target are antichains. A handoff
             // group is rooted at an outgoing coarse key (refine), an incoming
@@ -435,6 +508,7 @@ namespace Crescendo {
             int64_t drawnCount = 0;
             uint64_t drawnBytes = 0;
             for (auto& [key, resident] : resident_) {
+                resident.nextDrawn = resident.drawn;
                 if (!resident.drawn) continue;
                 ++drawnCount;
                 drawnBytes += resident.bytes;
@@ -459,7 +533,7 @@ namespace Crescendo {
                 if (incoming != resident_.end()) {
                     change.incoming.push_back(&incoming->second);
                     change.newBytes += incoming->second.bytes;
-                } else if (emptyTargets_.count(key) == 0) {
+                } else {
                     change.ready = false;
                 }
             }
@@ -467,15 +541,11 @@ namespace Crescendo {
             const auto countDelta = [](const Handoff& change) {
                 return static_cast<int64_t>(change.incoming.size()) - static_cast<int64_t>(change.outgoing.size());
             };
-            const auto apply = [&](const Handoff& change) {
-                for (Resident* resident : change.outgoing) {
-                    sink_->SetChunkDrawn(resident->handle, false);
-                    resident->drawn = false;
-                }
-                for (Resident* resident : change.incoming) {
-                    sink_->SetChunkDrawn(resident->handle, true);
-                    resident->drawn = true;
-                }
+            bool changed = false;
+            const auto stage = [&](const Handoff& change) {
+                for (Resident* resident : change.outgoing) resident->nextDrawn = false;
+                for (Resident* resident : change.incoming) resident->nextDrawn = true;
+                changed = true;
             };
             const auto fits = [&](int64_t count, uint64_t bytes) {
                 return count <= std::max<int64_t>(drawnCount, settings_.maxResidentChunks) &&
@@ -493,7 +563,8 @@ namespace Crescendo {
             }
             if (fits(readyCount, readyBytes)) {
                 for (const auto& [key, change] : changes)
-                    if (change.ready) apply(change);
+                    if (change.ready) stage(change);
+                if (changed) PublishStitchedCoverLocked();
                 return;
             }
 
@@ -504,11 +575,12 @@ namespace Crescendo {
                     const int64_t count = drawnCount + countDelta(change);
                     const uint64_t bytes = drawnBytes - change.oldBytes + change.newBytes;
                     if (!fits(count, bytes)) continue;
-                    apply(change);
+                    stage(change);
                     drawnCount = count;
                     drawnBytes = bytes;
                 }
             }
+            if (changed) PublishStitchedCoverLocked();
         }
 
         void EvictResidentLocked(const PlanetChunkKey& key) {
@@ -569,6 +641,7 @@ namespace Crescendo {
             PlanetChunkSelectionSettings selection = selectionSettings_;
             selection.cameraLocalPosition = cameraLocalPosition;
             selection.maxChunks = std::min(selection.maxChunks, settings_.maxResidentChunks);
+            selection.enforceNeighborLevelDifference = true;
             std::vector<PlanetChunkKey> newTarget;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -585,10 +658,6 @@ namespace Crescendo {
                     ++discardedStaleResults_;
                     return true;
                 }), ready_.end());
-                for (auto it = emptyTargets_.begin(); it != emptyTargets_.end();) {
-                    if (IsTarget(*it)) ++it;
-                    else it = emptyTargets_.erase(it);
-                }
             }
 
             std::vector<Completed> completed;
@@ -617,8 +686,15 @@ namespace Crescendo {
                     ++discardedStaleResults_;
                     continue;
                 }
+                if (item.mesh.nonFiniteNormals != 0) continue;
                 if (!item.mesh.hasGeometry) {
-                    if (item.mesh.nonFiniteNormals == 0) emptyTargets_.insert(item.key);
+                    // A genuinely empty leaf still participates in the cover. A
+                    // neighbor's extra boundary samples can reveal a crossing.
+                    Resident empty;
+                    empty.revision = item.revision;
+                    empty.level = item.key.level;
+                    if (CanStageUncovered(0) || ReplacesDrawnCoverage(item.key))
+                        resident_.try_emplace(item.key, empty);
                     continue;
                 }
                 const auto existing = resident_.find(item.key);
@@ -721,7 +797,7 @@ namespace Crescendo {
                 };
                 std::vector<Wanted> wanted;
                 for (const PlanetChunkKey& key : target_) {
-                    if (resident_.count(key) != 0 || emptyTargets_.count(key) != 0) continue;
+                    if (resident_.count(key) != 0) continue;
                     if (scheduled_.count(key) != 0) continue;
                     if (!CanStageUncovered(0) && !ReplacesDrawnCoverage(key)) continue;
                     bool inReady = false;
@@ -786,8 +862,7 @@ namespace Crescendo {
             std::vector<PlanetChunkKey> keys;
             keys.reserve(resident_.size());
             for (const auto& [key, resident] : resident_) {
-                (void)resident;
-                keys.push_back(key);
+                if (resident.handle) keys.push_back(key);
             }
             return keys;
         }
@@ -804,7 +879,6 @@ namespace Crescendo {
         std::vector<Retire> retire_;
         std::vector<PlanetChunkKey> target_;
         std::set<PlanetChunkKey, KeyLess> targetSet_;
-        std::set<PlanetChunkKey, KeyLess> emptyTargets_;
         std::vector<PlanetChunkKey> lastSelected_;
         std::vector<std::thread> workers_;
         int activeJobs_ = 0;

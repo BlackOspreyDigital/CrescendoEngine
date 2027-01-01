@@ -219,11 +219,14 @@ void CheckAsyncParityAndDeterminism() {
               << " residentBytes=" << stats.residentBytes
               << " maxGenerationUs=" << stats.maxGenerationMicros << "\n";
     const PlanetDensityField field(definition);
-    for (const PlanetChunkKey& key : expectedChunks) {
+    std::vector<uint8_t> masks;
+    Require(hierarchy.TransitionMasks(expectedChunks, masks), "test selection is not balanced");
+    for (size_t i = 0; i < expectedChunks.size(); ++i) {
+        const PlanetChunkKey& key = expectedChunks[i];
         Require(sink.Has(key), "sink is missing a generated target chunk");
         const auto entry = sink.Get(key);
         const ChunkMesh sync = PlanetMeshExtractor::ExtractChunk(
-            field, hierarchy, key, TestStreamingSettings().cellsPerChunk);
+            field, hierarchy, key, TestStreamingSettings().cellsPerChunk, masks[i]);
         Require(sync.hasGeometry, "synchronous reference chunk has no geometry");
         Require(entry.hash == HashMesh(sync.vertices, sync.indices),
                 "async chunk content differs from synchronous extraction");
@@ -427,8 +430,8 @@ void CheckResidencyNotifications() {
     const PlanetStreamingStats initialStats = streamer.Stats();
     {
         std::lock_guard<std::mutex> lock(eventMutex);
-        Require(loaded == expected && loadedKeys.size() == expected,
-                "residency Loaded notifications do not match resident chunks");
+        Require(loaded - evicted == expected && loadedKeys.size() == expected,
+                "net residency notifications do not match resident chunks");
         Require(liveHandles.size() == expected,
                 "residency callback live handle count does not match residency");
         for (const PlanetChunkResidencyEvent& event : events) {
@@ -442,7 +445,7 @@ void CheckResidencyNotifications() {
     streamer.Invalidate();
     {
         std::lock_guard<std::mutex> lock(eventMutex);
-        Require(evicted == expected && liveHandles.empty() && loadedKeys.empty(),
+        Require(evicted == loaded && liveHandles.empty() && loadedKeys.empty(),
                 "Invalidate did not emit Evicted notifications for every resident chunk");
     }
     Require(Pump(streamer, camera, [&]() {

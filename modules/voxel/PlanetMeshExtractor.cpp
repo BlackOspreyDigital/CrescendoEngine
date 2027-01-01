@@ -1,6 +1,7 @@
 #include "PlanetMeshExtractor.hpp"
 #include <glm/gtc/constants.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <functional>
@@ -137,10 +138,12 @@ namespace Crescendo::Voxel {
             }
         }
 
+        using TransitionSamples = std::array<std::vector<GridCorner>, 4>;
+
         ChunkMesh ExtractCells(int resolution, const GridPosition& positionAt,
                                const std::vector<float>& densities,
                                const std::vector<glm::vec3>& gradients,
-                               ChunkMesh mesh) {
+                               ChunkMesh mesh, const TransitionSamples* transitions = nullptr) {
             const int dim = resolution + 1;
             const auto index = [dim](int x, int y, int z) -> size_t {
                 return static_cast<size_t>(x) + static_cast<size_t>(dim) *
@@ -170,7 +173,6 @@ namespace Crescendo::Voxel {
                 if (glm::dot(face, away) < 0.0f) {
                     std::swap(b, c);
                     face = -face;
-                    area = -area;
                 }
                 const glm::vec3 faceNormal = face / area;
                 const auto normalFor = [&](const SurfaceVertex& vertex) {
@@ -192,6 +194,61 @@ namespace Crescendo::Voxel {
                 mesh.indices.push_back(base + 2);
             };
 
+            const auto emitTet = [&](const GridCorner* const (&corners)[4]) {
+                int inside[4] = {0, 0, 0, 0};
+                int outside[4] = {0, 0, 0, 0};
+                int insideCount = 0;
+                int outsideCount = 0;
+                for (int i = 0; i < 4; ++i) {
+                    if (corners[i]->density < 0.0f) inside[insideCount++] = i;
+                    else outside[outsideCount++] = i;
+                }
+                if (insideCount == 0 || outsideCount == 0) return;
+
+                glm::vec3 insideAverage(0.0f);
+                glm::vec3 outsideAverage(0.0f);
+                for (int i = 0; i < insideCount; ++i)
+                    insideAverage += glm::vec3(corners[inside[i]]->position);
+                for (int i = 0; i < outsideCount; ++i)
+                    outsideAverage += glm::vec3(corners[outside[i]]->position);
+                insideAverage /= static_cast<float>(insideCount);
+                outsideAverage /= static_cast<float>(outsideCount);
+                const glm::vec3 away = outsideAverage - insideAverage;
+
+                const auto crossing = [&](int a, int b) {
+                    const GridCorner& ca = *corners[a];
+                    const GridCorner& cb = *corners[b];
+                    const double denominator = static_cast<double>(ca.density) -
+                        static_cast<double>(cb.density);
+                    const double t = std::abs(denominator) > 1e-12
+                        ? std::clamp(static_cast<double>(ca.density) / denominator, 0.0, 1.0)
+                        : 0.5;
+                    SurfaceVertex vertex;
+                    const glm::dvec3 position = ca.position + (cb.position - ca.position) * t;
+                    vertex.position = glm::vec3(position);
+                    vertex.gradient = ca.gradient + (cb.gradient - ca.gradient) * static_cast<float>(t);
+                    vertex.uv = SphericalUV(vertex.position);
+                    return vertex;
+                };
+
+                if (insideCount == 1) {
+                    const int i0 = inside[0];
+                    appendTriangle(crossing(i0, outside[0]), crossing(i0, outside[1]),
+                        crossing(i0, outside[2]), away);
+                } else if (insideCount == 3) {
+                    const int o0 = outside[0];
+                    appendTriangle(crossing(o0, inside[0]), crossing(o0, inside[1]),
+                        crossing(o0, inside[2]), away);
+                } else {
+                    const SurfaceVertex a = crossing(inside[0], outside[0]);
+                    const SurfaceVertex b = crossing(inside[0], outside[1]);
+                    const SurfaceVertex c = crossing(inside[1], outside[1]);
+                    const SurfaceVertex d = crossing(inside[1], outside[0]);
+                    appendTriangle(a, b, c, away);
+                    appendTriangle(a, c, d, away);
+                }
+            };
+
             for (int z = 0; z < resolution; ++z) {
                 for (int y = 0; y < resolution; ++y) {
                     for (int x = 0; x < resolution; ++x) {
@@ -200,69 +257,63 @@ namespace Crescendo::Voxel {
                             const int ix = x + cornerOffsets[corner][0];
                             const int iy = y + cornerOffsets[corner][1];
                             const int iz = z + cornerOffsets[corner][2];
-                            cube[corner].position = positionAt(ix, iy, iz);
-                            cube[corner].density = densities[index(ix, iy, iz)];
-                            cube[corner].gradient = gradients[index(ix, iy, iz)];
+                            const auto at = index(ix, iy, iz);
+                            cube[corner] = {positionAt(ix, iy, iz), densities[at], gradients[at]};
+                        }
+                        unsigned split = 0;
+                        if (transitions) {
+                            const bool edges[] = {x == 0, x == resolution - 1, y == 0, y == resolution - 1};
+                            for (int side = 0; side < 4; ++side) {
+                                if (edges[side] && !(*transitions)[side].empty()) split |= 1u << side;
+                            }
+                        }
+                        if (split == 0) {
+                            for (const auto& tet : tetIndices)
+                                emitTet({&cube[tet[0]], &cube[tet[1]], &cube[tet[2]], &cube[tet[3]]});
+                            continue;
                         }
 
-                        for (const auto& tet : tetIndices) {
-                            const GridCorner* corners[4] = {
-                                &cube[tet[0]], &cube[tet[1]], &cube[tet[2]], &cube[tet[3]]
-                            };
-                            int inside[4] = {0, 0, 0, 0};
-                            int outside[4] = {0, 0, 0, 0};
-                            int insideCount = 0;
-                            int outsideCount = 0;
-                            for (int i = 0; i < 4; ++i) {
-                                if (corners[i]->density < 0.0f) inside[insideCount++] = i;
-                                else outside[outsideCount++] = i;
-                            }
-                            if (insideCount == 0 || outsideCount == 0) continue;
-
-                            glm::vec3 insideAverage(0.0f);
-                            glm::vec3 outsideAverage(0.0f);
-                            for (int i = 0; i < insideCount; ++i)
-                                insideAverage += glm::vec3(corners[inside[i]]->position);
-                            for (int i = 0; i < outsideCount; ++i)
-                                outsideAverage += glm::vec3(corners[outside[i]]->position);
-                            insideAverage /= static_cast<float>(insideCount);
-                            outsideAverage /= static_cast<float>(outsideCount);
-                            const glm::vec3 away = outsideAverage - insideAverage;
-
-                            const auto crossing = [&](int a, int b) {
-                                const GridCorner& ca = *corners[a];
-                                const GridCorner& cb = *corners[b];
-                                const double denominator = static_cast<double>(ca.density) -
-                                    static_cast<double>(cb.density);
-                                const double t = std::abs(denominator) > 1e-12
-                                    ? std::clamp(static_cast<double>(ca.density) / denominator, 0.0, 1.0)
-                                    : 0.5;
-                                SurfaceVertex vertex;
-                                const glm::dvec3 position = ca.position + (cb.position - ca.position) * t;
-                                vertex.position = glm::vec3(position);
-                                vertex.gradient = ca.gradient + (cb.gradient - ca.gradient) *
-                                    static_cast<float>(t);
-                                vertex.uv = SphericalUV(vertex.position);
-                                return vertex;
-                            };
-
-                            if (insideCount == 1) {
-                                const int i0 = inside[0];
-                                appendTriangle(crossing(i0, outside[0]), crossing(i0, outside[1]),
-                                    crossing(i0, outside[2]), away);
-                            } else if (insideCount == 3) {
-                                const int o0 = outside[0];
-                                appendTriangle(crossing(o0, inside[0]), crossing(o0, inside[1]),
-                                    crossing(o0, inside[2]), away);
+                        // Split the angular triangles only along the fine-facing edges.
+                        // Extrude each angular triangle radially and tetrahedralize its
+                        // prism in a common vertex order. This keeps the same diagonal
+                        // on every shared radial quad, including the two fine half-quads.
+                        const GridCorner* low[8] = {&cube[0], &cube[1], &cube[2], &cube[3]};
+                        const GridCorner* high[8] = {&cube[4], &cube[5], &cube[6], &cube[7]};
+                        for (int side = 0; side < 4; ++side) {
+                            if ((split & (1u << side)) == 0) continue;
+                            const auto& samples = (*transitions)[side];
+                            const int offset = z * resolution + (side < 2 ? y : x);
+                            low[4 + side] = &samples[offset];
+                            high[4 + side] = &samples[offset + resolution];
+                        }
+                        const auto prism = [&](int a, int b, int c) {
+                            constexpr int order[] = {0, 3, 4, 7, 1, 5, 2, 6};
+                            if (order[a] > order[b]) std::swap(a, b);
+                            if (order[b] > order[c]) std::swap(b, c);
+                            if (order[a] > order[b]) std::swap(a, b);
+                            emitTet({low[a], low[b], low[c], high[c]});
+                            emitTet({low[a], low[b], high[b], high[c]});
+                            emitTet({low[a], high[a], high[b], high[c]});
+                        };
+                        const auto angularTriangle = [&](int middle, int ab, int bc) {
+                            if (low[ab]) {
+                                if (low[bc]) {
+                                    prism(0, ab, bc);
+                                    prism(ab, middle, bc);
+                                    prism(0, bc, 3);
+                                } else {
+                                    prism(0, ab, 3);
+                                    prism(ab, middle, 3);
+                                }
+                            } else if (low[bc]) {
+                                prism(0, middle, bc);
+                                prism(0, bc, 3);
                             } else {
-                                const SurfaceVertex a = crossing(inside[0], outside[0]);
-                                const SurfaceVertex b = crossing(inside[0], outside[1]);
-                                const SurfaceVertex c = crossing(inside[1], outside[1]);
-                                const SurfaceVertex d = crossing(inside[1], outside[0]);
-                                appendTriangle(a, b, c, away);
-                                appendTriangle(a, c, d, away);
+                                prism(0, middle, 3);
                             }
-                        }
+                        };
+                        angularTriangle(1, 6, 5); // bottom, right
+                        angularTriangle(2, 4, 7); // left, top
                     }
                 }
             }
@@ -373,7 +424,8 @@ namespace Crescendo::Voxel {
 
     ChunkMesh PlanetMeshExtractor::ExtractChunk(const PlanetDensityField& field,
                                                  const PlanetChunkHierarchy& hierarchy,
-                                                 const PlanetChunkKey& key, int cellsPerChunk) {
+                                                 const PlanetChunkKey& key, int cellsPerChunk,
+                                                 uint8_t transitionMask) {
         ChunkMesh mesh;
         mesh.generatorVersion = PlanetGeneratorVersion;
         mesh.seed = field.Definition().seed;
@@ -392,7 +444,7 @@ namespace Crescendo::Voxel {
         const bool flipV = glm::dot(high - hierarchy.FaceToDirection(key.face, 1.0, -1.0), increasing) < 0.0;
 
         const int dim = cells + 1;
-        const GridPosition positionAt = [&hierarchy, &key, cells, flipU, flipV](int x, int y, int z) {
+        const auto positionAt = [&hierarchy, &key, cells, flipU, flipV](double x, double y, int z) {
             return hierarchy.SampleLocal(key, static_cast<double>(flipU ? cells - x : x) / cells,
                 static_cast<double>(flipV ? cells - y : y) / cells, static_cast<double>(z) / cells);
         };
@@ -406,29 +458,51 @@ namespace Crescendo::Voxel {
         std::vector<glm::vec3> gradients(sampleCount, glm::vec3(0.0f));
         const double epsilon = std::max(1e-3, static_cast<double>(field.Definition().radius) * 1e-5);
 
+        const auto sample = [&](double x, double y, int z) {
+            GridCorner corner;
+            corner.position = positionAt(x, y, z);
+            corner.density = field.Evaluate(corner.position);
+            if (!std::isfinite(corner.density)) {
+                mesh.nonFiniteNormals = 1;
+                return corner;
+            }
+            const auto& p = corner.position;
+            const double dx = (field.Evaluate(p + glm::dvec3(epsilon, 0.0, 0.0)) -
+                field.Evaluate(p - glm::dvec3(epsilon, 0.0, 0.0))) / (2.0 * epsilon);
+            const double dy = (field.Evaluate(p + glm::dvec3(0.0, epsilon, 0.0)) -
+                field.Evaluate(p - glm::dvec3(0.0, epsilon, 0.0))) / (2.0 * epsilon);
+            const double dz = (field.Evaluate(p + glm::dvec3(0.0, 0.0, epsilon)) -
+                field.Evaluate(p - glm::dvec3(0.0, 0.0, epsilon))) / (2.0 * epsilon);
+            corner.gradient = glm::vec3(static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz));
+            return corner;
+        };
         for (int z = 0; z < dim; ++z) {
             for (int y = 0; y < dim; ++y) {
                 for (int x = 0; x < dim; ++x) {
-                    const glm::dvec3 position = positionAt(x, y, z);
-                    const float density = field.Evaluate(position);
-                    if (!std::isfinite(density)) {
-                        mesh.nonFiniteNormals = 1;
-                        return mesh;
-                    }
+                    const auto corner = sample(x, y, z);
                     const size_t at = index(x, y, z);
-                    densities[at] = density;
-                    const double dx = (field.Evaluate(position + glm::dvec3(epsilon, 0.0, 0.0)) -
-                        field.Evaluate(position - glm::dvec3(epsilon, 0.0, 0.0))) / (2.0 * epsilon);
-                    const double dy = (field.Evaluate(position + glm::dvec3(0.0, epsilon, 0.0)) -
-                        field.Evaluate(position - glm::dvec3(0.0, epsilon, 0.0))) / (2.0 * epsilon);
-                    const double dz = (field.Evaluate(position + glm::dvec3(0.0, 0.0, epsilon)) -
-                        field.Evaluate(position - glm::dvec3(0.0, 0.0, epsilon))) / (2.0 * epsilon);
-                    gradients[at] = glm::vec3(static_cast<float>(dx), static_cast<float>(dy),
-                        static_cast<float>(dz));
+                    densities[at] = corner.density;
+                    gradients[at] = corner.gradient;
                 }
             }
         }
-        return ExtractCells(cells, positionAt, densities, gradients, std::move(mesh));
+        TransitionSamples transitions;
+        for (int side = 0; side < 4; ++side) {
+            const int logicalSide = side ^ (side < 2 ? flipU : flipV);
+            if ((transitionMask & (1u << logicalSide)) == 0) continue;
+            auto& edge = transitions[side];
+            edge.reserve(dim * cells);
+            const double fixed = (side & 1) ? cells : 0;
+            for (int z = 0; z < dim; ++z) {
+                for (int i = 0; i < cells; ++i) {
+                    const double along = i + 0.5;
+                    edge.push_back(side < 2 ? sample(fixed, along, z) : sample(along, fixed, z));
+                }
+            }
+        }
+        if (mesh.nonFiniteNormals != 0) return mesh;
+        return ExtractCells(cells, positionAt, densities, gradients, std::move(mesh),
+            transitionMask ? &transitions : nullptr);
     }
 
     ChunkMesh PlanetMeshExtractor::GenerateHierarchyPreview(
