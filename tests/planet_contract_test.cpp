@@ -180,6 +180,13 @@ void CheckSerializationRoundTrip() {
     planet->settings.amplitude = 1500.0f;
     planet->settings.frequency = 0.00007f;
     planet->settings.octaves = 5;
+    planet->settings.biome.rockSlopeStart = 0.18f;
+    planet->settings.biome.rockSlopeEnd = 0.52f;
+    planet->settings.biome.rockNoiseInfluence = 0.22f;
+    planet->settings.biome.rockHighlandReduction = 0.41f;
+    planet->settings.biome.highlandAltitudeStart = 0.48f;
+    planet->settings.biome.highlandAltitudeEnd = 0.91f;
+    planet->settings.biome.highlandNoiseInfluence = 0.12f;
     planet->settings.maxLOD = 4;
     planet->settings.splitThreshold = 1.5f;
     planet->settings.caveAmplitude = 900.0f;
@@ -234,11 +241,20 @@ void CheckSerializationRoundTrip() {
     invalidRoughness["Entities"][0]["Planet"]["SurfaceRoughness"] = 2.0;
     Require(!PlanetSceneSerializer::Validate(invalidRoughness["Entities"][0]["Planet"], &validationError),
             "out-of-range planet surface roughness passed validation");
+    nlohmann::json invalidBiome = saved;
+    invalidBiome["Entities"][0]["Planet"]["Biome"]["RockSlopeEnd"] = 0.1;
+    Require(!PlanetSceneSerializer::Validate(invalidBiome["Entities"][0]["Planet"], &validationError),
+            "invalid authored biome range passed validation");
+    nlohmann::json invalidBiomeShape = saved;
+    invalidBiomeShape["Entities"][0]["Planet"]["Biome"] = "invalid";
+    Require(!PlanetSceneSerializer::Validate(invalidBiomeShape["Entities"][0]["Planet"], &validationError),
+            "non-object authored biome record passed validation");
     nlohmann::json legacy = saved;
     legacy["Entities"][0]["Planet"]["SchemaVersion"] = 1;
     legacy["Entities"][0]["Planet"].erase("CaveAmplitude");
     legacy["Entities"][0]["Planet"].erase("CaveFrequency");
     legacy["Entities"][0]["Planet"].erase("CaveOctaves");
+    legacy["Entities"][0]["Planet"].erase("Biome");
     legacy["Entities"][0]["Planet"].erase("SurfaceLowlandColor");
     legacy["Entities"][0]["Planet"].erase("SurfaceRockColor");
     legacy["Entities"][0]["Planet"].erase("SurfaceHighlandColor");
@@ -259,6 +275,14 @@ void CheckSerializationRoundTrip() {
     Require(loadedPlanet->settings.id == expectedId, "planet id did not round-trip");
     Require(loadedPlanet->settings.seed == 424242 && loadedPlanet->settings.revision == 7,
             "planet seed/revision did not round-trip");
+    Require(loadedPlanet->settings.biome.rockSlopeStart == 0.18f &&
+            loadedPlanet->settings.biome.rockSlopeEnd == 0.52f &&
+            loadedPlanet->settings.biome.rockNoiseInfluence == 0.22f &&
+            loadedPlanet->settings.biome.rockHighlandReduction == 0.41f &&
+            loadedPlanet->settings.biome.highlandAltitudeStart == 0.48f &&
+            loadedPlanet->settings.biome.highlandAltitudeEnd == 0.91f &&
+            loadedPlanet->settings.biome.highlandNoiseInfluence == 0.12f,
+            "authored planet biome settings did not round-trip");
     Require(loadedPlanet->settings.radius == 25000.0f &&
             loadedPlanet->settings.amplitude == 1500.0f &&
             loadedPlanet->settings.frequency == 0.00007f &&

@@ -504,6 +504,9 @@ int main(int argc, char* argv[]) {
     installedScatterStatsProbe.terrainGating = true;
     installedScatterStatsProbe.terrainResidentChunks = 1;
     (void)installedScatterStatsProbe;
+    installedPlanetProbe.biome.rockSlopeStart = 0.20f;
+    installedPlanetProbe.biome.highlandAltitudeEnd = 0.90f;
+    if (!installedPlanetProbe.biome.Validate()) return 25;
     Crescendo::PlanetReferenceFrame installedScatterFrameProbe;
     Crescendo::Grove::ScatterRecipe installedScatterRecipeProbe;
     installedScatterRecipeProbe.id = "installed_probe";

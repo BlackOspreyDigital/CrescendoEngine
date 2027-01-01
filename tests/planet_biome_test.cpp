@@ -114,6 +114,31 @@ void CheckBiomeWeightsAndDeterminism() {
     invalidDefinition.radius = -1.0f;
     Require(!SamplePlanetBiome(invalidDefinition, frame, worldQuery, 0).valid,
             "invalid planet definition unexpectedly produced a biome sample");
+
+    PlanetDefinition authored = definition;
+    authored.biome.rockSlopeStart = 0.999f;
+    authored.biome.rockSlopeEnd = 1.0f;
+    authored.biome.rockNoiseInfluence = 0.0f;
+    authored.biome.rockHighlandReduction = 0.0f;
+    authored.biome.highlandAltitudeStart = -1.0f;
+    authored.biome.highlandAltitudeEnd = -0.9f;
+    authored.biome.highlandNoiseInfluence = 0.0f;
+    const PlanetBiomeSample authoredSample = SamplePlanetBiome(authored, frame, worldQuery);
+    Require(authoredSample.valid && authoredSample.highlandWeight > 0.99f &&
+            authoredSample.dominant == PlanetBiomeKind::Highland,
+            "authored biome thresholds did not promote highland weights");
+    Require(authoredSample.revision != biome.revision &&
+            glm::length(authoredSample.position - biome.position) < 1e-6,
+            "authored biome settings changed geometry or did not update revision");
+
+    PlanetDefinition invalidBiome = definition;
+    invalidBiome.biome.rockSlopeEnd = invalidBiome.biome.rockSlopeStart;
+    std::string biomeError;
+    Require(!invalidBiome.Validate(&biomeError) &&
+            biomeError.find("Biome") != std::string::npos,
+            "invalid authored biome range was accepted");
+    Require(!SamplePlanetBiome(invalidBiome, frame, worldQuery).valid,
+            "invalid authored biome settings produced a sample");
 }
 
 void CheckBiomeSurfaceSamplerAndGroveFilter() {

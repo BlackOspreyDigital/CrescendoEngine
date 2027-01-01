@@ -10,11 +10,27 @@
 
 namespace Crescendo {
 
-    inline constexpr uint32_t PlanetSchemaVersion = 2;
+    inline constexpr uint32_t PlanetSchemaVersion = 3;
     using PlanetId = uint64_t;
     inline constexpr PlanetId InvalidPlanetId = 0;
 
     class CBaseEntity;
+
+    // Authored biome classification controls. Defaults reproduce the original
+    // procedural lowland/rock/highland balance; changing them changes the
+    // normalized biome weights consumed by surface materials and scatter
+    // filters without changing terrain geometry.
+    struct PlanetBiomeSettings {
+        float rockSlopeStart = 0.24f;
+        float rockSlopeEnd = 0.60f;
+        float rockNoiseInfluence = 0.30f;
+        float rockHighlandReduction = 0.55f;
+        float highlandAltitudeStart = 0.56f;
+        float highlandAltitudeEnd = 0.86f;
+        float highlandNoiseInfluence = 0.16f;
+
+        bool Validate(std::string* error = nullptr) const;
+    };
 
     // Persistent planet identity and procedural definition. The preview
     // generator and future chunked terrain both consume this same contract.
@@ -33,6 +49,7 @@ namespace Crescendo {
         float caveAmplitude = 0.0f;
         float caveFrequency = 0.0005f;
         int caveOctaves = 2;
+        PlanetBiomeSettings biome;
 
         bool Validate(std::string* error = nullptr) const;
     };

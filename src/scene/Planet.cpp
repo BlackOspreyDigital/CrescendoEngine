@@ -44,6 +44,27 @@ namespace Crescendo {
             return Fail(error, "CaveFrequency must be finite and greater than zero");
         if (caveOctaves < 1 || caveOctaves > 16)
             return Fail(error, "CaveOctaves must be in [1, 16]");
+        if (!biome.Validate(error)) return false;
+        if (error) error->clear();
+        return true;
+    }
+
+    bool PlanetBiomeSettings::Validate(std::string* error) const {
+        if (!Finite(rockSlopeStart) || !Finite(rockSlopeEnd) ||
+            rockSlopeStart < 0.0f || rockSlopeEnd > 1.0f || rockSlopeEnd <= rockSlopeStart)
+            return Fail(error, "Biome rock slope range must be finite, in [0, 1] and increasing");
+        if (!Finite(rockNoiseInfluence) || rockNoiseInfluence < 0.0f || rockNoiseInfluence > 1.0f)
+            return Fail(error, "Biome rock noise influence must be in [0, 1]");
+        if (!Finite(rockHighlandReduction) || rockHighlandReduction < 0.0f ||
+            rockHighlandReduction > 1.0f)
+            return Fail(error, "Biome rock highland reduction must be in [0, 1]");
+        if (!Finite(highlandAltitudeStart) || !Finite(highlandAltitudeEnd) ||
+            highlandAltitudeStart < -1.0f || highlandAltitudeEnd > 2.0f ||
+            highlandAltitudeEnd <= highlandAltitudeStart)
+            return Fail(error, "Biome highland altitude range must be finite, in [-1, 2] and increasing");
+        if (!Finite(highlandNoiseInfluence) || highlandNoiseInfluence < 0.0f ||
+            highlandNoiseInfluence > 1.0f)
+            return Fail(error, "Biome highland noise influence must be in [0, 1]");
         if (error) error->clear();
         return true;
     }

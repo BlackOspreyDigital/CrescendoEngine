@@ -107,11 +107,14 @@ namespace Crescendo {
         const float broad = Fbm(q * 6.0f + seedOffset);
         const float mid = Fbm(q * 19.0f - seedOffset * 1.31f);
 
+        const PlanetBiomeSettings& authored = definition.biome;
         float rock = std::clamp(
-            glm::smoothstep(0.24f, 0.60f, slope + (mid - 0.5f) * 0.30f), 0.0f, 1.0f);
+            glm::smoothstep(authored.rockSlopeStart, authored.rockSlopeEnd,
+                slope + (mid - 0.5f) * authored.rockNoiseInfluence), 0.0f, 1.0f);
         float highland = std::clamp(
-            glm::smoothstep(0.56f, 0.86f, altitude + (broad - 0.5f) * 0.16f) * (1.0f - rock * 0.55f),
-            0.0f, 1.0f);
+            glm::smoothstep(authored.highlandAltitudeStart, authored.highlandAltitudeEnd,
+                altitude + (broad - 0.5f) * authored.highlandNoiseInfluence) *
+                (1.0f - rock * authored.rockHighlandReduction), 0.0f, 1.0f);
         if (rock + highland > 1.0f) {
             const float scale = 1.0f / (rock + highland);
             rock *= scale;

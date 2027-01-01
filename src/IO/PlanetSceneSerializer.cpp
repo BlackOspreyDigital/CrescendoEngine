@@ -114,6 +114,24 @@ namespace Crescendo::PlanetSceneSerializer {
             if (data.contains("CaveFrequency")) settings.caveFrequency = static_cast<float>(value);
             if (!ReadInt(data, "CaveOctaves", settings.caveOctaves, false, error, "Planet")) return false;
             if (!ReadInt(data, "PreviewResolution", parsed.previewResolution, false, error, "Planet")) return false;
+            if (const auto biome = data.find("Biome"); biome != data.end()) {
+                if (!biome->is_object()) return Fail(&error, "Planet.Biome must be an object");
+                const auto readBiome = [&](const char* key, float& target) {
+                    if (!biome->contains(key)) return true;
+                    double biomeValue = 0.0;
+                    if (!ReadNumber(*biome, key, biomeValue, false, error, "Planet.Biome")) return false;
+                    target = static_cast<float>(biomeValue);
+                    return true;
+                };
+                if (!readBiome("RockSlopeStart", settings.biome.rockSlopeStart) ||
+                    !readBiome("RockSlopeEnd", settings.biome.rockSlopeEnd) ||
+                    !readBiome("RockNoiseInfluence", settings.biome.rockNoiseInfluence) ||
+                    !readBiome("RockHighlandReduction", settings.biome.rockHighlandReduction) ||
+                    !readBiome("HighlandAltitudeStart", settings.biome.highlandAltitudeStart) ||
+                    !readBiome("HighlandAltitudeEnd", settings.biome.highlandAltitudeEnd) ||
+                    !readBiome("HighlandNoiseInfluence", settings.biome.highlandNoiseInfluence))
+                    return false;
+            }
 
             if (!ReadNumber(data, "AtmosphereCeiling", value, false, error, "Planet")) return false;
             if (data.contains("AtmosphereCeiling")) parsed.atmosphereCeiling = static_cast<float>(value);
@@ -211,6 +229,15 @@ namespace Crescendo::PlanetSceneSerializer {
         out["CaveAmplitude"] = settings.caveAmplitude;
         out["CaveFrequency"] = settings.caveFrequency;
         out["CaveOctaves"] = settings.caveOctaves;
+        out["Biome"] = {
+            {"RockSlopeStart", settings.biome.rockSlopeStart},
+            {"RockSlopeEnd", settings.biome.rockSlopeEnd},
+            {"RockNoiseInfluence", settings.biome.rockNoiseInfluence},
+            {"RockHighlandReduction", settings.biome.rockHighlandReduction},
+            {"HighlandAltitudeStart", settings.biome.highlandAltitudeStart},
+            {"HighlandAltitudeEnd", settings.biome.highlandAltitudeEnd},
+            {"HighlandNoiseInfluence", settings.biome.highlandNoiseInfluence}
+        };
         out["PreviewResolution"] = component.previewResolution;
         out["AtmosphereCeiling"] = component.atmosphereCeiling;
         out["AtmosphereFloor"] = component.atmosphereFloor;

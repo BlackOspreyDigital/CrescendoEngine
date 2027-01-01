@@ -59,6 +59,13 @@ namespace Crescendo {
         HashFloat(hash, definition.caveAmplitude);
         HashFloat(hash, definition.caveFrequency);
         HashU64(hash, static_cast<uint64_t>(definition.caveOctaves));
+        HashFloat(hash, definition.biome.rockSlopeStart);
+        HashFloat(hash, definition.biome.rockSlopeEnd);
+        HashFloat(hash, definition.biome.rockNoiseInfluence);
+        HashFloat(hash, definition.biome.rockHighlandReduction);
+        HashFloat(hash, definition.biome.highlandAltitudeStart);
+        HashFloat(hash, definition.biome.highlandAltitudeEnd);
+        HashFloat(hash, definition.biome.highlandNoiseInfluence);
         HashDouble(hash, frame.origin.x);
         HashDouble(hash, frame.origin.y);
         HashDouble(hash, frame.origin.z);
