@@ -4,6 +4,9 @@
 #include <crescendo/PhysicsServer.hpp>
 #include <crescendo/components/PointLightComponent.hpp>
 #include <crescendo/components/TransformComponent.hpp>
+#include "modules/voxel/VoxelPlanetComponent.hpp"
+#include <algorithm>
+#include <cmath>
 #include <glm/gtc/type_ptr.hpp>
 #include <imgui.h>
 #include <typeinfo>
@@ -33,6 +36,65 @@ namespace {
             JPH::Quat(q.x, q.y, q.z, q.w), JPH::EActivation::DontActivate);
     }
 }
+
+    void DrawPlanetSurfaceAndBiomeInspector(Voxel::VoxelPlanetComponent& planet) {
+        auto& appearance = planet.appearance;
+        auto& biome = planet.settings.biome;
+        const auto clampColor = [](glm::vec3& color) {
+            color.r = std::max(0.0f, color.r);
+            color.g = std::max(0.0f, color.g);
+            color.b = std::max(0.0f, color.b);
+        };
+        ImGui::SeparatorText("Planet Surface Appearance");
+        if (ImGui::Button("Reset Surface & Biome Defaults")) {
+            appearance = {};
+            biome = {};
+        }
+        if (ImGui::ColorEdit3("Lowland Color", glm::value_ptr(appearance.lowlandColor)))
+            clampColor(appearance.lowlandColor);
+        if (ImGui::ColorEdit3("Rock Color", glm::value_ptr(appearance.rockColor)))
+            clampColor(appearance.rockColor);
+        if (ImGui::ColorEdit3("Highland Color", glm::value_ptr(appearance.highlandColor)))
+            clampColor(appearance.highlandColor);
+        ImGui::SliderFloat("Surface Detail", &appearance.detailStrength, 0.0f, 2.0f, "%.3f",
+                           ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderFloat("Atmosphere Rim", &appearance.atmosphereRimStrength, 0.0f, 4.0f, "%.3f",
+                           ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderFloat("Surface Roughness", &appearance.roughness, 0.04f, 1.0f, "%.3f",
+                           ImGuiSliderFlags_AlwaysClamp);
+
+        ImGui::SeparatorText("Planet Biome Layers");
+        if (ImGui::SliderFloat("Rock Slope Start", &biome.rockSlopeStart, 0.0f, 1.0f, "%.2f",
+                               ImGuiSliderFlags_AlwaysClamp)) {
+            biome.rockSlopeStart = std::min(biome.rockSlopeStart,
+                                            biome.rockSlopeEnd - 0.01f);
+            biome.rockSlopeStart = std::max(0.0f, biome.rockSlopeStart);
+        }
+        if (ImGui::SliderFloat("Rock Slope End", &biome.rockSlopeEnd, 0.0f, 1.0f, "%.2f",
+                               ImGuiSliderFlags_AlwaysClamp)) {
+            biome.rockSlopeEnd = std::max(biome.rockSlopeEnd, biome.rockSlopeStart + 0.01f);
+            biome.rockSlopeEnd = std::min(1.0f, biome.rockSlopeEnd);
+        }
+        ImGui::SliderFloat("Rock Noise Influence", &biome.rockNoiseInfluence, 0.0f, 1.0f, "%.2f",
+                           ImGuiSliderFlags_AlwaysClamp);
+        ImGui::SliderFloat("Rock Highland Reduction", &biome.rockHighlandReduction, 0.0f, 1.0f,
+                           "%.2f", ImGuiSliderFlags_AlwaysClamp);
+        if (ImGui::SliderFloat("Highland Altitude Start", &biome.highlandAltitudeStart,
+                               -1.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+            biome.highlandAltitudeStart = std::min(biome.highlandAltitudeStart,
+                                                   biome.highlandAltitudeEnd - 0.01f);
+            biome.highlandAltitudeStart = std::max(-1.0f, biome.highlandAltitudeStart);
+        }
+        if (ImGui::SliderFloat("Highland Altitude End", &biome.highlandAltitudeEnd,
+                               -1.0f, 2.0f, "%.2f", ImGuiSliderFlags_AlwaysClamp)) {
+            biome.highlandAltitudeEnd = std::max(biome.highlandAltitudeEnd,
+                                                 biome.highlandAltitudeStart + 0.01f);
+            biome.highlandAltitudeEnd = std::min(2.0f, biome.highlandAltitudeEnd);
+        }
+        // Keep this final widget order stable for headless inspector interaction tests.
+        ImGui::SliderFloat("Highland Noise Influence", &biome.highlandNoiseInfluence, 0.0f, 1.0f,
+                           "%.2f", ImGuiSliderFlags_AlwaysClamp);
+    }
 
     void TranslateEntityHierarchy(CBaseEntity& entity, const glm::dvec3& delta, PhysicsServer* physics) {
         if (delta == glm::dvec3(0.0)) return;

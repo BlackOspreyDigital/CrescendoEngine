@@ -8,6 +8,7 @@
 #include "servers/interface/EditorUI.hpp"
 #include "servers/interface/FluxWorkspace.hpp"
 #include "servers/rendering/RenderingServer.hpp"
+#include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "IO/SceneSerializer.hpp"
 #include "core/SceneVfxPlayback.hpp"
 #include "scene/Scene.hpp"
@@ -160,6 +161,44 @@ void test_inspector_interaction() {
     render_inspector(material, true, slider_target, true, nullptr, nullptr);
     render_inspector(material, true, slider_target, false, nullptr, nullptr);
     expect(material.transmission > 0.0f, "clicking material inspector slider updates material transmission");
+
+    Voxel::VoxelPlanetComponent planet;
+    const float originalBiomeNoise = planet.settings.biome.highlandNoiseInfluence;
+    auto render_planet_inspector = [&](ImVec2 mouse, bool mouse_down,
+                                       ImVec2* out_min, ImVec2* out_max) {
+        io.MousePos = mouse;
+        io.MouseDown[0] = mouse_down;
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(420.0f, 900.0f), ImGuiCond_Always);
+        ImGui::Begin("PlanetInspectorValidation", nullptr,
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse);
+        DrawPlanetSurfaceAndBiomeInspector(planet);
+        const ImVec2 mn = ImGui::GetItemRectMin();
+        const ImVec2 mx = ImGui::GetItemRectMax();
+        if (out_min) *out_min = mn;
+        if (out_max) *out_max = mx;
+        ImGui::End();
+        ImGui::Render();
+        const ImDrawData* draw_data = ImGui::GetDrawData();
+        return draw_data != nullptr && draw_data->TotalVtxCount > 0;
+    };
+    ImVec2 planet_min, planet_max;
+    expect(render_planet_inspector(ImVec2(-1000.0f, -1000.0f), false, &planet_min, &planet_max),
+           "planet surface and biome inspector renders widgets");
+    const ImVec2 planet_target(planet_min.x + (planet_max.x - planet_min.x) * 0.25f,
+                               (planet_min.y + planet_max.y) * 0.5f);
+    render_planet_inspector(planet_target, false, nullptr, nullptr);
+    render_planet_inspector(planet_target, true, nullptr, nullptr);
+    render_planet_inspector(ImVec2(planet_target.x + 60.0f, planet_target.y), true,
+                            nullptr, nullptr);
+    render_planet_inspector(ImVec2(planet_target.x + 60.0f, planet_target.y), false,
+                            nullptr, nullptr);
+    expect(planet.settings.biome.highlandNoiseInfluence != originalBiomeNoise,
+           "dragging planet inspector biome slider updates highland influence");
+    std::string planetValidationError;
+    expect(planet.Validate(&planetValidationError),
+           "planet inspector produced invalid settings: " + planetValidationError);
 
     ImGui::DestroyContext();
     expect(ImGui::GetCurrentContext() == nullptr, "headless inspector ImGui context destroyed");
