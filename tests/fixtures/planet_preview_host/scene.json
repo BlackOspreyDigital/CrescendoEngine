@@ -1,0 +1,17 @@
+{
+    "SceneName": "Planet Preview Fixture",
+    "Entities": [
+        {
+            "TargetName": "Sky",
+            "ClassName": "env_sky",
+            "Material": {"Albedo": [0.20, 0.26, 0.34]},
+            "Volume": {"AttColor": [0.18, 0.20, 0.22]}
+        },
+        {
+            "TargetName": "Sun",
+            "ClassName": "light_directional",
+            "Material": {"Albedo": [1.0, 0.96, 0.88], "Emission": 3.0},
+            "Transform": {"Position": [0.0, 0.0, 0.0], "Rotation": [50.0, 65.0, 0.0], "Scale": [1.0, 1.0, 1.0]}
+        }
+    ]
+}

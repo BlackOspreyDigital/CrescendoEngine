@@ -141,6 +141,16 @@ bool ReadSettings(const Json& root, Grove::VegetationSettings& settings, std::st
     count = cull.maxShadowInstances;
     if (!ReadUnsigned(root, "MaxShadowInstances", count, false, error, path)) return false;
     cull.maxShadowInstances = count;
+    count = cull.maxVisibleInstancesPerRegion;
+    if (!ReadUnsigned(root, "MaxVisibleInstancesPerRegion", count, false, error, path)) return false;
+    if (count > Grove::MaxGroveInstances)
+        return Fail(&error, path + ".MaxVisibleInstancesPerRegion exceeds the Grove instance limit");
+    cull.maxVisibleInstancesPerRegion = count;
+    count = cull.maxShadowInstancesPerRegion;
+    if (!ReadUnsigned(root, "MaxShadowInstancesPerRegion", count, false, error, path)) return false;
+    if (count > Grove::MaxGroveInstances)
+        return Fail(&error, path + ".MaxShadowInstancesPerRegion exceeds the Grove instance limit");
+    cull.maxShadowInstancesPerRegion = count;
     if (const auto cast = root.find("CastShadows"); cast != root.end()) {
         if (!cast->is_boolean()) return Fail(&error, path + ".CastShadows must be boolean");
         cull.castShadows = cast->get<bool>();
@@ -267,8 +277,12 @@ bool ReadSettings(const Json& root, Grove::VegetationSettings& settings, std::st
             !ReadUnsigned64(*residentNode, "MaxResidentBytes", resident.maxResidentBytes, false, error,
                             residentPath))
             return false;
+        if (!ReadUnsigned(*residentNode, "MaxResidentInstancesPerRegion",
+                resident.maxResidentInstancesPerRegion, false, error, residentPath))
+            return false;
         if (resident.maxResidentInstances == 0 || resident.maxResidentInstances > Grove::MaxGroveInstances ||
-            resident.maxResidentBytes == 0 || resident.maxResidentBytes > (1ULL << 30))
+            resident.maxResidentBytes == 0 || resident.maxResidentBytes > (1ULL << 30) ||
+            resident.maxResidentInstancesPerRegion > Grove::MaxGroveInstances)
             return Fail(&error, residentPath + " has invalid resident instance budgets");
         settings.gpuResident = resident;
     }
@@ -419,6 +433,20 @@ bool LoadOrValidate(const Json& sceneJson, const std::string* candidateRoot, Gro
                 if (!IsFiniteNumber(*phase)) return Fail(outError, path + ".WindPhase must be finite");
                 placement.windPhase = static_cast<float>(phase->get<double>());
             }
+            if (const auto upIt = item.find("Up"); upIt != item.end()) {
+                if (!upIt->is_array() || upIt->size() != 3 ||
+                    !IsFiniteNumber((*upIt)[0]) || !IsFiniteNumber((*upIt)[1]) ||
+                    !IsFiniteNumber((*upIt)[2]))
+                    return Fail(outError, path + ".Up must contain 3 finite numbers");
+                placement.up = glm::vec3((*upIt)[0].get<float>(), (*upIt)[1].get<float>(),
+                    (*upIt)[2].get<float>());
+                if (glm::length(placement.up) <= 1e-6f)
+                    return Fail(outError, path + ".Up must be non-zero");
+            }
+            if (!ReadUnsigned64(item, "PlanetId", placement.planetId, false, error, path))
+                return Fail(outError, error);
+            if (!ReadUnsigned64(item, "RegionId", placement.regionId, false, error, path))
+                return Fail(outError, error);
             if (!validateOnly && !target->AddPlacement(std::move(placement), &error))
                 return Fail(outError, path + ": " + error);
         }
@@ -588,6 +616,8 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
     result["HysteresisMeters"] = vegetation.settings.cull.hysteresisMeters;
     result["MaxVisibleInstances"] = vegetation.settings.cull.maxVisibleInstances;
     result["MaxShadowInstances"] = vegetation.settings.cull.maxShadowInstances;
+    result["MaxVisibleInstancesPerRegion"] = vegetation.settings.cull.maxVisibleInstancesPerRegion;
+    result["MaxShadowInstancesPerRegion"] = vegetation.settings.cull.maxShadowInstancesPerRegion;
     result["CastShadows"] = vegetation.settings.cull.castShadows;
     result["Collision"] = vegetation.settings.enableCollision;
     result["CrossfadeMeters"] = vegetation.settings.cull.crossfadeMeters;
@@ -612,6 +642,7 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
         {"Enabled", resident.enabled},
         {"MaxResidentInstances", resident.maxResidentInstances},
         {"MaxResidentBytes", resident.maxResidentBytes},
+        {"MaxResidentInstancesPerRegion", resident.maxResidentInstancesPerRegion},
         {"GPUDrivenSelection", resident.gpuDrivenSelection}
     };
     const auto& wind = vegetation.settings.wind;
@@ -652,6 +683,10 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
         item["Scale"] = placement.scale;
         item["Tint"] = {placement.tint.r, placement.tint.g, placement.tint.b, placement.tint.a};
         item["WindPhase"] = placement.windPhase;
+        if (placement.up != glm::vec3(0.0f, 0.0f, 1.0f))
+            item["Up"] = {placement.up.x, placement.up.y, placement.up.z};
+        if (placement.planetId != 0) item["PlanetId"] = placement.planetId;
+        if (placement.regionId != 0) item["RegionId"] = placement.regionId;
         placements.push_back(std::move(item));
     }
     const auto& recipes = vegetation.ScatterRecipes();

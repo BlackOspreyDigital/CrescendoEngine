@@ -54,6 +54,23 @@ namespace {
         return ImGui::ColorConvertFloat4ToU32(color);
     }
 
+    void UpdatePlanetDiagnostics(Crescendo::Voxel::VoxelPlanetComponent& planet,
+                                 const Crescendo::Voxel::ChunkMesh& mesh) {
+        planet.diagnostics.generatorVersion = mesh.generatorVersion;
+        planet.diagnostics.rings = mesh.rings;
+        planet.diagnostics.sectors = mesh.sectors;
+        planet.diagnostics.gridResolution = mesh.gridResolution;
+        planet.diagnostics.seed = mesh.seed;
+        planet.diagnostics.evaluatedCells = mesh.evaluatedCells;
+        planet.diagnostics.chunkCount = mesh.chunkCount;
+        planet.diagnostics.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
+        planet.diagnostics.indexCount = static_cast<uint32_t>(mesh.indices.size());
+        planet.diagnostics.triangleCount = mesh.triangleCount;
+        planet.diagnostics.skippedDegenerateTriangles = mesh.skippedDegenerateTriangles;
+        planet.diagnostics.normalFallbacks = mesh.normalFallbacks;
+        planet.diagnostics.nonFiniteNormals = mesh.nonFiniteNormals;
+    }
+
     const char* HierarchyLabel(const CBaseEntity& entity) {
         if (!entity.targetName.empty()) return entity.targetName.c_str();
         if (entity.className == "prop_submesh") return "Mesh surface";
@@ -789,15 +806,23 @@ namespace {
                 planetComp->settings.radius = 25000.0f;
                 planetComp->settings.amplitude = 1500.0f;
                 planetComp->settings.frequency = 0.00005f;
+                planetComp->settings.seed = 0;
+                planetComp->settings.revision = 0;
+                planetComp->previewResolution = 64;
 
-                Crescendo::Voxel::ChunkMesh planetMesh = Crescendo::Voxel::VoxelGenerator::GeneratePlanetMesh(planetComp->settings, 64);
+                Crescendo::Voxel::ChunkMesh planetMesh =
+                    Crescendo::Voxel::VoxelGenerator::GeneratePlanetMesh(planetComp->settings, planetComp->previewResolution);
+                UpdatePlanetDiagnostics(*planetComp, planetMesh);
                 int modelIdx = sceneManager->GetRenderer()->acquireMesh("PROCEDURAL", "VoxelPlanet", planetMesh.vertices, planetMesh.indices);
                 planet->modelIndex = modelIdx;
 
                 float safeDistance = planetComp->settings.radius + 5000.0f;
                 planet->origin = camera.Position + glm::dvec3(camera.Front * safeDistance);
-                planet->albedoColor = glm::vec3(0.3f, 0.85f, 0.4f);
-                planet->emission = 0.2f;
+                planet->albedoColor = glm::vec3(0.36f, 0.38f, 0.34f);
+                planet->roughness = 0.92f;
+                planet->metallic = 0.0f;
+                planet->emission = 0.0f;
+                scene->RefreshCaches();
                 selectedObjectIndex = scene->entities.size() - 1;
             }
 
@@ -1266,6 +1291,36 @@ namespace {
         if (engineState == EngineState::Editor && showGroveSurfaceOverlay && scene &&
             viewportSize.x > 0.0f && viewportSize.y > 0.0f) {
             DrawGroveSurfaceEligibilityOverlay(*scene, camera, viewportPos, viewportSize);
+        }
+        if (engineState == EngineState::Editor && showPlanetDiagnosticsOverlay && scene &&
+            selectedObjectIndex >= 0 &&
+            selectedObjectIndex < static_cast<int>(scene->entities.size())) {
+            if (CBaseEntity* selected = scene->entities[static_cast<size_t>(selectedObjectIndex)]) {
+                if (const auto* planet = selected->GetComponent<Crescendo::Voxel::VoxelPlanetComponent>()) {
+                    ImDrawList* overlayDraw = ImGui::GetWindowDrawList();
+                    const ImVec2 origin(viewportPos.x + 16.0f, viewportPos.y + 16.0f);
+                    const ImU32 textColor = ImGui::GetColorU32(ImGuiCol_Text);
+                    const auto& diagnostics = planet->diagnostics;
+                    char firstLine[192];
+                    char secondLine[192];
+                    std::snprintf(firstLine, sizeof(firstLine),
+                        "Planet preview  seed=%llu  gen=v%d  res=%d  grid=%d  cells=%u",
+                        static_cast<unsigned long long>(planet->settings.seed),
+                        diagnostics.generatorVersion,
+                        planet->previewResolution,
+                        diagnostics.gridResolution,
+                        diagnostics.evaluatedCells);
+                    std::snprintf(secondLine, sizeof(secondLine),
+                        "verts=%u  tris=%u  skipped=%u  fallbacks=%u  badNormals=%u",
+                        diagnostics.vertexCount,
+                        diagnostics.triangleCount,
+                        diagnostics.skippedDegenerateTriangles,
+                        diagnostics.normalFallbacks,
+                        diagnostics.nonFiniteNormals);
+                    overlayDraw->AddText(origin, textColor, firstLine);
+                    overlayDraw->AddText(ImVec2(origin.x, origin.y + 18.0f), textColor, secondLine);
+                }
+            }
         }
         if (session && engineState != EngineState::Editor)
             session->DrawViewportOverlay(position, size, *ImGui::GetWindowDrawList());
@@ -1752,6 +1807,35 @@ namespace {
                         ImGui::DragFloat("Radius", &planet->settings.radius, 100.0f, 100.0f, 1000000.0f);
                         ImGui::DragFloat("Amplitude", &planet->settings.amplitude, 10.0f, 0.0f, 10000.0f);
                         ImGui::SliderInt("Octaves", &planet->settings.octaves, 1, 8);
+                        ImGui::InputScalar("Seed", ImGuiDataType_U64, &planet->settings.seed);
+                        ImGui::SliderInt("Preview Resolution", &planet->previewResolution, 16, 128);
+                        if (ImGui::Button("Regenerate Preview")) {
+                            if (auto* rendererRef = sceneManager ? sceneManager->GetRenderer() : nullptr;
+                                rendererRef && ent->modelIndex >= 0) {
+                                Crescendo::Voxel::ChunkMesh planetMesh =
+                                    Crescendo::Voxel::VoxelGenerator::GeneratePlanetMesh(
+                                        planet->settings, planet->previewResolution);
+                                UpdatePlanetDiagnostics(*planet, planetMesh);
+                                planet->settings.revision++;
+                                ent->modelIndex = rendererRef->setProceduralMesh(
+                                    ent->modelIndex, planetMesh.vertices, planetMesh.indices);
+                            }
+                        }
+                        ImGui::TextDisabled("Id %llu  Revision %llu",
+                            static_cast<unsigned long long>(planet->settings.id),
+                            static_cast<unsigned long long>(planet->settings.revision));
+                        ImGui::TextDisabled("Generator v%d  Seed %llu  grid=%d  cells=%u",
+                            planet->diagnostics.generatorVersion,
+                            static_cast<unsigned long long>(planet->settings.seed),
+                            planet->diagnostics.gridResolution,
+                            planet->diagnostics.evaluatedCells);
+                        ImGui::TextDisabled("Mesh: %u verts, %u tris, %u skipped degenerate, %u fallbacks, %u bad normals",
+                            planet->diagnostics.vertexCount,
+                            planet->diagnostics.triangleCount,
+                            planet->diagnostics.skippedDegenerateTriangles,
+                            planet->diagnostics.normalFallbacks,
+                            planet->diagnostics.nonFiniteNormals);
+                        ImGui::Checkbox("Planet Diagnostics Overlay", &showPlanetDiagnosticsOverlay);
 
                         ImGui::Spacing();
                         ImGui::Separator();

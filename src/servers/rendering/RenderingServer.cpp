@@ -62,6 +62,7 @@ namespace Crescendo {
         constexpr uint32_t CLOUD_ATLAS_MIPS = 5;
         constexpr unsigned PAINTED_TERRAIN = 256u; // Matches material.frag.
         constexpr unsigned WEATHER_GROUND = 512u;
+        constexpr unsigned PLANET_SURFACE = 1024u; // Matches material_surface.glsl.
         constexpr VkPipelineStageFlags DEPTH_TEST_STAGES =
             VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
         constexpr VkAccessFlags DEPTH_TEST_ACCESS =
@@ -1869,6 +1870,83 @@ namespace Crescendo {
         return meshID;
     }
 
+
+    uint64_t RenderingServer::acquirePlanetChunkMesh(const PlanetChunkKey& key, uint64_t revision,
+                                                     const std::vector<Vertex>& vertices,
+                                                     const std::vector<uint32_t>& indices) {
+        if (vertices.empty() || indices.empty()) return 0;
+        glm::dvec3 minimum(vertices.front().pos);
+        glm::dvec3 maximum = minimum;
+        for (const Vertex& vertex : vertices) {
+            const glm::dvec3 position(vertex.pos);
+            minimum = glm::min(minimum, position);
+            maximum = glm::max(maximum, position);
+        }
+        const glm::dvec3 localCenter = (minimum + maximum) * 0.5;
+        std::vector<Vertex> localVertices = vertices;
+        float localRadius = 0.0f;
+        for (Vertex& vertex : localVertices) {
+            const glm::dvec3 relative = glm::dvec3(vertex.pos) - localCenter;
+            localRadius = std::max(localRadius, static_cast<float>(glm::length(relative)));
+            vertex.pos = glm::vec3(relative);
+        }
+        const int meshID = setProceduralMesh(-1, localVertices, indices);
+        if (meshID < 0) return 0;
+        // Zero is reserved for "no handle"; procedural mesh IDs start at zero.
+        const uint64_t handle = static_cast<uint64_t>(meshID) + 1;
+        PlanetChunkRenderEntry entry;
+        entry.key = key;
+        entry.revision = revision;
+        entry.handle = handle;
+        entry.meshId = meshID;
+        entry.localCenter = localCenter;
+        entry.localRadius = localRadius;
+        entry.bytes = static_cast<uint64_t>(localVertices.size()) * sizeof(Vertex) +
+            static_cast<uint64_t>(indices.size()) * sizeof(uint32_t);
+        planetChunkResources[handle] = std::move(entry);
+        return handle;
+    }
+
+    void RenderingServer::destroyPlanetChunkMeshSlot(int meshID) {
+        if (meshID < 0 || static_cast<size_t>(meshID) >= meshes.size()) return;
+        std::lock_guard<std::mutex> lock(queueMutex);
+        meshes[meshID] = MeshResource{};
+        if (static_cast<size_t>(freeProceduralMeshCount) >= freeProceduralMeshSlots.size())
+            freeProceduralMeshSlots.emplace_back();
+        freeProceduralMeshSlots[freeProceduralMeshCount++] = meshID;
+    }
+
+    void RenderingServer::collectRetiredPlanetChunkMeshes() {
+        const auto end = std::remove_if(planetChunkRetirements.begin(), planetChunkRetirements.end(),
+            [&](const PlanetChunkRetirement& retirement) {
+                if (retirement.afterSerial > completedSubmitSerial) return false;
+                destroyPlanetChunkMeshSlot(retirement.meshId);
+                return true;
+            });
+        planetChunkRetirements.erase(end, planetChunkRetirements.end());
+    }
+
+    void RenderingServer::releasePlanetChunkMesh(uint64_t handle) {
+        if (handle == 0) return;
+        const auto entry = planetChunkResources.find(handle);
+        if (entry == planetChunkResources.end()) return;
+        const int meshID = entry->second.meshId;
+        planetChunkResources.erase(entry);
+        if (meshID < 0) return;
+        if (lastSubmitSerial <= completedSubmitSerial) {
+            destroyPlanetChunkMeshSlot(meshID);
+        } else {
+            // Keep the GPU mesh alive until the last submitted frame serial
+            // that could reference it has completed. Avoid device-wide idle
+            // waits in the streaming/render-thread path.
+            planetChunkRetirements.push_back({meshID, lastSubmitSerial});
+        }
+    }
+
+    void RenderingServer::setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) {
+        if (id == InvalidPlanetId) return;
+        planetFrameOverrides[id] = {frame, radius};
+    }
 
     int RenderingServer::boundBaseColorTexture(const CBaseEntity& material) const {
         if (material.textureID > 0 || material.materialTextureSource) return material.textureID;
@@ -5307,6 +5385,8 @@ namespace Crescendo {
     void RenderingServer::render(Scene* scene, SceneManager*, EngineState& engineState, const ProjectFrame& projectFrame) {
         billboardStats = {};
         groveStats = {};
+        planetStats = {};
+        planetStats.enabled = !planetChunkResources.empty();
         if (!scene || !mainRenderView.enabled || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return;
         const auto completeFrameStart = std::chrono::steady_clock::now();
         for (auto* ent : scene->entities) {
@@ -5351,6 +5431,7 @@ namespace Crescendo {
             completedSubmitSerial = previousSubmit;
             collectRetiredProjectResources();
         }
+        collectRetiredPlanetChunkMeshes();
         if (previousSubmit > 0 && currentFrame < frameResources.groveHiZCounterBuffersMapped.size() &&
             frameResources.groveHiZCounterBuffersMapped[currentFrame] != nullptr &&
             currentFrame < frameResources.groveHiZCounterBuffers.size()) {
@@ -5471,6 +5552,60 @@ namespace Crescendo {
         std::vector<CBaseEntity*> opaqueList;
         projectOpaqueDraws.clear();
         std::vector<std::pair<double, CBaseEntity*>> transparentList;
+
+        struct PlanetFrameInfo {
+            PlanetReferenceFrame frame;
+            float radius = 0.0f;
+            float baseRadius = 0.0f;
+            float amplitude = 0.0f;
+            PlanetSurfaceAppearance appearance;
+            glm::vec3 atmosphereColor{0.0f};
+            float seedPhase = 0.0f;
+            CBaseEntity* materialEntity = nullptr;
+        };
+        struct PlanetChunkStaged {
+            const PlanetChunkRenderEntry* entry = nullptr;
+            uint32_t dataSlot = 0;
+            glm::dvec3 worldCenter{0.0};
+            glm::vec3 renderCenter{0.0f};
+            float renderRadius = 0.0f;
+            glm::dvec3 planetCenter{0.0};
+            double planetRadius = 0.0;
+        };
+        std::map<PlanetId, PlanetFrameInfo> planetFrames;
+        for (const auto& [id, override] : planetFrameOverrides) {
+            PlanetFrameInfo info;
+            info.frame = override.frame;
+            info.radius = std::max(override.radius, 0.0f);
+            info.baseRadius = info.radius;
+            info.atmosphereColor = glm::vec3(0.015f, 0.035f, 0.075f) * 15.0f;
+            planetFrames[id] = info;
+        }
+        for (auto* ent : scene->entities) {
+            if (!ent) continue;
+            if (const auto* planet = ent->GetComponent<Crescendo::Voxel::VoxelPlanetComponent>()) {
+                if (planet->settings.id == InvalidPlanetId) continue;
+                PlanetFrameInfo& info = planetFrames[planet->settings.id];
+                info.frame = PlanetReferenceFrame::FromEntity(*ent);
+                info.baseRadius = std::max(planet->settings.radius, 0.0f);
+                info.amplitude = std::max(planet->settings.amplitude, 0.0f);
+                info.radius = info.baseRadius + info.amplitude +
+                    std::max(0.0f, planet->settings.caveAmplitude);
+                info.appearance = planet->appearance;
+                info.atmosphereColor = planet->rayleigh * std::max(0.0f, planet->atmosphereIntensity);
+                const double seed = static_cast<double>(planet->settings.seed % 1000003ULL);
+                info.seedPhase = static_cast<float>(std::fmod(seed * 0.6180339887498949, 1.0));
+                info.materialEntity = ent;
+            }
+        }
+        std::vector<PlanetChunkStaged> planetStagedChunks;
+        std::vector<PlanetChunkStaged> planetVisibleChunks;
+        planetStats.residentChunks = static_cast<uint32_t>(planetChunkResources.size());
+        planetStats.residentBytes = 0;
+        for (const auto& [handle, entry] : planetChunkResources) {
+            (void)handle;
+            planetStats.residentBytes += entry.bytes;
+        }
 
         const auto collectEntity = [&](CBaseEntity* ent) {
             if (!ent) return;
@@ -5605,6 +5740,56 @@ namespace Crescendo {
             roadEmitters.erase(end, roadEmitters.end());
         }
         for (const auto& emitter : roadEmitters) collectEntity(emitter.second);
+
+        // Stage resident planet chunks as ordinary scene-material draws with
+        // chunk-local vertices and camera-relative transforms.
+        for (const auto& [handle, entry] : planetChunkResources) {
+            (void)handle;
+            const auto frameIt = planetFrames.find(entry.key.planetId);
+            if (frameIt == planetFrames.end()) {
+                ++planetStats.skippedNoFrame;
+                continue;
+            }
+            if (entityCount >= static_cast<int>(MAX_ENTITIES)) break;
+            const PlanetFrameInfo& info = frameIt->second;
+            const glm::dvec3 worldCenter = info.frame.ToWorld(entry.localCenter);
+            const double maxScale = std::max({std::abs(info.frame.scale.x),
+                std::abs(info.frame.scale.y), std::abs(info.frame.scale.z)});
+            PlanetChunkStaged staged;
+            staged.entry = &entry;
+            staged.worldCenter = worldCenter;
+            staged.renderCenter = glm::vec3(worldCenter - cameraWorldPos);
+            staged.renderRadius = entry.localRadius * static_cast<float>(maxScale);
+            staged.planetCenter = info.frame.origin;
+            staged.planetRadius = info.radius;
+
+            EntityData data{};
+            if (info.materialEntity) {
+                packMaterialData(data, *info.materialEntity);
+            } else {
+                data.pbrParams = glm::vec4(info.appearance.roughness, 0.0f, 0.0f, 0.0f);
+                data.alphaParams = glm::vec4(1.0f,
+                    static_cast<float>(CBaseEntity::AlphaMode::Opaque), 0.5f, 0.0f);
+            }
+            data.albedoTint = glm::vec4(info.appearance.lowlandColor, data.albedoTint.w);
+            data.pbrParams.x = info.appearance.roughness;
+            data.pbrParams.y = 0.0f;
+            data.volumeColor = glm::vec4(info.atmosphereColor, data.volumeColor.w);
+            data.pos = glm::vec4(staged.renderCenter, 1.0f);
+            data.rot = glm::vec4(glm::eulerAngles(info.frame.orientation), data.rot.w);
+            data.scale = glm::vec4(glm::vec3(info.frame.scale), 1.0f);
+            data.sphereBounds = glm::vec4(info.amplitude, info.appearance.detailStrength,
+                info.appearance.atmosphereRimStrength, info.baseRadius);
+            data.planetCenter = glm::vec4(glm::vec3(info.frame.origin - cameraWorldPos), info.seedPhase);
+            data.planetLocal = glm::vec4(entry.localCenter, 0.0);
+            data.planetRockColor = glm::vec4(info.appearance.rockColor, 0.0f);
+            data.planetHighColor = glm::vec4(info.appearance.highlandColor, 0.0f);
+            data.alphaParams.w = static_cast<float>(
+                static_cast<unsigned>(data.alphaParams.w) | PLANET_SURFACE);
+            staged.dataSlot = static_cast<uint32_t>(entityCount);
+            gpuData[entityCount++] = data;
+            planetStagedChunks.push_back(staged);
+        }
 
         // ---------------------------------------------------------
         // RENDER COMMANDS
@@ -5771,10 +5956,11 @@ namespace Crescendo {
 
         calculateCascades(camera, aspectRatio, globalData);
 
-        // Camera-relative frustum shared by foliage and cloud sprites (reversed Z).
+        // Camera-relative frustum shared by foliage, clouds and planet chunks (reversed Z).
         const bool hasFoliage = !scene->foliageBatches.empty() && !frameResources.foliageStorageBuffersMapped.empty();
+        const bool hasPlanetChunks = !planetStagedChunks.empty();
         std::array<glm::vec4, 6> frustumPlanes{};
-        if (proceduralClouds || hasFoliage) {
+        if (proceduralClouds || hasFoliage || hasPlanetChunks) {
             glm::vec4 row0(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
             glm::vec4 row1(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
             glm::vec4 row2(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
@@ -5791,6 +5977,22 @@ namespace Crescendo {
                 const float len = glm::length(glm::vec3(plane));
                 if (len > 1e-6f) plane /= len;
             }
+        }
+
+        if (hasPlanetChunks) {
+            for (const PlanetChunkStaged& chunk : planetStagedChunks) {
+                if (!PlanetChunkSphereInFrustum(frustumPlanes, chunk.renderCenter, chunk.renderRadius)) {
+                    ++planetStats.frustumCulled;
+                    continue;
+                }
+                if (!PlanetChunkVisibleAboveHorizon(cameraWorldPos, chunk.planetCenter, chunk.planetRadius,
+                        chunk.worldCenter, static_cast<double>(chunk.renderRadius))) {
+                    ++planetStats.horizonCulled;
+                    continue;
+                }
+                planetVisibleChunks.push_back(chunk);
+            }
+            planetStats.visibleChunks = static_cast<uint32_t>(planetVisibleChunks.size());
         }
 
         const uint32_t cloudCount = cloudField.Update(proceduralClouds, environment.skyCloudType,
@@ -5931,6 +6133,7 @@ namespace Crescendo {
             bool gpuDrivenActive = false;
             bool gpuDrivenFallback = false;
             uint32_t gpuDrivenBatchCount = 0;
+            uint32_t gpuDrivenRegionBudgetDrops = 0;
             const bool gpuDrivenRequested = groveResidentRequested &&
                 vegetation.settings.gpuResident.gpuDrivenSelection;
             if (gpuDrivenRequested) {
@@ -5952,8 +6155,39 @@ namespace Crescendo {
                 const auto& bounds = vegetation.PlacementBounds();
                 if (eligible && bounds.size() != placements.size()) eligible = false;
                 uint64_t requiredOutputCapacity = 0;
+                const uint32_t residentRegionLimit =
+                    vegetation.settings.gpuResident.maxResidentInstancesPerRegion;
+                std::vector<bool> regionRejected(placements.size(), false);
+                if (eligible && !placements.empty() && residentRegionLimit > 0) {
+                    std::map<uint64_t, std::vector<std::pair<double, uint32_t>>> byRegion;
+                    for (std::size_t i = 0; i < placements.size(); ++i) {
+                        const auto& placement = placements[i];
+                        if (placement.regionId == 0) continue;
+                        const std::size_t speciesIndex = vegetation.FindSpeciesIndex(placement.species);
+                        if (speciesIndex >= speciesList.size()) continue;
+                        const auto* gpu = groveSpeciesGPU[speciesIndex];
+                        if (!gpu || placement.variant >= gpu->variants.size()) continue;
+                        if (gpu->variants[placement.variant].lods.empty()) continue;
+                        const glm::dvec3 center = (bounds[i].min + bounds[i].max) * 0.5;
+                        byRegion[placement.regionId].push_back(
+                            {glm::length(center - cameraWorldPos), static_cast<uint32_t>(i)});
+                    }
+                    for (auto& [region, entries] : byRegion) {
+                        (void)region;
+                        if (entries.size() <= residentRegionLimit) continue;
+                        std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) {
+                            if (a.first != b.first) return a.first < b.first;
+                            return a.second < b.second;
+                        });
+                        for (std::size_t i = residentRegionLimit; i < entries.size(); ++i) {
+                            regionRejected[entries[i].second] = true;
+                            ++gpuDrivenRegionBudgetDrops;
+                        }
+                    }
+                }
                 if (eligible && !placements.empty()) {
                     for (std::size_t i = 0; i < placements.size(); ++i) {
+                        if (regionRejected[i]) continue;
                         const auto& placement = placements[i];
                         const std::size_t speciesIndex = vegetation.FindSpeciesIndex(placement.species);
                         if (speciesIndex >= speciesList.size()) continue;
@@ -6053,6 +6287,7 @@ namespace Crescendo {
             if (gpuDrivenActive) {
                 groveStats.culling.placements = static_cast<uint32_t>(vegetation.Placements().size());
                 groveStats.culling.candidates = static_cast<uint32_t>(gpuDrivenPlacements.size());
+                groveStats.culling.regionBudgetDroppedResident = gpuDrivenRegionBudgetDrops;
             } else {
                 groveStats.culling = selection.stats;
             }
@@ -6302,10 +6537,7 @@ namespace Crescendo {
                     outOutputFirst = outputCursor;
                     for (const auto* upload : valid) {
                         const auto& placement = placements[upload->placement];
-                        const glm::dmat4 local = glm::translate(glm::dmat4(1.0), placement.position - cameraWorldPos) *
-                            glm::rotate(glm::dmat4(1.0), glm::radians(static_cast<double>(placement.yawDegrees)),
-                                        glm::dvec3(0.0, 0.0, 1.0)) *
-                            glm::scale(glm::dmat4(1.0), glm::dvec3(placement.scale));
+                        const glm::dmat4 local = Grove::PlacementModelMatrix(placement, cameraWorldPos);
                         glm::vec4 tint = placement.tint;
                         tint.a = upload->fade;
                         legacyTarget[legacyCursor++] = {glm::mat4(local), tint,
@@ -6359,10 +6591,7 @@ namespace Crescendo {
                     for (const uint32_t index : impostorPlacements[i]) {
                         if (index >= vegetation.Placements().size() || impostorCursor >= MAX_GROVE_INSTANCES) continue;
                         const auto& placement = vegetation.Placements()[index];
-                        const glm::dmat4 local = glm::translate(glm::dmat4(1.0), placement.position - cameraWorldPos) *
-                            glm::rotate(glm::dmat4(1.0), glm::radians(static_cast<double>(placement.yawDegrees)),
-                                        glm::dvec3(0.0, 0.0, 1.0)) *
-                            glm::scale(glm::dmat4(1.0), glm::dvec3(placement.scale));
+                        const glm::dmat4 local = Grove::PlacementModelMatrix(placement, cameraWorldPos);
                         impostorGPU[impostorCursor++] = {
                             glm::mat4(local),
                             glm::vec4(static_cast<float>(metadata.columns), static_cast<float>(metadata.rows),
@@ -6780,6 +7009,27 @@ namespace Crescendo {
                 vkCmdPushConstants(commandBuffers[currentFrame], shadowPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPushConsts), &push);
                 vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
             }
+            if (!planetVisibleChunks.empty()) {
+                if (solidShadow != boundShadow) {
+                    vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, solidShadow);
+                    boundShadow = solidShadow;
+                }
+                for (const PlanetChunkStaged& chunk : planetVisibleChunks) {
+                    if (!chunk.entry || chunk.entry->meshId < 0 ||
+                        static_cast<size_t>(chunk.entry->meshId) >= meshes.size()) continue;
+                    const MeshResource& mesh = meshes[chunk.entry->meshId];
+                    if (mesh.vertexBuffer.handle == VK_NULL_HANDLE || mesh.indexCount == 0) continue;
+                    VkBuffer vBuffers[] = {mesh.vertexBuffer.handle};
+                    VkDeviceSize offsets[] = {0};
+                    vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, vBuffers, offsets);
+                    vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
+                    ShadowPushConsts push{lightMatrix, chunk.dataSlot};
+                    vkCmdPushConstants(commandBuffers[currentFrame], shadowPipelineLayout,
+                        VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPushConsts), &push);
+                    vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
+                    ++planetStats.shadowDraws;
+                }
+            }
 
             groveStamp(shadowTimingBase + 3u, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT);
             if (!groveDrawPlans.empty()) {
@@ -7048,6 +7298,29 @@ namespace Crescendo {
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
             for (auto* ent : opaqueList) drawEntity(ent);
+            if (!planetVisibleChunks.empty()) {
+                vkCmdSetCullMode(commandBuffers[currentFrame], VK_CULL_MODE_BACK_BIT);
+                vkCmdSetFrontFace(commandBuffers[currentFrame], VK_FRONT_FACE_COUNTER_CLOCKWISE);
+                vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, opaquePipeline);
+                vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS,
+                    pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
+                for (const PlanetChunkStaged& chunk : planetVisibleChunks) {
+                    if (!chunk.entry || chunk.entry->meshId < 0 ||
+                        static_cast<size_t>(chunk.entry->meshId) >= meshes.size()) continue;
+                    const MeshResource& mesh = meshes[chunk.entry->meshId];
+                    if (mesh.vertexBuffer.handle == VK_NULL_HANDLE || mesh.indexCount == 0) continue;
+                    VkBuffer vBuffers[] = {mesh.vertexBuffer.handle};
+                    VkDeviceSize offsets[] = {0};
+                    vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, vBuffers, offsets);
+                    vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
+                    PushConsts push{chunk.dataSlot};
+                    vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout,
+                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConsts), &push);
+                    vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
+                    ++planetStats.drawCalls;
+                    planetStats.submittedTriangles += mesh.indexCount / 3;
+                }
+            }
             groveStamp(groveColorTimingBase + 8u, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT);
             if (groveHiZActive) {
                 const VkCommandBuffer hizCmd = commandBuffers[currentFrame];
@@ -8921,6 +9194,10 @@ namespace Crescendo {
         groveCullState = {};
         groveCullScene = nullptr;
         groveStats = {};
+        planetChunkResources.clear();
+        planetFrameOverrides.clear();
+        planetChunkRetirements.clear();
+        planetStats = {};
         cache.meshes.clear();
         cache.externalMaterialTextures.clear();
         meshMap.clear();
@@ -9193,6 +9470,10 @@ namespace Crescendo {
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
                 vkDeviceWaitIdle(device);
+            planetChunkResources.clear();
+            planetFrameOverrides.clear();
+            planetChunkRetirements.clear();
+            planetStats = {};
             meshes.clear();
             freeProceduralMeshSlots.clear();
             freeProceduralMeshCount = 0;

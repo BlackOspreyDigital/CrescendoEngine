@@ -1,4 +1,5 @@
 #include "material_entity.glsl"
+#include "planet_surface.glsl"
 #include "scene_uniforms.glsl"
 #ifdef MATERIAL_STUDIO
 #include "material_studio.glsl"
@@ -13,6 +14,7 @@ const bool translucent = false;
 #else
 layout(constant_id = 0) const bool translucent = false;
 #endif
+const int surfacePlanet = 1024;
 
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec2 fragTexCoord;
@@ -23,6 +25,13 @@ layout(location = 5) in vec3 fragBitangent;
 layout(location = 6) in flat int inEntityIndex;
 layout(location = 7) in vec2 fragTexCoord1;
 layout(location = 8) in float fragAlpha;
+#ifndef MATERIAL_STUDIO
+#ifndef MATERIAL_GROVE
+#ifndef MATERIAL_GROVE_IMPOSTOR
+layout(location = 12) in vec3 fragPlanetLocal;
+#endif
+#endif
+#endif
 #ifdef MATERIAL_GROVE
 layout(location = 9) in float fragFade;
 #include "grove_dither.glsl"
@@ -803,6 +812,15 @@ void main() {
         roughness = dot(vec3(terrainBaseWeight, terrainWeights), vec3(roughness, 0.92, 0.82));
         s.metallic *= terrainBaseWeight;
     }
+#if !defined(MATERIAL_GROVE) && !defined(MATERIAL_GROVE_IMPOSTOR)
+    if ((uv1Mask & surfacePlanet) != 0) {
+        PlanetSurfaceSample planet = evaluatePlanetSurface(ent, fragPlanetLocal, fragPos, s.N,
+            s.albedo, roughness);
+        s.albedo = planet.albedo;
+        s.N = planet.normal;
+        roughness = planet.roughness;
+    }
+#endif
 #endif
     if (fastGlass) {
         float clarity = clamp(ent.volumeParams.x, 0.0, 1.0);
@@ -943,7 +961,8 @@ void main() {
         float shadow = CalculateShadow(fragPos, s.N, viewDepth);
 #endif
         if (ent.sphereBounds.w > 0.0) {
-            float planetShadow = analyticPlanetShadow(fragPos, ent.pos.xyz, ent.sphereBounds.w, L);
+            vec3 planetCenter = (uv1Mask & surfacePlanet) != 0 ? ent.planetCenter.xyz : ent.pos.xyz;
+            float planetShadow = analyticPlanetShadow(fragPos, planetCenter, ent.sphereBounds.w, L);
             shadow = min(shadow, planetShadow);
             float visibility = max(0.02, planetShadow);
             diffuseAmbient *= visibility;
@@ -1153,7 +1172,8 @@ void main() {
     if (ent.sphereBounds.w > 0.0) {
         float rim = pow(1.0 - NdotV, 3.0);
         float sunScatter = max(dot(s.N, normalize(global.sunDirection.xyz)), 0.0) * 0.5 + 0.5;
-        result += ent.volumeColor.rgb * rim * sunScatter;
+        float rimStrength = (uv1Mask & surfacePlanet) != 0 ? max(ent.sphereBounds.z, 0.0) : 1.0;
+        result += ent.volumeColor.rgb * rim * sunScatter * rimStrength;
     }
 #endif
     writeMaterial(result, s.N, roughness, coverage);

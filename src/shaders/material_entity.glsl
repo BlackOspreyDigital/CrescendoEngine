@@ -12,6 +12,10 @@ struct EntityData {
     vec4 alphaParams;
     vec4 volumeTextures;
     vec4 emissive;
+    vec4 planetCenter;   // xyz: planet center camera-relative; w: deterministic seed phase
+    vec4 planetLocal;    // xyz: chunk local center in planet-local space; w: planet amplitude
+    vec4 planetRockColor; // rgb: exposed rock palette; w reserved
+    vec4 planetHighColor; // rgb: highland/frost palette; w reserved
 };
 
 layout(std430, set = 0, binding = 2) readonly buffer ObjectBuffer {

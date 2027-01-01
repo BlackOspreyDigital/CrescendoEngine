@@ -1,0 +1,3 @@
+[Project]
+name = "Planet Preview"
+startup_scene = "scene.json"

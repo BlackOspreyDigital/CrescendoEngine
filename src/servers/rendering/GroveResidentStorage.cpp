@@ -337,6 +337,9 @@ uint64_t GroveResidentStorage::SignatureOf(const Grove::Placement& placement, fl
     HashBytes(hash, &placement.scale, sizeof(placement.scale));
     HashBytes(hash, &placement.tint, sizeof(placement.tint));
     HashBytes(hash, &placement.windPhase, sizeof(placement.windPhase));
+    HashBytes(hash, &placement.up, sizeof(placement.up));
+    HashBytes(hash, &placement.planetId, sizeof(placement.planetId));
+    HashBytes(hash, &placement.regionId, sizeof(placement.regionId));
     HashBytes(hash, &windStiffness, sizeof(windStiffness));
     HashBytes(hash, placement.species.data(), placement.species.size());
     HashBytes(hash, &placement.variant, sizeof(placement.variant));
@@ -357,11 +360,10 @@ GroveResidentGPUInstance GroveResidentStorage::BuildRecord(const Grove::Placemen
     const glm::dvec3 position = placement.position;
     const glm::dvec3 anchor = glm::floor(position / AnchorGridMeters) * AnchorGridMeters;
     const glm::dvec3 local = position - anchor;
-    const glm::mat4 localModel =
-        glm::translate(glm::mat4(1.0f), glm::vec3(local)) *
-        glm::rotate(glm::mat4(1.0f), glm::radians(static_cast<float>(placement.yawDegrees)),
-                    glm::vec3(0.0f, 0.0f, 1.0f)) *
-        glm::scale(glm::mat4(1.0f), glm::vec3(placement.scale));
+    const glm::mat4 localModel = glm::mat4(
+        glm::translate(glm::dmat4(1.0), local) *
+        glm::dmat4(Grove::PlacementOrientationBasis(placement)) *
+        glm::scale(glm::dmat4(1.0), glm::dvec3(placement.scale)));
     GroveResidentGPUInstance record;
     record.model = localModel;
     record.tint = glm::vec4(placement.tint.r, placement.tint.g, placement.tint.b, 1.0f);

@@ -26,7 +26,7 @@ inline constexpr std::size_t MaxGroveCells = 1'000'000;
 inline constexpr std::size_t MaxGroveShadowFrusta = 4;
 inline constexpr std::size_t MaxPlacementIdLength = 128;
 
-// World placement of one finite prepared variant. Yaw is degrees around +Z.
+// World placement of one finite prepared variant. Yaw is degrees around `up`.
 struct Placement {
     std::string id;
     std::string species; // Key returned by Vegetation::Species::path.
@@ -37,7 +37,15 @@ struct Placement {
     glm::vec4 tint{1.0f, 1.0f, 1.0f, 1.0f}; // rgb multiplies material/vertex color.
     std::string owner; // Empty for manual placements; scatter recipe ID for generated placements.
     float windPhase = 0.0f; // Additive phase offset in radians; renderer also uses a stable ID-derived phase.
+    glm::vec3 up{0.0f, 0.0f, 1.0f}; // Local +Z axis in world space; default preserves legacy Z-up behavior.
+    uint64_t planetId = 0;  // Stable planet identity for planetary placements; 0 for legacy placements.
+    uint64_t regionId = 0;  // Stable region/cell identity for streaming invalidation; 0 for legacy placements.
 };
+
+// Shared placement basis used by bounds and renderer instance construction.
+// Maps local +Z to placement.up and rotates the tangent basis by yaw around up.
+glm::dmat3 PlacementOrientationBasis(const Placement& placement);
+glm::dmat4 PlacementModelMatrix(const Placement& placement, glm::dvec3 cameraWorldPosition);
 
 struct ScatterSurfaceFilter {
     bool enabled = false;
@@ -151,6 +159,10 @@ struct CullSettings {
     double hysteresisMeters = 1.5;
     uint32_t maxVisibleInstances = 8192;
     uint32_t maxShadowInstances = 8192;
+    // Optional per-region (Placement::regionId != 0) budgets. Zero preserves
+    // the legacy global-only budget behavior.
+    uint32_t maxVisibleInstancesPerRegion = 0;
+    uint32_t maxShadowInstancesPerRegion = 0;
     bool castShadows = true;
     // Total width in meters of the dither crossfade band centered on each LOD boundary.
     // Zero keeps the Phase 2 hard tier switch.
@@ -220,6 +232,9 @@ struct GpuResidentSettings {
     // Logical budget for resident instance records. The renderer also caps the
     // backing allocation at Grove::MaxGroveInstances records.
     uint64_t maxResidentBytes = 8ULL * 1024ULL * 1024ULL;
+    // Optional per-region resident cap used by GPU-driven eligibility before
+    // output capacity is reserved. Zero preserves the legacy behavior.
+    uint32_t maxResidentInstancesPerRegion = 0;
     // Phase 11F opt-in GPU visibility/LOD selection. Resident placements are
     // classified and visibly compacted by compute; CPU selection remains the
     // fallback for scenes that exceed resident capacity/budgets or use impostors.
@@ -268,6 +283,10 @@ struct CullStats {
     uint32_t visibleCrossfade = 0;
     uint32_t shadowCrossfade = 0;
     uint32_t visibleImpostors = 0;
+    uint32_t regions = 0;
+    uint32_t regionBudgetDroppedVisible = 0;
+    uint32_t regionBudgetDroppedShadow = 0;
+    uint32_t regionBudgetDroppedResident = 0;
 };
 
 struct Selection {
@@ -404,6 +423,13 @@ public:
     bool AddPlacement(Placement placement, std::string* error = nullptr);
     bool AddPlacements(std::vector<Placement> placements, std::string* error = nullptr);
     bool RemovePlacement(std::string_view id, std::string* error = nullptr);
+    // Provider-owned generated placements (for example planetary scatter cells).
+    // They are preserved across RebuildScatter, excluded from manual placement
+    // serialization by their non-empty owner, and replaced atomically by id.
+    bool ReplaceProviderPlacements(std::string_view providerId, std::vector<Placement> placements,
+                                   std::string* error = nullptr);
+    bool RemoveProviderPlacements(std::string_view providerId, std::string* error = nullptr);
+    std::size_t ProviderPlacementCount(std::string_view providerId) const;
     bool UpdatePlacement(Placement placement, std::string* error = nullptr);
     bool RebuildCells(std::string* error = nullptr);
     bool SetWindSettings(WindSettings wind, std::string* error = nullptr);
@@ -458,6 +484,7 @@ private:
     WindSettings placementBoundsWind_{};
     std::vector<ScatterRecipe> scatterRecipes_;
     std::map<std::string, ScatterLayerCache> scatterLayers_;
+    std::map<std::string, std::vector<Placement>> providerPlacements_;
     std::shared_ptr<StreamingAsyncState> asyncStreaming_;
     ScatterStats lastScatterStats_{};
     StreamingStats lastStreamingStats_{};

@@ -1,0 +1,412 @@
+#include <crescendo/PlanetChunk.hpp>
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <tuple>
+
+namespace Crescendo {
+    namespace {
+        struct FaceBasis {
+            glm::dvec3 normal;
+            glm::dvec3 u;
+            glm::dvec3 v;
+        };
+
+        FaceBasis BasisFor(PlanetCubeFace face) {
+            switch (face) {
+                case PlanetCubeFace::PositiveX: return {{1, 0, 0}, {0, 0, -1}, {0, -1, 0}};
+                case PlanetCubeFace::NegativeX: return {{-1, 0, 0}, {0, 0, 1}, {0, -1, 0}};
+                case PlanetCubeFace::PositiveY: return {{0, 1, 0}, {1, 0, 0}, {0, 0, 1}};
+                case PlanetCubeFace::NegativeY: return {{0, -1, 0}, {1, 0, 0}, {0, 0, -1}};
+                case PlanetCubeFace::PositiveZ: return {{0, 0, 1}, {1, 0, 0}, {0, -1, 0}};
+                case PlanetCubeFace::NegativeZ: return {{0, 0, -1}, {-1, 0, 0}, {0, -1, 0}};
+            }
+            return {{1, 0, 0}, {0, 0, -1}, {0, -1, 0}};
+        }
+
+        glm::dvec3 FaceToCube(PlanetCubeFace face, double s, double t) {
+            const FaceBasis basis = BasisFor(face);
+            return basis.normal + basis.u * s + basis.v * t;
+        }
+
+        double Clamp(double value, double low, double high) {
+            return std::max(low, std::min(high, value));
+        }
+
+        bool AncestorOf(const PlanetChunkKey& ancestor, const PlanetChunkKey& key) {
+            if (ancestor.planetId != key.planetId || ancestor.face != key.face ||
+                ancestor.radialBand != key.radialBand || ancestor.level > key.level) {
+                return false;
+            }
+            const int shift = key.level - ancestor.level;
+            return ancestor.x == (key.x >> shift) && ancestor.y == (key.y >> shift);
+        }
+
+        uint64_t Mix(uint64_t hash, uint64_t value) {
+            hash ^= value + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+            return hash;
+        }
+    }
+
+    uint64_t PlanetChunkKey::Hash() const {
+        uint64_t hash = 1469598103934665603ull;
+        hash = Mix(hash, planetId);
+        hash = Mix(hash, static_cast<uint64_t>(face));
+        hash = Mix(hash, static_cast<uint64_t>(level));
+        hash = Mix(hash, static_cast<uint64_t>(x));
+        hash = Mix(hash, static_cast<uint64_t>(y));
+        hash = Mix(hash, static_cast<uint64_t>(radialBand));
+        return hash;
+    }
+
+    PlanetChunkHierarchy::PlanetChunkHierarchy(const PlanetDefinition& definition,
+                                               const PlanetChunkHierarchySettings& settings) {
+        definition_ = definition;
+        settings_ = settings;
+        settings_.cellsPerChunk = std::max(1, settings_.cellsPerChunk);
+        settings_.maxLevel = std::clamp(settings_.maxLevel, 0, 20);
+        settings_.radialBandCount = std::max(1, settings_.radialBandCount);
+        const double radius = std::max(0.001, static_cast<double>(definition_.radius));
+        const double amplitude = std::max(0.0, static_cast<double>(definition_.amplitude));
+        const double cave = std::max(0.0, static_cast<double>(definition_.caveAmplitude));
+        shellInner_ = std::max(0.0, radius - amplitude - cave);
+        shellOuter_ = radius + amplitude + std::max(0.0, std::max(1.0, radius * 0.001));
+    }
+
+    glm::dvec3 PlanetChunkHierarchy::FaceToDirection(PlanetCubeFace face, double s, double t) {
+        return glm::normalize(FaceToCube(face, s, t));
+    }
+
+    glm::dvec3 PlanetChunkHierarchy::FaceToDirectionUV(PlanetCubeFace face, double u, double v) {
+        return FaceToDirection(face, u * 2.0 - 1.0, v * 2.0 - 1.0);
+    }
+
+    bool PlanetChunkHierarchy::DirectionToFaceUV(glm::dvec3 direction, PlanetCubeFace& face,
+                                                 double& u, double& v) {
+        const double length = glm::length(direction);
+        if (!std::isfinite(length) || length <= 1e-12) return false;
+        const glm::dvec3 normalized = direction / length;
+        double bestDot = -std::numeric_limits<double>::infinity();
+        PlanetCubeFace bestFace = PlanetCubeFace::PositiveX;
+        for (int candidate = 0; candidate < PlanetCubeFaceCount; ++candidate) {
+            const auto candidateFace = static_cast<PlanetCubeFace>(candidate);
+            const double dot = glm::dot(normalized, BasisFor(candidateFace).normal);
+            if (dot > bestDot + 1e-12) {
+                bestDot = dot;
+                bestFace = candidateFace;
+            }
+        }
+        if (bestDot <= 1e-12) return false;
+        const FaceBasis basis = BasisFor(bestFace);
+        const double s = glm::dot(normalized, basis.u) / bestDot;
+        const double t = glm::dot(normalized, basis.v) / bestDot;
+        face = bestFace;
+        u = (Clamp(s, -1.0, 1.0) + 1.0) * 0.5;
+        v = (Clamp(t, -1.0, 1.0) + 1.0) * 0.5;
+        return true;
+    }
+
+    glm::dvec3 PlanetChunkHierarchy::FaceToLocal(PlanetCubeFace face, double s, double t,
+                                                  double radius) {
+        return FaceToDirection(face, s, t) * radius;
+    }
+
+    PlanetChunkKey PlanetChunkHierarchy::RootKey(PlanetCubeFace face, int radialBand) const {
+        return MakeKey(face, 0, 0, 0, radialBand);
+    }
+
+    PlanetChunkKey PlanetChunkHierarchy::MakeKey(PlanetCubeFace face, int level, int x, int y,
+                                                 int radialBand) const {
+        PlanetChunkKey key;
+        key.planetId = definition_.id;
+        key.face = face;
+        key.level = level;
+        key.x = x;
+        key.y = y;
+        key.radialBand = radialBand;
+        return key;
+    }
+
+    bool PlanetChunkHierarchy::IsValid(const PlanetChunkKey& key) const {
+        if (key.planetId != definition_.id) return false;
+        if (key.level < 0 || key.level > settings_.maxLevel) return false;
+        const int faceResolution = 1 << key.level;
+        if (key.x < 0 || key.y < 0 || key.x >= faceResolution || key.y >= faceResolution) return false;
+        if (key.radialBand < 0 || key.radialBand >= settings_.radialBandCount) return false;
+        const int faceIndex = static_cast<int>(key.face);
+        return faceIndex >= 0 && faceIndex < PlanetCubeFaceCount;
+    }
+
+    bool PlanetChunkHierarchy::HasParent(const PlanetChunkKey& key) const {
+        return IsValid(key) && key.level > 0;
+    }
+
+    PlanetChunkKey PlanetChunkHierarchy::Parent(const PlanetChunkKey& key) const {
+        if (!HasParent(key)) return {};
+        return MakeKey(key.face, key.level - 1, key.x >> 1, key.y >> 1, key.radialBand);
+    }
+
+    std::vector<PlanetChunkKey> PlanetChunkHierarchy::Children(const PlanetChunkKey& key) const {
+        std::vector<PlanetChunkKey> children;
+        if (!IsValid(key) || key.level >= settings_.maxLevel) return children;
+        children.reserve(4);
+        const int childLevel = key.level + 1;
+        children.push_back(MakeKey(key.face, childLevel, key.x * 2, key.y * 2, key.radialBand));
+        children.push_back(MakeKey(key.face, childLevel, key.x * 2 + 1, key.y * 2, key.radialBand));
+        children.push_back(MakeKey(key.face, childLevel, key.x * 2, key.y * 2 + 1, key.radialBand));
+        children.push_back(MakeKey(key.face, childLevel, key.x * 2 + 1, key.y * 2 + 1, key.radialBand));
+        return children;
+    }
+
+    std::vector<PlanetChunkKey> PlanetChunkHierarchy::Neighbors(const PlanetChunkKey& key) const {
+        std::vector<PlanetChunkKey> neighbors;
+        if (!IsValid(key)) return neighbors;
+        neighbors.reserve(4);
+        const int resolution = 1 << key.level;
+        const double s0 = 2.0 * static_cast<double>(key.x) / resolution - 1.0;
+        const double s1 = 2.0 * static_cast<double>(key.x + 1) / resolution - 1.0;
+        const double t0 = 2.0 * static_cast<double>(key.y) / resolution - 1.0;
+        const double t1 = 2.0 * static_cast<double>(key.y + 1) / resolution - 1.0;
+        const double sm = (s0 + s1) * 0.5;
+        const double tm = (t0 + t1) * 0.5;
+        const double epsilon = 1e-4;
+
+        const auto sameFaceOrCross = [&](double nudgedS, double nudgedT) -> PlanetChunkKey {
+            const glm::dvec3 cube = FaceToCube(key.face, nudgedS, nudgedT);
+            PlanetCubeFace adjacentFace = key.face;
+            double u = 0.5;
+            double v = 0.5;
+            if (!DirectionToFaceUV(cube, adjacentFace, u, v)) return {};
+            const int nx = std::clamp(static_cast<int>(std::floor(u * resolution)), 0, resolution - 1);
+            const int ny = std::clamp(static_cast<int>(std::floor(v * resolution)), 0, resolution - 1);
+            return MakeKey(adjacentFace, key.level, nx, ny, key.radialBand);
+        };
+
+        // Left (s = s0).
+        if (key.x > 0) neighbors.push_back(MakeKey(key.face, key.level, key.x - 1, key.y, key.radialBand));
+        else neighbors.push_back(sameFaceOrCross(s0 - epsilon, tm));
+        // Right (s = s1).
+        if (key.x + 1 < resolution) neighbors.push_back(MakeKey(key.face, key.level, key.x + 1, key.y, key.radialBand));
+        else neighbors.push_back(sameFaceOrCross(s1 + epsilon, tm));
+        // Bottom (t = t0).
+        if (key.y > 0) neighbors.push_back(MakeKey(key.face, key.level, key.x, key.y - 1, key.radialBand));
+        else neighbors.push_back(sameFaceOrCross(sm, t0 - epsilon));
+        // Top (t = t1).
+        if (key.y + 1 < resolution) neighbors.push_back(MakeKey(key.face, key.level, key.x, key.y + 1, key.radialBand));
+        else neighbors.push_back(sameFaceOrCross(sm, t1 + epsilon));
+        return neighbors;
+    }
+
+    glm::dvec3 PlanetChunkHierarchy::SampleLocal(const PlanetChunkKey& key, double u, double v,
+                                                  double radialFraction) const {
+        const int resolution = 1 << key.level;
+        const double s0 = 2.0 * static_cast<double>(key.x) / resolution - 1.0;
+        const double s1 = 2.0 * static_cast<double>(key.x + 1) / resolution - 1.0;
+        const double t0 = 2.0 * static_cast<double>(key.y) / resolution - 1.0;
+        const double t1 = 2.0 * static_cast<double>(key.y + 1) / resolution - 1.0;
+        const double s = s0 + (s1 - s0) * u;
+        const double t = t0 + (t1 - t0) * v;
+        const double bandStart = static_cast<double>(key.radialBand) / settings_.radialBandCount;
+        const double bandEnd = static_cast<double>(key.radialBand + 1) / settings_.radialBandCount;
+        const double r0 = shellInner_ + (shellOuter_ - shellInner_) * bandStart;
+        const double r1 = shellInner_ + (shellOuter_ - shellInner_) * bandEnd;
+        const double radius = r0 + (r1 - r0) * Clamp(radialFraction, 0.0, 1.0);
+        return FaceToDirection(key.face, s, t) * radius;
+    }
+
+    std::vector<glm::dvec3> PlanetChunkHierarchy::BoundarySamples(const PlanetChunkKey& key,
+                                                                   int side, int sampleCount,
+                                                                   double radialFraction) const {
+        std::vector<glm::dvec3> samples;
+        const int count = std::max(1, sampleCount);
+        samples.reserve(count);
+        for (int i = 0; i < count; ++i) {
+            const double t = count == 1 ? 0.5 : static_cast<double>(i) / (count - 1);
+            switch (side & 3) {
+                case 0: samples.push_back(SampleLocal(key, 0.0, t, radialFraction)); break;
+                case 1: samples.push_back(SampleLocal(key, 1.0, t, radialFraction)); break;
+                case 2: samples.push_back(SampleLocal(key, t, 0.0, radialFraction)); break;
+                default: samples.push_back(SampleLocal(key, t, 1.0, radialFraction)); break;
+            }
+        }
+        return samples;
+    }
+
+    PlanetChunkBounds PlanetChunkHierarchy::Bounds(const PlanetChunkKey& key) const {
+        PlanetChunkBounds bounds;
+        const int resolution = 1 << key.level;
+        const double s0 = 2.0 * static_cast<double>(key.x) / resolution - 1.0;
+        const double s1 = 2.0 * static_cast<double>(key.x + 1) / resolution - 1.0;
+        const double t0 = 2.0 * static_cast<double>(key.y) / resolution - 1.0;
+        const double t1 = 2.0 * static_cast<double>(key.y + 1) / resolution - 1.0;
+        const double sCenter = Clamp(0.0, s0, s1);
+        const double tCenter = Clamp(0.0, t0, t1);
+        const double sValues[5] = {s0, s0 + (s1 - s0) * 0.25, s0 + (s1 - s0) * 0.5,
+            s0 + (s1 - s0) * 0.75, s1};
+        const double tValues[5] = {t0, t0 + (t1 - t0) * 0.25, t0 + (t1 - t0) * 0.5,
+            t0 + (t1 - t0) * 0.75, t1};
+        const double bandStart = static_cast<double>(key.radialBand) / settings_.radialBandCount;
+        const double bandEnd = static_cast<double>(key.radialBand + 1) / settings_.radialBandCount;
+        const double r0 = shellInner_ + (shellOuter_ - shellInner_) * bandStart;
+        const double r1 = shellInner_ + (shellOuter_ - shellInner_) * bandEnd;
+        const double radii[2] = {r0, r1};
+
+        bounds.min = glm::dvec3(std::numeric_limits<double>::infinity());
+        bounds.max = glm::dvec3(-std::numeric_limits<double>::infinity());
+        for (int i = 0; i < 5; ++i) {
+            for (int j = 0; j < 5; ++j) {
+                const double s = sValues[i];
+                const double t = tValues[j];
+                const glm::dvec3 direction = FaceToDirection(key.face, s, t);
+                for (double radius : radii) {
+                    const glm::dvec3 point = direction * radius;
+                    bounds.min = glm::min(bounds.min, point);
+                    bounds.max = glm::max(bounds.max, point);
+                }
+            }
+        }
+        const glm::dvec3 direction = FaceToDirection(key.face, sCenter, tCenter);
+        for (double radius : radii) {
+            const glm::dvec3 point = direction * radius;
+            bounds.min = glm::min(bounds.min, point);
+            bounds.max = glm::max(bounds.max, point);
+        }
+        return bounds;
+    }
+
+    std::vector<PlanetChunkKey> PlanetChunkHierarchy::Select(
+        const PlanetChunkSelectionSettings& selection,
+        const std::vector<PlanetChunkKey>& previous) const {
+        std::vector<PlanetChunkKey> selected;
+        const int maxLevel = std::clamp(selection.maxLevel, 0, settings_.maxLevel);
+        const int maxChunks = std::max(PlanetCubeFaceCount * settings_.radialBandCount, selection.maxChunks);
+        for (int face = 0; face < PlanetCubeFaceCount; ++face) {
+            for (int band = 0; band < settings_.radialBandCount; ++band)
+                selected.push_back(RootKey(static_cast<PlanetCubeFace>(face), band));
+        }
+
+        const auto previouslyHadDetail = [&](const PlanetChunkKey& key) {
+            for (const PlanetChunkKey& prior : previous) {
+                if (prior.planetId == key.planetId && prior.face == key.face &&
+                    prior.radialBand == key.radialBand && prior.level > key.level &&
+                    AncestorOf(key, prior)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        const auto scoreFor = [&](const PlanetChunkKey& key) {
+            const PlanetChunkBounds bounds = Bounds(key);
+            const double radius = std::max(bounds.Radius(), 1e-6);
+            const double centerDistance = glm::length(selection.cameraLocalPosition - bounds.Center());
+            const double distance = std::max(0.0, centerDistance - radius);
+            return radius / std::max(distance, radius * 0.05);
+        };
+
+        for (int iteration = 0; iteration < maxChunks * 4; ++iteration) {
+            int best = -1;
+            double bestScore = -std::numeric_limits<double>::infinity();
+            for (int i = 0; i < static_cast<int>(selected.size()); ++i) {
+                const PlanetChunkKey& key = selected[static_cast<size_t>(i)];
+                if (!IsValid(key) || key.level >= maxLevel) continue;
+                double score = scoreFor(key);
+                if (key.level < selection.minLevel) {
+                    score = 1e9 - static_cast<double>(key.level);
+                } else {
+                    const float threshold = selection.splitThreshold *
+                        (previouslyHadDetail(key) ? std::max(0.0f, 1.0f - selection.hysteresis) : 1.0f);
+                    if (score <= threshold) continue;
+                }
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = i;
+                }
+            }
+            if (best < 0) break;
+            if (static_cast<int>(selected.size()) + 3 > maxChunks) break;
+            const PlanetChunkKey key = selected[static_cast<size_t>(best)];
+            selected.erase(selected.begin() + best);
+            const std::vector<PlanetChunkKey> children = Children(key);
+            selected.insert(selected.end(), children.begin(), children.end());
+        }
+
+        if (selection.enforceNeighborLevelDifference) {
+            for (int iteration = 0; iteration < maxChunks * 8; ++iteration) {
+                bool changed = false;
+                for (const PlanetChunkKey& key : selected) {
+                    int neighborLevel = std::numeric_limits<int>::max();
+                    for (const PlanetChunkKey& neighbor : Neighbors(key)) {
+                        if (!IsValid(neighbor)) continue;
+                        for (const PlanetChunkKey& candidate : selected) {
+                            if (candidate.planetId != neighbor.planetId ||
+                                candidate.face != neighbor.face ||
+                                candidate.radialBand != neighbor.radialBand ||
+                                candidate.level > key.level) continue;
+                            if (AncestorOf(candidate, neighbor))
+                                neighborLevel = std::min(neighborLevel, candidate.level);
+                        }
+                    }
+                    if (neighborLevel < key.level - 1) {
+                        const int targetLevel = std::clamp(neighborLevel + 1, 0, key.level);
+                        PlanetChunkKey ancestor = key;
+                        while (ancestor.level > targetLevel) ancestor = Parent(ancestor);
+                        selected.erase(std::remove_if(selected.begin(), selected.end(),
+                            [&](const PlanetChunkKey& candidate) {
+                                return candidate.planetId == ancestor.planetId &&
+                                    candidate.face == ancestor.face &&
+                                    candidate.radialBand == ancestor.radialBand &&
+                                    AncestorOf(ancestor, candidate);
+                            }), selected.end());
+                        selected.push_back(ancestor);
+                        changed = true;
+                        break;
+                    }
+                }
+                if (!changed) break;
+            }
+        }
+
+        std::sort(selected.begin(), selected.end(), [](const PlanetChunkKey& a, const PlanetChunkKey& b) {
+            return std::tie(a.face, a.radialBand, a.level, a.y, a.x) <
+                   std::tie(b.face, b.radialBand, b.level, b.y, b.x);
+        });
+        return selected;
+    }
+
+    bool PlanetChunkSphereInFrustum(const std::array<glm::vec4, 6>& planes,
+                                    const glm::vec3& renderCenter, float radius) {
+        if (!std::isfinite(radius) || radius < 0.0f ||
+            !std::isfinite(renderCenter.x) || !std::isfinite(renderCenter.y) ||
+            !std::isfinite(renderCenter.z)) return true;
+        for (const glm::vec4& plane : planes) {
+            const glm::vec3 normal(plane);
+            const float len = glm::length(normal);
+            if (!std::isfinite(len) || !std::isfinite(plane.w)) return true;
+            if (len <= 1e-6f) continue;
+            if (glm::dot(normal, renderCenter) + plane.w < -radius * len) return false;
+        }
+        return true;
+    }
+
+    bool PlanetChunkVisibleAboveHorizon(const glm::dvec3& cameraWorld,
+                                        const glm::dvec3& planetCenter,
+                                        double planetRadius,
+                                        const glm::dvec3& chunkWorldCenter,
+                                        double chunkRadius) {
+        if (!std::isfinite(planetRadius) || planetRadius <= 0.0 ||
+            !std::isfinite(chunkRadius) || chunkRadius < 0.0) return true;
+        const glm::dvec3 cameraOffset = cameraWorld - planetCenter;
+        const double cameraDistance = glm::length(cameraOffset);
+        if (!std::isfinite(cameraDistance) || cameraDistance <= planetRadius) return true;
+        const glm::dvec3 chunkOffset = chunkWorldCenter - planetCenter;
+        const double chunkDistance = glm::length(chunkOffset);
+        if (!std::isfinite(chunkDistance) || chunkDistance <= 1e-6) return true;
+        const double cosine = glm::dot(chunkOffset / chunkDistance, cameraOffset / cameraDistance);
+        const double horizonCosine = planetRadius / cameraDistance;
+        const double angularRadius = std::clamp(chunkRadius / chunkDistance, 0.0, 1.0);
+        if (!std::isfinite(cosine) || !std::isfinite(horizonCosine) || !std::isfinite(angularRadius))
+            return true;
+        return cosine + angularRadius >= horizonCosine;
+    }
+}

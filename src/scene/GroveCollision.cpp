@@ -56,6 +56,7 @@ void Scene::SyncGroveCollision(PhysicsServer* physicsServer) {
         std::string id;
         std::string species;
         glm::dvec3 position{0.0};
+        glm::vec3 up{0.0f, 0.0f, 1.0f};
         float scale = 1.0f;
         const Grove::TrunkCapsule* capsule = nullptr;
     };
@@ -69,8 +70,10 @@ void Scene::SyncGroveCollision(PhysicsServer* physicsServer) {
             truncated = true;
             break;
         }
-        desired.push_back({placement.id, placement.species, placement.position, placement.scale,
-            &*species->prepared.collision});
+        desired.push_back({placement.id, placement.species, placement.position,
+            glm::length(placement.up) > 1e-6f ? glm::normalize(placement.up)
+                : glm::vec3(0.0f, 0.0f, 1.0f),
+            placement.scale, &*species->prepared.collision});
     }
 
     std::unordered_map<std::string, size_t> existingById;
@@ -80,7 +83,16 @@ void Scene::SyncGroveCollision(PhysicsServer* physicsServer) {
     std::vector<bool> keep(groveCollisionEntries.size(), false);
     std::vector<GroveCollisionEntry> next;
     next.reserve(desired.size());
-    const glm::quat rotation = glm::angleAxis(glm::radians(90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
+    const auto alignZToUp = [](glm::vec3 up) {
+        up = glm::normalize(up);
+        const float cosine = std::clamp(up.z, -1.0f, 1.0f);
+        if (cosine > 0.9999f) return glm::quat(1.0f, 0.0f, 0.0f, 0.0f);
+        if (cosine < -0.9999f)
+            return glm::angleAxis(glm::pi<float>(), glm::vec3(1.0f, 0.0f, 0.0f));
+        const glm::vec3 axis = glm::normalize(glm::cross(glm::vec3(0.0f, 0.0f, 1.0f), up));
+        return glm::angleAxis(std::acos(cosine), axis);
+    };
+    const glm::quat zUpCapsule = glm::angleAxis(glm::radians(90.0f), glm::vec3(1.0f, 0.0f, 0.0f));
     for (const auto& item : desired) {
         GroveCollisionEntry entry;
         entry.id = item.id;
@@ -103,6 +115,7 @@ void Scene::SyncGroveCollision(PhysicsServer* physicsServer) {
             const double height = item.capsule->height * scale;
             const glm::dvec3 center = item.position + glm::dvec3(0.0, 0.0, height * 0.5);
             const float halfHeight = static_cast<float>(std::max(0.0, height * 0.5 - radius));
+            const glm::quat rotation = alignZToUp(item.up) * zUpCapsule;
             entry.body = target->CreateStaticCapsuleBody(
                 center, halfHeight, static_cast<float>(radius), rotation, 0.0f);
         }

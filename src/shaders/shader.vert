@@ -20,6 +20,7 @@ layout(location = 5) out vec3 fragBitangent;
 layout(location = 6) out flat int outEntityIndex;
 layout(location = 7) out vec2 fragTexCoord1;
 layout(location = 8) out float fragAlpha;
+layout(location = 12) out vec3 fragPlanetLocal;
 
 struct PointLight {
     vec4 positionAndRadius;
@@ -65,6 +66,7 @@ void main() {
     fragTexCoord1 = inTexCoord1;
     fragColor = inColor;
     fragAlpha = inAlpha;
+    fragPlanetLocal = entities[id].planetLocal.xyz + inPosition;
     
     // 5. Normal Matrix (Inverse Transpose for non-uniform scaling)
     mat3 normalMatrix = transpose(inverse(mat3(model)));

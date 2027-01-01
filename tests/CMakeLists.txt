@@ -65,6 +65,70 @@ target_compile_options(crescendo_grove_surface_scatter_test PRIVATE -Wall)
 add_test(NAME crescendo_grove_surface_scatter_test COMMAND crescendo_grove_surface_scatter_test)
 set_tests_properties(crescendo_grove_surface_scatter_test PROPERTIES LABELS "unit" TIMEOUT 60)
 
+add_executable(crescendo_voxel_planet_test voxel_planet_test.cpp)
+target_link_libraries(crescendo_voxel_planet_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_voxel_planet_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_voxel_planet_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_voxel_planet_test PRIVATE -Wall)
+add_test(NAME crescendo_voxel_planet_test COMMAND crescendo_voxel_planet_test)
+set_tests_properties(crescendo_voxel_planet_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+add_executable(crescendo_planet_contract_test planet_contract_test.cpp)
+target_link_libraries(crescendo_planet_contract_test PRIVATE Crescendo::SpectraHost)
+target_include_directories(crescendo_planet_contract_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_planet_contract_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_planet_contract_test PRIVATE -Wall)
+add_test(NAME crescendo_planet_contract_test COMMAND crescendo_planet_contract_test)
+set_tests_properties(crescendo_planet_contract_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+add_executable(crescendo_planet_chunk_test planet_chunk_test.cpp)
+target_link_libraries(crescendo_planet_chunk_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_planet_chunk_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_planet_chunk_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_planet_chunk_test PRIVATE -Wall)
+add_test(NAME crescendo_planet_chunk_test COMMAND crescendo_planet_chunk_test)
+set_tests_properties(crescendo_planet_chunk_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+add_executable(crescendo_planet_streaming_test planet_streaming_test.cpp)
+target_link_libraries(crescendo_planet_streaming_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_planet_streaming_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_planet_streaming_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_planet_streaming_test PRIVATE -Wall)
+add_test(NAME crescendo_planet_streaming_test COMMAND crescendo_planet_streaming_test)
+set_tests_properties(crescendo_planet_streaming_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+add_executable(crescendo_planet_collision_test planet_collision_test.cpp)
+target_link_libraries(crescendo_planet_collision_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_planet_collision_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_planet_collision_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_planet_collision_test PRIVATE -Wall)
+add_test(NAME crescendo_planet_collision_test COMMAND crescendo_planet_collision_test)
+set_tests_properties(crescendo_planet_collision_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+add_executable(crescendo_planet_camera_test planet_camera_test.cpp)
+target_link_libraries(crescendo_planet_camera_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_planet_camera_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_planet_camera_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_planet_camera_test PRIVATE -Wall)
+add_test(NAME crescendo_planet_camera_test COMMAND crescendo_planet_camera_test)
+set_tests_properties(crescendo_planet_camera_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+add_executable(crescendo_planet_biome_test planet_biome_test.cpp)
+target_link_libraries(crescendo_planet_biome_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_planet_biome_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_planet_biome_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_planet_biome_test PRIVATE -Wall)
+add_test(NAME crescendo_planet_biome_test COMMAND crescendo_planet_biome_test)
+set_tests_properties(crescendo_planet_biome_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
+add_executable(crescendo_planet_grove_test planet_grove_test.cpp)
+target_link_libraries(crescendo_planet_grove_test PRIVATE Crescendo::Core)
+target_include_directories(crescendo_planet_grove_test PRIVATE ${CMAKE_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/src)
+target_compile_features(crescendo_planet_grove_test PRIVATE cxx_std_17)
+target_compile_options(crescendo_planet_grove_test PRIVATE -Wall)
+add_test(NAME crescendo_planet_grove_test COMMAND crescendo_planet_grove_test)
+set_tests_properties(crescendo_planet_grove_test PROPERTIES LABELS "unit" TIMEOUT 60)
+
 add_executable(crescendo_grove_collision_test grove_collision_test.cpp)
 target_link_libraries(crescendo_grove_collision_test PRIVATE Crescendo::Core)
 target_include_directories(crescendo_grove_collision_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
@@ -342,6 +406,25 @@ if (CRESCENDO_BUILD_GPU_TESTS)
         LABELS "gpu;integration"
         ENVIRONMENT "CRESCENDO_ENGINE_ROOT=$<TARGET_FILE_DIR:crescendo_grove_render_test>"
         SKIP_RETURN_CODE 77)
+
+    add_executable(crescendo_planet_preview_test planet_preview_test.cpp)
+    target_link_libraries(crescendo_planet_preview_test PRIVATE Crescendo::SpectraHost)
+    target_include_directories(crescendo_planet_preview_test PRIVATE
+        ${CMAKE_SOURCE_DIR}
+        ${CMAKE_SOURCE_DIR}/src)
+    target_compile_features(crescendo_planet_preview_test PRIVATE cxx_std_17)
+    target_compile_options(crescendo_planet_preview_test PRIVATE -Wall)
+    target_compile_definitions(crescendo_planet_preview_test PRIVATE
+        CRESCENDO_PLANET_PREVIEW_FIXTURE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/planet_preview_host")
+    set_target_properties(crescendo_planet_preview_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${sdk_runtime_dir}")
+    add_dependencies(crescendo_planet_preview_test SpectraResources)
+    add_test(NAME crescendo_planet_preview_test COMMAND crescendo_planet_preview_test)
+    set_tests_properties(crescendo_planet_preview_test PROPERTIES
+        LABELS "gpu;integration"
+        ENVIRONMENT "CRESCENDO_ENGINE_ROOT=$<TARGET_FILE_DIR:crescendo_planet_preview_test>"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 180)
 
     add_executable(crescendo_grove_benchmark grove_benchmark.cpp)
     target_link_libraries(crescendo_grove_benchmark PRIVATE Crescendo::SpectraHost)

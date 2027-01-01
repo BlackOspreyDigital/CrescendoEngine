@@ -57,6 +57,14 @@ namespace Crescendo {
             return glm::vec3(Position);
         }
 
+        glm::dvec3 GetPositionDouble() const {
+            return Position;
+        }
+
+        void SetPositionDouble(const glm::dvec3& pos) {
+            Position = pos;
+        }
+
         void SetRotation(const glm::vec3& rot) {
             // Assuming rot is (Pitch, Yaw, Roll)
             Pitch = rot.x;

@@ -172,6 +172,15 @@ foreach(_required
     include/crescendo/GroveVegetation.hpp
     include/crescendo/GroveImpostor.hpp
     include/crescendo/Surface.hpp
+    include/crescendo/Planet.hpp
+    include/crescendo/PlanetDensity.hpp
+    include/crescendo/PlanetChunk.hpp
+    include/crescendo/PlanetStreaming.hpp
+    include/crescendo/PlanetSurface.hpp
+    include/crescendo/PlanetCollision.hpp
+    include/crescendo/PlanetCamera.hpp
+    include/crescendo/PlanetBiome.hpp
+    include/crescendo/PlanetGrove.hpp
     include/crescendo/GroveProcedural.hpp
     include/crescendo/GroveFoliageAtlas.hpp
     bin/CrescendoGrove
@@ -375,7 +384,17 @@ file(WRITE "${_consumer_dir}/src/main.cpp" [=[
 #include <crescendo/GroveVegetation.hpp>
 #include <crescendo/GroveHiZ.hpp>
 #include <crescendo/Surface.hpp>
+#include <crescendo/Planet.hpp>
+#include <crescendo/PlanetDensity.hpp>
+#include <crescendo/PlanetChunk.hpp>
+#include <crescendo/PlanetStreaming.hpp>
+#include <crescendo/PlanetSurface.hpp>
+#include <crescendo/PlanetCollision.hpp>
+#include <crescendo/PlanetCamera.hpp>
+#include <crescendo/PlanetBiome.hpp>
+#include <crescendo/PlanetGrove.hpp>
 #include <imgui.h>
+#include <cmath>
 #include <memory>
 
 namespace {
@@ -402,6 +421,77 @@ int main(int argc, char* argv[]) {
     Crescendo::Grove::FoliageAtlas installedAtlasProbe;
     installedAtlasProbe.id = "installed_sdk_probe";
     (void)installedAtlasProbe;
+    Crescendo::PlanetDefinition installedPlanetProbe;
+    installedPlanetProbe.id = Crescendo::PlanetAllocateId();
+    installedPlanetProbe.seed = 42;
+    if (!installedPlanetProbe.Validate()) return 6;
+    const auto installedPlanetFrame = Crescendo::PlanetReferenceFrame::FromEntity(
+        {6371000.0, -1234567.0, 987654.0}, {10.0f, 20.0f, 30.0f});
+    const auto installedPlanetLocal = installedPlanetFrame.ToLocal(
+        installedPlanetFrame.ToWorld({25000.0, 0.0, 0.0}));
+    if (glm::length(installedPlanetLocal - glm::dvec3(25000.0, 0.0, 0.0)) > 1e-6) return 7;
+    Crescendo::PlanetSurfaceFrame installedPlanetSurface;
+    if (!installedPlanetFrame.SampleSurfaceFrame(
+            installedPlanetFrame.ToWorld({25000.0, 0.0, 0.0}), installedPlanetSurface) ||
+        !installedPlanetSurface.valid) return 8;
+    const Crescendo::PlanetDensityField installedDensityProbe(installedPlanetProbe);
+    if (!std::isfinite(installedDensityProbe.Evaluate({0.0, 0.0, 0.0})) ||
+        installedDensityProbe.Evaluate({50000.0, 0.0, 0.0}) <= 0.0f) return 9;
+    const Crescendo::PlanetChunkHierarchy installedChunkHierarchy(installedPlanetProbe);
+    const auto installedRootChunk = installedChunkHierarchy.RootKey(Crescendo::PlanetCubeFace::PositiveX);
+    if (!installedChunkHierarchy.IsValid(installedRootChunk) ||
+        installedChunkHierarchy.Children(installedRootChunk).size() != 4) return 10;
+    Crescendo::PlanetStreamingSettings installedStreamingProbe;
+    installedStreamingProbe.maxPendingJobs = 1;
+    Crescendo::PlanetChunkStreamer installedStreamer(installedPlanetProbe, {}, {},
+        installedStreamingProbe);
+    installedStreamer.Shutdown();
+    if (installedStreamer.Pending()) return 11;
+    const Crescendo::PlanetRenderStats installedPlanetRenderStats{};
+    if (installedPlanetRenderStats.enabled || installedPlanetRenderStats.residentChunks != 0) return 12;
+    std::array<glm::vec4, 6> installedPlanetPlanes{};
+    installedPlanetPlanes[0] = glm::vec4(0.0f, 0.0f, 1.0f, -10.0f);
+    if (!Crescendo::PlanetChunkSphereInFrustum(installedPlanetPlanes, {0.0f, 0.0f, 20.0f}, 2.0f) ||
+        !Crescendo::PlanetChunkVisibleAboveHorizon(
+            {1000.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, 100.0, {100.0, 0.0, 0.0}, 10.0)) return 13;
+    Crescendo::PlanetSurfaceAppearance installedPlanetAppearance;
+    if (!installedPlanetAppearance.Validate()) return 14;
+    installedPlanetAppearance.rockColor = {0.18f, 0.17f, 0.16f};
+    installedPlanetAppearance.detailStrength = 0.6f;
+    installedPlanetAppearance.roughness = 0.9f;
+    if (!installedPlanetAppearance.Validate()) return 15;
+    Crescendo::PlanetSurfaceSampler installedPlanetSurfaceSampler(installedPlanetProbe);
+    Crescendo::SurfaceQuery installedPlanetQuery;
+    installedPlanetQuery.position = {50000.0, 0.0, 0.0};
+    Crescendo::SurfaceSample installedPlanetSample;
+    if (!installedPlanetSurfaceSampler.Sample(installedPlanetQuery, installedPlanetSample) ||
+        !installedPlanetSample.valid) return 16;
+    const glm::dvec3 installedPlanetGravity = Crescendo::PlanetGravityAt(
+        installedPlanetProbe, {}, {50000.0, 0.0, 0.0});
+    if (glm::length(installedPlanetGravity) <= 0.0 ||
+        glm::dot(glm::normalize(installedPlanetGravity), glm::dvec3(-1.0, 0.0, 0.0)) < 0.99) return 17;
+    Crescendo::PhysicsPlanetChunkCollisionSink* installedCollisionSinkProbe = nullptr;
+    (void)installedCollisionSinkProbe;
+    Crescendo::PlanetViewCoordinates installedPlanetView;
+    installedPlanetView.localDirection = {1.0, 0.0, 0.0};
+    installedPlanetView.altitude = 2.0;
+    Crescendo::PlanetCameraPose installedPlanetPose;
+    if (!Crescendo::ResolvePlanetCameraPose(installedPlanetProbe, {}, installedPlanetView,
+            installedPlanetPose) || !installedPlanetPose.valid) return 18;
+    Crescendo::PlanetCameraPose installedPlanetOrbitPose;
+    if (!Crescendo::BlendPlanetCameraPose(installedPlanetProbe, {}, installedPlanetView,
+            installedPlanetView, 0.5f, installedPlanetOrbitPose) || !installedPlanetOrbitPose.valid)
+        return 19;
+    Crescendo::PlanetBiomeSurfaceSampler installedBiomeSampler(installedPlanetProbe);
+    Crescendo::SurfaceSample installedBiomeSample;
+    if (!installedBiomeSampler.Sample(installedPlanetQuery, installedBiomeSample) ||
+        !installedBiomeSample.valid || installedBiomeSample.layerCount != 3 ||
+        std::abs(installedBiomeSample.TotalWeight() - 1.0f) > 1e-4f) return 20;
+    Crescendo::PlanetChunkKey installedGroveCell;
+    if (!Crescendo::PlanetGroveCellForWorld(installedPlanetProbe, {}, 256.0,
+            {50000.0, 0.0, 0.0}, installedGroveCell) ||
+        installedGroveCell.planetId != installedPlanetProbe.id) return 21;
+    (void)installedPlanetProbe;
     Crescendo::Grove::ProceduralTreeDefinition installedProceduralProbe =
         Crescendo::Grove::MakeProceduralPreset(Crescendo::Grove::ProceduralPreset::Pine);
     installedProceduralProbe.canopy.shape = Crescendo::Grove::CanopyEnvelopeShape::Conical;

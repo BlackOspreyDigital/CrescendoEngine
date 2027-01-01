@@ -2,6 +2,8 @@
 #include "IO/MaterialLibrary.hpp"
 #include "IO/VirtualFileSystem.hpp"
 #include "IO/GroveSceneSerializer.hpp"
+#include "IO/PlanetSceneSerializer.hpp"
+#include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "scene/components/RoadSplineComponent.hpp"
 #include "scene/components/TerrainComponent.hpp"
 #include "deps/json/json.hpp"
@@ -138,6 +140,10 @@ namespace Crescendo {
             }
 
             if (ent->roadTerrain) entityJson["RoadTerrain"] = true;
+            if (const auto* planet = ent->GetComponent<Crescendo::Voxel::VoxelPlanetComponent>()) {
+                entityJson["Planet"] = PlanetSceneSerializer::Serialize(
+                    *planet, ent->origin, ent->angles, ent->scale);
+            }
             if (const auto* terrain = ent->GetComponent<TerrainComponent>()) {
                 const auto& field = terrain->Data();
                 auto changes = json::array();

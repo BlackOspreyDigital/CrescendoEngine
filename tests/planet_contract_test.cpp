@@ -1,0 +1,314 @@
+#include <crescendo/Camera.hpp>
+#include <crescendo/IRenderer.hpp>
+#include <crescendo/Planet.hpp>
+#include <crescendo/Scene.hpp>
+#include <crescendo/VirtualFileSystem.hpp>
+#include "IO/PlanetSceneSerializer.hpp"
+#include "IO/SceneSerializer.hpp"
+#include "modules/voxel/VoxelPlanetComponent.hpp"
+#include "modules/voxel/VoxelGenerator.hpp"
+#include "scene/components/MeshRendererComponent.hpp"
+#include "scene/components/TransformComponent.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+
+using namespace Crescendo;
+namespace fs = std::filesystem;
+
+namespace {
+void Require(bool condition, const std::string& message) {
+    if (!condition) throw std::runtime_error(message);
+}
+
+class FakeRenderer final : public IRenderer {
+public:
+    bool initialize(DisplayServer*) override { return true; }
+    bool isInitialized() const override { return true; }
+    void shutdown() override {}
+    void render(Scene*, SceneManager*, EngineState&, const ProjectFrame&) override {}
+    Camera* GetMainCamera() override { return nullptr; }
+    int acquireMesh(const std::string&, const std::string&, const std::vector<Vertex>&,
+                    const std::vector<uint32_t>&) override {
+        return ++nextMesh;
+    }
+    int setProceduralMesh(int meshID, const std::vector<Vertex>& vertices,
+                          const std::vector<uint32_t>& indices) override {
+        if (vertices.empty() || indices.empty()) return 0;
+        return meshID >= 0 ? meshID : ++nextMesh;
+    }
+    bool updateMesh(int, const std::vector<Vertex>&) override { return true; }
+    int acquireTexture(const std::string&) override { return 0; }
+
+private:
+    int nextMesh = 0;
+};
+
+struct TempProject {
+    fs::path root;
+    TempProject() {
+        static std::atomic<uint64_t> sequence{1};
+        root = fs::temp_directory_path() /
+            ("crescendo-planet-contract-" +
+             std::to_string(static_cast<uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count())) +
+             "-" + std::to_string(sequence.fetch_add(1)));
+        fs::create_directories(root);
+        VirtualFileSystem::Get().SetProjectRoot(root.string());
+    }
+    ~TempProject() {
+        VirtualFileSystem::Get().ClearProjectRoot();
+        std::error_code error;
+        fs::remove_all(root, error);
+    }
+};
+
+void CheckDefinitionValidation() {
+    PlanetDefinition definition;
+    definition.id = PlanetAllocateId();
+    std::string error;
+    Require(definition.Validate(&error), "default planet definition should be valid: " + error);
+
+    PlanetDefinition invalid = definition;
+    invalid.id = InvalidPlanetId;
+    Require(!invalid.Validate(&error), "zero planet id was accepted");
+
+    invalid = definition;
+    invalid.radius = 0.0f;
+    Require(!invalid.Validate(&error), "zero radius was accepted");
+
+    invalid = definition;
+    invalid.frequency = -1.0f;
+    Require(!invalid.Validate(&error), "negative frequency was accepted");
+
+    invalid = definition;
+    invalid.octaves = 99;
+    Require(!invalid.Validate(&error), "invalid octave count was accepted");
+
+    invalid = definition;
+    invalid.splitThreshold = 0.0f;
+    Require(!invalid.Validate(&error), "zero split threshold was accepted");
+}
+
+void CheckReferenceFramePrecision() {
+    const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(
+        {6371000.0, -1234567.25, 987654.5}, {20.0f, -35.0f, 12.5f}, {1.0f, 1.0f, 1.0f});
+    const double distances[] = {1000.0, 10000.0, 100000.0, 1000000.0, 6371000.0, 10000000.0};
+    for (double distance : distances) {
+        const glm::dvec3 local(distance * 0.31, distance * 0.73, -distance * 0.61);
+        const glm::dvec3 world = frame.ToWorld(local);
+        const glm::dvec3 roundTrip = frame.ToLocal(world);
+        const double error = glm::length(roundTrip - local);
+        Require(std::isfinite(error) && error < 1e-6,
+                "reference-frame round trip lost precision at distance " + std::to_string(distance));
+    }
+
+    const glm::dvec3 worldSurface = frame.ToWorld({25000.0, 0.0, 0.0});
+    glm::dvec3 up;
+    glm::dvec3 tangent;
+    glm::dvec3 bitangent;
+    Require(frame.BuildTangentFrame(worldSurface, up, tangent, bitangent),
+            "tangent frame could not be built at the planet surface");
+    const auto closeToOne = [](double value) { return std::abs(value - 1.0) < 1e-9; };
+    const auto closeToZero = [](double value) { return std::abs(value) < 1e-9; };
+    Require(closeToOne(glm::length(up)) && closeToOne(glm::length(tangent)) &&
+            closeToOne(glm::length(bitangent)), "surface frame basis is not normalized");
+    Require(closeToZero(glm::dot(up, tangent)) && closeToZero(glm::dot(up, bitangent)) &&
+            closeToZero(glm::dot(tangent, bitangent)), "surface frame basis is not orthogonal");
+
+    PlanetSurfaceFrame surface;
+    Require(frame.SampleSurfaceFrame(worldSurface, surface) && surface.valid,
+            "surface frame sampling failed");
+    Require(glm::length(surface.position - worldSurface) < 1e-9,
+            "surface frame position was not preserved");
+    Require(closeToOne(glm::length(surface.normal)) && closeToOne(glm::length(surface.tangent)) &&
+            closeToOne(glm::length(surface.bitangent)), "sample surface frame is not normalized");
+    Require(closeToZero(glm::dot(surface.normal, surface.tangent)),
+            "sample surface normal and tangent are not orthogonal");
+
+    PlanetSurfaceFrame center;
+    Require(!frame.SampleSurfaceFrame(frame.origin, center) && !center.valid,
+            "planet center should not have a valid surface frame");
+}
+
+void CheckCameraDoublePosition() {
+    Camera camera;
+    const glm::dvec3 large(6371000.125, -1234567.75, 987654.5);
+    camera.SetPositionDouble(large);
+    Require(camera.GetPositionDouble() == large,
+            "camera double position accessor truncated a large-world coordinate");
+}
+
+void CheckSceneCacheLifecycle() {
+    Scene scene;
+    auto* entity = scene.CreateEntity("prop_dynamic");
+    entity->AddComponent<Voxel::VoxelPlanetComponent>();
+    scene.RefreshCaches();
+    Require(scene.planets.size() == 1 && scene.planets[0] == entity,
+            "Scene did not populate the planet cache");
+    scene.DeleteEntity(entity->index);
+    Require(scene.planets.empty(), "Scene planet cache retained a deleted planet");
+
+    auto* second = scene.CreateEntity("prop_dynamic");
+    second->AddComponent<Voxel::VoxelPlanetComponent>();
+    scene.RefreshCaches();
+    Require(scene.planets.size() == 1, "Scene planet cache did not refresh after re-creation");
+    scene.Clear();
+    Require(scene.planets.empty(), "Scene planet cache retained cleared planets");
+}
+
+void CheckSerializationRoundTrip() {
+    TempProject project;
+    Scene scene;
+    FakeRenderer renderer;
+    CBaseEntity* entity = scene.CreateEntity("prop_dynamic");
+    entity->targetName = "Contract Planet";
+    entity->origin = {6371000.25, -1234567.5, 987654.75};
+    entity->angles = {12.5f, -33.0f, 7.25f};
+    entity->scale = {1.0f, 1.0f, 1.0f};
+    auto* planet = entity->AddComponent<Voxel::VoxelPlanetComponent>();
+    const PlanetId expectedId = planet->settings.id;
+    planet->settings.seed = 424242;
+    planet->settings.revision = 7;
+    planet->settings.radius = 25000.0f;
+    planet->settings.amplitude = 1500.0f;
+    planet->settings.frequency = 0.00007f;
+    planet->settings.octaves = 5;
+    planet->settings.maxLOD = 4;
+    planet->settings.splitThreshold = 1.5f;
+    planet->settings.caveAmplitude = 900.0f;
+    planet->settings.caveFrequency = 0.0008f;
+    planet->settings.caveOctaves = 3;
+    planet->previewResolution = 32;
+    planet->atmosphereCeiling = 1.04f;
+    planet->atmosphereFloor = -120.0f;
+    planet->atmosphereIntensity = 8.5f;
+    planet->rayleigh = {0.02f, 0.04f, 0.08f};
+    planet->mie = 0.004f;
+    planet->appearance.lowlandColor = {0.31f, 0.35f, 0.30f};
+    planet->appearance.rockColor = {0.17f, 0.16f, 0.15f};
+    planet->appearance.highlandColor = {0.82f, 0.85f, 0.88f};
+    planet->appearance.detailStrength = 0.7f;
+    planet->appearance.atmosphereRimStrength = 1.35f;
+    planet->appearance.roughness = 0.88f;
+    scene.RefreshCaches();
+    Require(scene.planets.size() == 1, "planet cache was not populated before serialization");
+
+    const fs::path scenePath = project.root / "scene.json";
+    SceneSerializer writer(&scene, &renderer);
+    Require(writer.Serialize(scenePath.string()), "planet scene serialization failed");
+    std::string validationError;
+    Require(SceneSerializer::ValidateProjectFile(scenePath.string(), project.root.string(), &validationError),
+            "serialized planet scene failed validation: " + validationError);
+
+    // Malformed schema, bounds, identity and frame records are rejected by preflight validation.
+    nlohmann::json saved;
+    {
+        std::ifstream input(scenePath);
+        input >> saved;
+    }
+    Require(saved.at("Entities").at(0).contains("Planet"), "planet record was not written");
+    nlohmann::json invalidId = saved;
+    invalidId["Entities"][0]["Planet"]["Id"] = 0;
+    Require(!PlanetSceneSerializer::Validate(invalidId["Entities"][0]["Planet"], &validationError),
+            "zero planet id passed validation");
+    nlohmann::json invalidRadius = saved;
+    invalidRadius["Entities"][0]["Planet"]["Radius"] = -1.0;
+    Require(!PlanetSceneSerializer::Validate(invalidRadius["Entities"][0]["Planet"], &validationError),
+            "negative planet radius passed validation");
+    nlohmann::json invalidSchema = saved;
+    invalidSchema["Entities"][0]["Planet"]["SchemaVersion"] = 999;
+    Require(!PlanetSceneSerializer::Validate(invalidSchema["Entities"][0]["Planet"], &validationError),
+            "unsupported planet schema version passed validation");
+    nlohmann::json invalidFrame = saved;
+    invalidFrame["Entities"][0]["Planet"]["ReferenceFrame"].erase("Origin");
+    Require(!PlanetSceneSerializer::Validate(invalidFrame["Entities"][0]["Planet"], &validationError),
+            "incomplete planet reference frame passed validation");
+    nlohmann::json invalidRoughness = saved;
+    invalidRoughness["Entities"][0]["Planet"]["SurfaceRoughness"] = 2.0;
+    Require(!PlanetSceneSerializer::Validate(invalidRoughness["Entities"][0]["Planet"], &validationError),
+            "out-of-range planet surface roughness passed validation");
+    nlohmann::json legacy = saved;
+    legacy["Entities"][0]["Planet"]["SchemaVersion"] = 1;
+    legacy["Entities"][0]["Planet"].erase("CaveAmplitude");
+    legacy["Entities"][0]["Planet"].erase("CaveFrequency");
+    legacy["Entities"][0]["Planet"].erase("CaveOctaves");
+    legacy["Entities"][0]["Planet"].erase("SurfaceLowlandColor");
+    legacy["Entities"][0]["Planet"].erase("SurfaceRockColor");
+    legacy["Entities"][0]["Planet"].erase("SurfaceHighlandColor");
+    legacy["Entities"][0]["Planet"].erase("SurfaceDetailStrength");
+    legacy["Entities"][0]["Planet"].erase("AtmosphereRimStrength");
+    legacy["Entities"][0]["Planet"].erase("SurfaceRoughness");
+    Require(PlanetSceneSerializer::Validate(legacy["Entities"][0]["Planet"], &validationError),
+            "schema v1 planet record became invalid after adding cave fields: " + validationError);
+
+    Scene reloaded;
+    FakeRenderer reloadRenderer;
+    SceneSerializer reader(&reloaded, &reloadRenderer);
+    Require(reader.Deserialize(scenePath.string()), "planet scene deserialization failed");
+    Require(reloaded.planets.size() == 1, "deserialized planet was not added to Scene cache");
+    CBaseEntity* loaded = reloaded.planets.front();
+    auto* loadedPlanet = loaded->GetComponent<Voxel::VoxelPlanetComponent>();
+    Require(loadedPlanet != nullptr, "deserialized entity has no planet component");
+    Require(loadedPlanet->settings.id == expectedId, "planet id did not round-trip");
+    Require(loadedPlanet->settings.seed == 424242 && loadedPlanet->settings.revision == 7,
+            "planet seed/revision did not round-trip");
+    Require(loadedPlanet->settings.radius == 25000.0f &&
+            loadedPlanet->settings.amplitude == 1500.0f &&
+            loadedPlanet->settings.frequency == 0.00007f &&
+            loadedPlanet->settings.octaves == 5 &&
+            loadedPlanet->settings.maxLOD == 4 &&
+            loadedPlanet->settings.splitThreshold == 1.5f &&
+            loadedPlanet->settings.caveAmplitude == 900.0f &&
+            loadedPlanet->settings.caveFrequency == 0.0008f &&
+            loadedPlanet->settings.caveOctaves == 3,
+            "planet definition settings did not round-trip");
+    Require(loadedPlanet->previewResolution == 32 &&
+            loadedPlanet->atmosphereCeiling == 1.04f &&
+            loadedPlanet->atmosphereFloor == -120.0f &&
+            loadedPlanet->atmosphereIntensity == 8.5f &&
+            loadedPlanet->mie == 0.004f &&
+            loadedPlanet->rayleigh == glm::vec3(0.02f, 0.04f, 0.08f),
+            "planet preview/atmosphere settings did not round-trip");
+    Require(loadedPlanet->appearance.lowlandColor == glm::vec3(0.31f, 0.35f, 0.30f) &&
+            loadedPlanet->appearance.rockColor == glm::vec3(0.17f, 0.16f, 0.15f) &&
+            loadedPlanet->appearance.highlandColor == glm::vec3(0.82f, 0.85f, 0.88f) &&
+            loadedPlanet->appearance.detailStrength == 0.7f &&
+            loadedPlanet->appearance.atmosphereRimStrength == 1.35f &&
+            loadedPlanet->appearance.roughness == 0.88f,
+            "planet surface appearance settings did not round-trip");
+    Require(glm::length(loaded->origin - entity->origin) < 1e-9,
+            "planet double reference-frame origin did not round-trip");
+    Require(glm::length(loaded->angles - entity->angles) < 1e-4,
+            "planet reference-frame rotation did not round-trip");
+    Require(loadedPlanet->diagnostics.vertexCount == Voxel::VoxelGenerator::GeneratePlanetMesh(
+            loadedPlanet->settings, loadedPlanet->previewResolution).vertices.size(),
+            "deserialized planet preview mesh diagnostics were not populated");
+    Require(loadedPlanet->diagnostics.nonFiniteNormals == 0,
+            "deserialized planet preview has non-finite normals");
+    Require(glm::length(loadedPlanet->ReferenceFrame().ToLocal(loaded->origin)) < 1e-9,
+            "deserialized planet frame is not centered on the entity");
+}
+
+} // namespace
+
+int main() {
+    try {
+        CheckDefinitionValidation();
+        CheckReferenceFramePrecision();
+        CheckCameraDoublePosition();
+        CheckSceneCacheLifecycle();
+        CheckSerializationRoundTrip();
+        std::cout << "planet contract tests passed\n";
+        return 0;
+    } catch (const std::exception& exception) {
+        std::cerr << "planet contract test failed: " << exception.what() << "\n";
+        return 1;
+    }
+}

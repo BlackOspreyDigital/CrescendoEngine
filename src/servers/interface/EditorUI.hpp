@@ -262,6 +262,7 @@ namespace Crescendo {
         bool groveStatusError = false;
         int groveSelectedRecipe = -1;
         bool showGroveSurfaceOverlay = false;
+        bool showPlanetDiagnosticsOverlay = false;
         Grove::ScatterRecipe groveRecipeDraft;
         char groveRecipeId[65]{};
         std::unique_ptr<FluxWorkspace> fluxWorkspace;

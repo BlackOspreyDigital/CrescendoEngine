@@ -254,7 +254,7 @@ namespace Crescendo {
         }
         Camera* cam = renderer ? renderer->GetMainCamera() : nullptr;
         if (!cam) return;
-        const glm::dvec3 cameraPosition(cam->GetPosition());
+        const glm::dvec3 cameraPosition = cam->GetPositionDouble();
         glm::dvec3 groveVelocity(0.0);
         if (hasLastGroveCameraPosition && frameDelta > 1e-4f) {
             groveVelocity = (cameraPosition - lastGroveCameraPosition) / static_cast<double>(frameDelta);

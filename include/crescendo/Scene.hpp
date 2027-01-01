@@ -89,7 +89,6 @@ namespace Crescendo {
         void RefreshCaches() {
             activeSun = nullptr;
             activeSky = nullptr;
-            planets.clear();
             pointLights.clear();
 
             for (CBaseEntity* ent : entities) {
@@ -99,7 +98,9 @@ namespace Crescendo {
                 else if (ent->className == "env_sky") activeSky = ent;
                 else if (ent->className == "light_point") pointLights.push_back(ent);
             }
+            RefreshPlanetCache();
         }
+        void RefreshPlanetCache();
         CBaseEntity* CreateEntity(const std::string& className = "prop_dynamic") {
             CBaseEntity* ent = new CBaseEntity();
             ent->index = (int)entities.size();

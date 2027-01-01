@@ -2,6 +2,8 @@
 
 #include "scene/Scene.hpp"
 #include "scene/components/TerrainComponent.hpp"
+#include "modules/voxel/VoxelPlanetComponent.hpp"
+#include <crescendo/PlanetSurface.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -244,6 +246,15 @@ bool Scene::SampleSurface(const SurfaceQuery& query, SurfaceSample& out) const {
         if (SampleHeightfieldSurface(terrain->Data(), transform, terrain->SurfaceRevision(), query, out))
             return true;
     }
+    for (auto* entity : entities) {
+        if (!entity) continue;
+        const auto* planet = entity->GetComponent<Voxel::VoxelPlanetComponent>();
+        if (!planet) continue;
+        const auto frame = PlanetReferenceFrame::FromEntity(*entity);
+        if (SamplePlanetSurface(planet->settings, frame, query, out,
+                PlanetSurfaceRevision(planet->settings, frame)))
+            return true;
+    }
     out = {};
     return false;
 }
@@ -257,6 +268,15 @@ std::vector<std::string> Scene::SurfaceLayerNames() const {
         HeightfieldSurfaceLayerNames(names);
         break;
     }
+    bool hasPlanet = false;
+    for (auto* entity : entities) {
+        if (entity && entity->GetComponent<Voxel::VoxelPlanetComponent>()) {
+            hasPlanet = true;
+            break;
+        }
+    }
+    if (hasPlanet && std::find(names.begin(), names.end(), std::string(SurfacePlanetLayerName)) == names.end())
+        names.emplace_back(SurfacePlanetLayerName);
     return names;
 }
 
@@ -272,6 +292,17 @@ uint64_t Scene::SurfaceRevision() const {
         const auto* terrain = entity->GetComponent<TerrainComponent>();
         if (!terrain) continue;
         const uint64_t revision = terrain->SurfaceRevision();
+        for (int byte = 0; byte < 8; ++byte) {
+            hash ^= (revision >> (byte * 8)) & 0xffu;
+            hash *= 1099511628211ULL;
+        }
+    }
+    for (auto* entity : entities) {
+        if (!entity) continue;
+        const auto* planet = entity->GetComponent<Voxel::VoxelPlanetComponent>();
+        if (!planet) continue;
+        const uint64_t revision = PlanetSurfaceRevision(
+            planet->settings, PlanetReferenceFrame::FromEntity(*entity));
         for (int byte = 0; byte < 8; ++byte) {
             hash ^= (revision >> (byte * 8)) & 0xffu;
             hash *= 1099511628211ULL;

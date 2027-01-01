@@ -8,7 +8,10 @@
 #include "scene/components/TerrainComponent.hpp"
 #include "IO/MaterialLibrary.hpp"
 #include "IO/GroveSceneSerializer.hpp"
+#include "IO/PlanetSceneSerializer.hpp"
 #include "IO/VirtualFileSystem.hpp"
+#include "modules/voxel/VoxelGenerator.hpp"
+#include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "servers/physics/PhysicsServer.hpp"
 #include <crescendo/FluxAsset.hpp>
 #include "deps/json/json.hpp"
@@ -171,6 +174,11 @@ namespace Crescendo {
                     return fail("Malformed VfxPath on '" + owner + "'");
                 if (!validateVfxAsset(item.at("VfxPath").get<std::string>(), owner))
                     return false;
+            }
+            if (const auto planet = item.find("Planet"); planet != item.end()) {
+                std::string planetError;
+                if (!PlanetSceneSerializer::Validate(*planet, &planetError))
+                    return fail("Invalid Planet on '" + owner + "': " + planetError);
             }
 
             const auto material = item.find("Material");
@@ -427,6 +435,44 @@ namespace Crescendo {
             }
 
             if (!RestoreMaterial(item, *ent, *m_Renderer)) restored = false;
+
+            if (const auto planetData = item.find("Planet"); planetData != item.end()) {
+                try {
+                    if (!ent->HasComponent<TransformComponent>())
+                        ent->AddComponent<TransformComponent>();
+                    if (!ent->HasComponent<MeshRendererComponent>())
+                        ent->AddComponent<MeshRendererComponent>();
+                    auto* planet = ent->AddComponent<Crescendo::Voxel::VoxelPlanetComponent>();
+                    std::string planetError;
+                    if (!PlanetSceneSerializer::Deserialize(*planetData, *planet, *ent, &planetError)) {
+                        std::cerr << "[Serializer] Invalid planet '" << ent->targetName << "': "
+                                  << planetError << '\n';
+                        restored = false;
+                    } else if (m_Renderer) {
+                        const auto mesh = Voxel::VoxelGenerator::GeneratePlanetMesh(
+                            planet->settings, planet->previewResolution);
+                        planet->diagnostics.generatorVersion = mesh.generatorVersion;
+                        planet->diagnostics.rings = mesh.rings;
+                        planet->diagnostics.sectors = mesh.sectors;
+                        planet->diagnostics.gridResolution = mesh.gridResolution;
+                        planet->diagnostics.seed = mesh.seed;
+                        planet->diagnostics.evaluatedCells = mesh.evaluatedCells;
+                        planet->diagnostics.chunkCount = mesh.chunkCount;
+                        planet->diagnostics.vertexCount = static_cast<uint32_t>(mesh.vertices.size());
+                        planet->diagnostics.indexCount = static_cast<uint32_t>(mesh.indices.size());
+                        planet->diagnostics.triangleCount = mesh.triangleCount;
+                        planet->diagnostics.skippedDegenerateTriangles = mesh.skippedDegenerateTriangles;
+                        planet->diagnostics.normalFallbacks = mesh.normalFallbacks;
+                        planet->diagnostics.nonFiniteNormals = mesh.nonFiniteNormals;
+                        ent->modelIndex = m_Renderer->acquireMesh("PROCEDURAL", "VoxelPlanet",
+                            mesh.vertices, mesh.indices);
+                    }
+                } catch (const json::exception& error) {
+                    std::cerr << "[Serializer] Invalid planet '" << ent->targetName << "': "
+                              << error.what() << '\n';
+                    restored = false;
+                }
+            }
 
             if (ent->className == "light_spot") {
                 const auto spot = item.find("SpotLight");

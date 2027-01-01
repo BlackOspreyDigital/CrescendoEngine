@@ -1,7 +1,15 @@
 #include "Scene.hpp"
+#include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "servers/physics/PhysicsServer.hpp"
 
 namespace Crescendo {
+    void Scene::RefreshPlanetCache() {
+        planets.clear();
+        for (CBaseEntity* entity : entities) {
+            if (entity && entity->GetComponent<Voxel::VoxelPlanetComponent>())
+                planets.push_back(entity);
+        }
+    }
 
     void Scene::DeleteEntity(int index) {
         if (index < 0 || static_cast<size_t>(index) >= entities.size()) return;

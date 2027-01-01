@@ -30,7 +30,7 @@ namespace Crescendo {
             glm::vec4 cameraPos;
         };
         static_assert(sizeof(StudioCamera) == 80);
-        static_assert(sizeof(EntityData) == 13 * sizeof(glm::vec4));
+        static_assert(sizeof(EntityData) == 17 * sizeof(glm::vec4));
 
         void check(VkResult result, const char* action) {
             if (result != VK_SUCCESS) throw std::runtime_error(std::string("Material studio: ") + action);
@@ -226,6 +226,10 @@ namespace Crescendo {
         data.volumeTextures = glm::vec4(material.transmissionTextureID, material.thicknessTextureID, opticsFlags,
             material.occlusionTextureID);
         data.emissive = glm::vec4(material.emissiveRadiance, float(material.emissiveTextureID));
+        data.planetCenter = glm::vec4(0.0f);
+        data.planetLocal = glm::vec4(0.0f);
+        data.planetRockColor = glm::vec4(0.0f);
+        data.planetHighColor = glm::vec4(0.0f);
     }
 
     MaterialSphereState& RenderingServer::ensureMaterialSphere() {

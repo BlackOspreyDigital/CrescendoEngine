@@ -1,0 +1,99 @@
+#pragma once
+#include <crescendo/GroveVegetation.hpp>
+#include <crescendo/Planet.hpp>
+#include <crescendo/PlanetBiome.hpp>
+#include <crescendo/PlanetChunk.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace Crescendo {
+
+    // Selects the cube-sphere cell level whose patch arc stays near `cellSize`
+    // for a planet-local scatter cell grid. Levels are clamped to [0, 20].
+    int PlanetGroveScatterLevel(const PlanetDefinition& definition, double cellSize);
+
+    // Maps a world position to its stable planet-local scatter cell key.
+    // The returned key uses radialBand 0, a planet-local cube face, level/x/y
+    // and a deterministic PlanetChunkKey::Hash() region identity.
+    bool PlanetGroveCellForWorld(const PlanetDefinition& definition,
+                                 const PlanetReferenceFrame& frame,
+                                 double cellSize,
+                                 glm::dvec3 worldPosition,
+                                 PlanetChunkKey& out);
+
+    // Generates deterministic Grove placements for one planet scatter cell.
+    // Surface layers come from PlanetBiomeSurfaceSampler, placements carry
+    // world-space tangent `up`, `planetId`/`regionId`, and the recipe surface
+    // filter is evaluated through the unchanged Grove filter contract.
+    // World-XY road/exclusion fields are not applicable and must be empty.
+    std::vector<Grove::Placement> GeneratePlanetGroveCell(
+        const PlanetDefinition& definition,
+        const PlanetReferenceFrame& frame,
+        const Grove::ScatterRecipe& recipe,
+        std::size_t variantCount,
+        const PlanetChunkKey& cell,
+        Grove::ScatterStats* stats = nullptr,
+        std::string* error = nullptr);
+
+    struct PlanetGroveCellOrder {
+        bool operator()(const PlanetChunkKey& a, const PlanetChunkKey& b) const;
+    };
+
+    struct PlanetGroveScatterStreamingSettings {
+        double loadRadius = 512.0;
+        double unloadRadius = 640.0;
+        uint32_t maxResidentCells = 16;
+        uint32_t maxResidentInstances = 2048;
+    };
+
+    struct PlanetGroveScatterStreamingStats {
+        uint32_t residentCells = 0;
+        uint32_t loadedCells = 0;
+        uint32_t unloadedCells = 0;
+        uint32_t generatedCells = 0;
+        uint32_t skippedCells = 0;
+        uint32_t placements = 0;
+        uint64_t serial = 0;
+    };
+
+    // Streams deterministic planet-local scatter cells around a camera and
+    // exposes them as provider-owned Grove placements. SyncToVegetation()
+    // atomically updates a Vegetation provider so manual placements, terrain
+    // scatter and planet cells coexist without changing Grove's recipe cache.
+    class PlanetGroveScatterStreamer {
+    public:
+        PlanetGroveScatterStreamer(const PlanetDefinition& definition,
+                                   const PlanetReferenceFrame& frame,
+                                   const Grove::ScatterRecipe& recipe,
+                                   std::size_t variantCount,
+                                   const PlanetGroveScatterStreamingSettings& settings = {});
+
+        void SetReferenceFrame(const PlanetReferenceFrame& frame);
+        void SetRecipe(const Grove::ScatterRecipe& recipe, std::size_t variantCount);
+        void SetStreamingSettings(const PlanetGroveScatterStreamingSettings& settings);
+        bool Update(glm::dvec3 cameraWorldPosition, std::string* error = nullptr);
+        void Invalidate();
+        void Clear();
+        bool SyncToVegetation(Grove::Vegetation& vegetation, std::string* error = nullptr) const;
+
+        const std::vector<Grove::Placement>& Placements() const { return placements_; }
+        const std::vector<PlanetChunkKey>& ResidentCells() const { return residentCells_; }
+        const PlanetGroveScatterStreamingStats& Stats() const { return stats_; }
+
+    private:
+        PlanetDefinition definition_;
+        PlanetReferenceFrame frame_;
+        Grove::ScatterRecipe recipe_;
+        std::size_t variantCount_ = 0;
+        PlanetGroveScatterStreamingSettings settings_;
+        std::map<PlanetChunkKey, std::vector<Grove::Placement>, PlanetGroveCellOrder> cells_;
+        std::vector<PlanetChunkKey> residentCells_;
+        std::vector<Grove::Placement> placements_;
+        PlanetGroveScatterStreamingStats stats_;
+    };
+
+} // namespace Crescendo

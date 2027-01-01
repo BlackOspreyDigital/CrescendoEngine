@@ -197,6 +197,10 @@ namespace Crescendo {
         glm::vec4 alphaParams;                   // alpha, mode, cutoff, texture UV1 mask and surface flags
         glm::vec4 volumeTextures;                // transmission ID, thickness ID, optics flags, occlusion ID
         glm::vec4 emissive;                      // rgb = imported emissive radiance, w = texture ID
+        glm::vec4 planetCenter;                  // xyz = planet center camera-relative, w = seed phase
+        glm::vec4 planetLocal;                   // xyz = chunk local center (planet-local), w = amplitude
+        glm::vec4 planetRockColor;               // rgb = rock palette
+        glm::vec4 planetHighColor;               // rgb = highland palette
     };
 
     struct GroveGPUInstance {
@@ -462,6 +466,11 @@ namespace Crescendo {
         int acquireMesh(const std::string& path, const std::string& name, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices)override;
         bool updateMesh(int meshID, const std::vector<Vertex>& vertices) override;
         int setProceduralMesh(int meshID, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) override;
+        uint64_t acquirePlanetChunkMesh(const PlanetChunkKey& key, uint64_t revision,
+            const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) override;
+        void releasePlanetChunkMesh(uint64_t handle) override;
+        void setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) override;
+        PlanetRenderStats GetPlanetRenderStats() const override { return planetStats; }
         int acquireTexture(const std::string& path)override;
         int acquireMaterialTexture(const std::string& path, MaterialTextureRole role) override;
         bool materialTextureIsSrgb(int id) const;
@@ -623,6 +632,8 @@ namespace Crescendo {
         void destroyRetiredProjectResource(const ProjectRetirement& retirement);
         void retireProjectResource(const ProjectRetirement& retirement);
         void collectRetiredProjectResources();
+        void collectRetiredPlanetChunkMeshes();
+        void destroyPlanetChunkMeshSlot(int meshID);
         void finishProjectSubmissions();
         VulkanImage loadMaterialTexture(const std::string& path, MaterialTextureRole role, std::string* error);
         // Caller has waited for device idle.
@@ -664,6 +675,27 @@ namespace Crescendo {
             bool impostorSupported = false;
             float windStiffness = 1.0f;
         };
+        struct PlanetChunkRenderEntry {
+            PlanetChunkKey key;
+            uint64_t revision = 0;
+            uint64_t handle = 0;
+            int meshId = -1;
+            glm::dvec3 localCenter{0.0};
+            float localRadius = 0.0f;
+            uint64_t bytes = 0;
+        };
+        struct PlanetFrameOverride {
+            PlanetReferenceFrame frame;
+            float radius = 0.0f;
+        };
+        struct PlanetChunkRetirement {
+            int meshId = -1;
+            uint64_t afterSerial = 0;
+        };
+        std::map<uint64_t, PlanetChunkRenderEntry> planetChunkResources;
+        std::map<PlanetId, PlanetFrameOverride> planetFrameOverrides;
+        std::vector<PlanetChunkRetirement> planetChunkRetirements;
+        PlanetRenderStats planetStats{};
         std::map<std::string, GroveSpeciesGPU> groveSpeciesCache;
         Grove::CullState groveCullState;
         const Scene* groveCullScene = nullptr;

@@ -22,6 +22,7 @@ inline constexpr std::uint32_t MaxSurfaceLayers = 8;
 inline constexpr std::string_view SurfaceBaseLayerName = "base";
 inline constexpr std::string_view SurfaceGrassLayerName = "grass";
 inline constexpr std::string_view SurfaceDirtLayerName = "dirt";
+inline constexpr std::string_view SurfacePlanetLayerName = "planet";
 
 uint64_t SurfaceLayerIdOf(std::string_view name);
 

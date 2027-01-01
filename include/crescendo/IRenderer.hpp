@@ -7,6 +7,7 @@
 #include <crescendo/Billboard.hpp>
 #include <crescendo/AuxiliaryView.hpp>
 #include <crescendo/GroveVegetation.hpp>
+#include <crescendo/PlanetChunk.hpp>
 #include <string>
 
 namespace Crescendo {
@@ -79,6 +80,23 @@ namespace Crescendo {
         // On the render thread before draw recording, pass -1 to allocate or a live ID
         // returned by this method to replace it. Either array empty releases the ID.
         virtual int setProceduralMesh(int meshID, const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) = 0;
+        // Planet chunk residency hook. The default implementation keeps the
+        // existing procedural mesh path usable for backends without chunk
+        // rendering; native Vulkan uploads/releases through its procedural
+        // mesh storage until the Phase 12F chunk renderer consumes the handles.
+        virtual uint64_t acquirePlanetChunkMesh(const PlanetChunkKey& key, uint64_t revision,
+            const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) {
+            (void)key; (void)revision; (void)vertices; (void)indices;
+            return 0;
+        }
+        virtual void releasePlanetChunkMesh(uint64_t handle) { (void)handle; }
+        // Optional planet frame for rendering streamed chunk handles. Scene
+        // planets with VoxelPlanetComponent are synchronized automatically;
+        // this hook supports standalone/project chunk streaming.
+        virtual void setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) {
+            (void)id; (void)frame; (void)radius;
+        }
+        virtual PlanetRenderStats GetPlanetRenderStats() const { return {}; }
         virtual int acquireTexture(const std::string& texturePath) = 0;
         virtual int acquireMaterialTexture(const std::string& texturePath, MaterialTextureRole) { return acquireTexture(texturePath); }
         virtual void loadSkybox(const std::string& path, Scene* scene) {}

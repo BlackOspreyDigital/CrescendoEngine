@@ -1065,10 +1065,15 @@ bool Vegetation::RebuildScatterInternal(const Scene& scene, bool rebuildAll, Sca
     }
 
     // Rebuild generated placements in deterministic recipe/cell order without moving manual placements.
+    // Provider-owned placements are preserved separately from recipe-generated placements.
     std::vector<Placement> next;
     next.reserve(placements_.size());
     for (const auto& placement : placements_) {
         if (placement.owner.empty()) next.push_back(placement);
+    }
+    for (const auto& [providerId, provider] : providerPlacements_) {
+        (void)providerId;
+        for (const Placement& placement : provider) next.push_back(placement);
     }
     uint32_t streamingInstances = 0;
     const uint32_t streamingInstanceLimit = settings.streaming.enabled
@@ -1096,7 +1101,8 @@ bool Vegetation::RebuildScatterInternal(const Scene& scene, bool rebuildAll, Sca
             const auto& b = placements_[i];
             if (a.id != b.id || a.owner != b.owner || a.species != b.species || a.variant != b.variant ||
                 a.position != b.position || a.yawDegrees != b.yawDegrees || a.scale != b.scale ||
-                a.tint != b.tint || a.windPhase != b.windPhase) {
+                a.tint != b.tint || a.windPhase != b.windPhase || a.up != b.up ||
+                a.planetId != b.planetId || a.regionId != b.regionId) {
                 changed = true;
                 break;
             }

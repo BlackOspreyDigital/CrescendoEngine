@@ -12,6 +12,32 @@
 #include <glm/trigonometric.hpp>
 
 namespace Crescendo::Grove {
+
+glm::dmat3 PlacementOrientationBasis(const Placement& placement) {
+    glm::dvec3 up(placement.up);
+    const double upLength = glm::length(up);
+    if (!std::isfinite(upLength) || upLength <= 1e-6) up = glm::dvec3(0.0, 0.0, 1.0);
+    else up /= upLength;
+    const glm::dvec3 reference = std::abs(up.x) < 0.9 ? glm::dvec3(1.0, 0.0, 0.0)
+        : glm::dvec3(0.0, 1.0, 0.0);
+    glm::dvec3 right = reference - up * glm::dot(reference, up);
+    const double rightLength = glm::length(right);
+    if (!std::isfinite(rightLength) || rightLength <= 1e-12) right = glm::dvec3(1.0, 0.0, 0.0);
+    else right /= rightLength;
+    double yaw = glm::radians(static_cast<double>(placement.yawDegrees));
+    if (!std::isfinite(yaw)) yaw = 0.0;
+    const double c = std::cos(yaw);
+    const double s = std::sin(yaw);
+    const glm::dvec3 rotatedRight = right * c + glm::cross(up, right) * s;
+    const glm::dvec3 forward = glm::cross(up, rotatedRight);
+    return glm::dmat3(rotatedRight, forward, up);
+}
+
+glm::dmat4 PlacementModelMatrix(const Placement& placement, glm::dvec3 cameraWorldPosition) {
+    return glm::translate(glm::dmat4(1.0), placement.position - cameraWorldPosition) *
+        glm::dmat4(PlacementOrientationBasis(placement)) *
+        glm::scale(glm::dmat4(1.0), glm::dvec3(placement.scale));
+}
 namespace {
 
 bool Finite(const glm::dvec3& v) {
@@ -374,9 +400,12 @@ bool Vegetation::ValidateManualPlacementBase(const Placement& placement, std::st
         if (error) *error = "placement '" + placement.id + "' variant is out of range";
         return false;
     }
+    const glm::dvec3 up(placement.up);
     if (!Finite(placement.position) || !std::isfinite(placement.yawDegrees) ||
         !std::isfinite(placement.scale) || placement.scale <= 0.0f || !Finite(placement.tint) ||
-        !std::isfinite(placement.windPhase)) {
+        !std::isfinite(placement.windPhase) || !std::isfinite(up.x) ||
+        !std::isfinite(up.y) || !std::isfinite(up.z) ||
+        glm::length(up) <= 1e-6) {
         if (error) *error = "placement '" + placement.id + "' has invalid transform or tint";
         return false;
     }
@@ -439,6 +468,72 @@ bool Vegetation::AddPlacements(std::vector<Placement> batch, std::string* error)
     return true;
 }
 
+bool Vegetation::ReplaceProviderPlacements(std::string_view providerId,
+                                           std::vector<Placement> placements,
+                                           std::string* error) {
+    if (providerId.empty() || providerId.size() > 64) {
+        if (error) *error = "provider placement id must be 1-64 characters";
+        return false;
+    }
+    const std::string provider(providerId);
+    std::unordered_set<std::string> oldIds;
+    if (const auto found = providerPlacements_.find(provider); found != providerPlacements_.end()) {
+        for (const Placement& placement : found->second) oldIds.insert(placement.id);
+    }
+    std::unordered_set<std::string> ids;
+    ids.reserve(placements_.size() + placements.size());
+    for (const Placement& existing : placements_) {
+        if (oldIds.find(existing.id) == oldIds.end()) ids.insert(existing.id);
+    }
+    std::vector<Placement> validated;
+    validated.reserve(placements.size());
+    for (Placement& placement : placements) {
+        if (placement.owner.empty()) {
+            if (error) *error = "provider placement '" + placement.id + "' must have a non-empty owner";
+            return false;
+        }
+        Placement check = placement;
+        check.owner.clear();
+        if (!ValidateManualPlacementBase(check, error)) return false;
+        if (!ids.insert(placement.id).second) {
+            if (error) *error = "duplicate placement id '" + placement.id + "'";
+            return false;
+        }
+        validated.push_back(std::move(placement));
+    }
+    std::size_t removedCount = 0;
+    for (const Placement& existing : placements_)
+        if (oldIds.find(existing.id) != oldIds.end()) ++removedCount;
+    const std::size_t keptCount = placements_.size() - removedCount;
+    if (keptCount > MaxGrovePlacements || validated.size() > MaxGrovePlacements - keptCount) {
+        if (error) *error = "placement count exceeds the Grove limit";
+        return false;
+    }
+    const bool hasProviderPlacements = !validated.empty();
+    if (!hasProviderPlacements) providerPlacements_.erase(provider);
+    else providerPlacements_[provider] = validated;
+    std::vector<Placement> next;
+    next.reserve(keptCount + validated.size());
+    for (Placement& existing : placements_) {
+        if (oldIds.find(existing.id) == oldIds.end()) next.push_back(std::move(existing));
+    }
+    for (Placement& placement : validated) next.push_back(std::move(placement));
+    placements_ = std::move(next);
+    cellsValid_ = false;
+    placementBounds_.clear();
+    ++revision_;
+    return true;
+}
+
+bool Vegetation::RemoveProviderPlacements(std::string_view providerId, std::string* error) {
+    return ReplaceProviderPlacements(providerId, {}, error);
+}
+
+std::size_t Vegetation::ProviderPlacementCount(std::string_view providerId) const {
+    const auto found = providerPlacements_.find(std::string(providerId));
+    return found == providerPlacements_.end() ? 0 : found->second.size();
+}
+
 bool Vegetation::RemovePlacement(std::string_view id, std::string* error) {
     const auto found = std::find_if(placements_.begin(), placements_.end(),
         [&](const Placement& placement) { return placement.id == id; });
@@ -488,6 +583,7 @@ void Vegetation::Clear() {
     placementBounds_.clear();
     scatterRecipes_.clear();
     scatterLayers_.clear();
+    providerPlacements_.clear();
     lastScatterStats_ = {};
     lastStreamingStats_ = {};
     streamingCameraValid_ = false;
@@ -533,9 +629,7 @@ bool Vegetation::ComputePlacementBounds(std::string* error) const {
         }
         const auto& variant = species->prepared.variants[placement.variant];
         const double windStiffness = std::max(0.25, static_cast<double>(species->prepared.windStiffness));
-        const double yaw = glm::radians(static_cast<double>(placement.yawDegrees));
-        const double c = std::cos(yaw);
-        const double s = std::sin(yaw);
+        const glm::dmat3 basis = PlacementOrientationBasis(placement);
         const double scale = placement.scale;
         glm::dvec3 minimum(std::numeric_limits<double>::infinity());
         glm::dvec3 maximum(-std::numeric_limits<double>::infinity());
@@ -554,10 +648,7 @@ bool Vegetation::ComputePlacementBounds(std::string* error) const {
                     (corner & 2) ? hi.y : lo.y,
                     (corner & 4) ? hi.z : lo.z};
                 localRadius = std::max(localRadius, glm::length(p));
-                const glm::dvec3 rotated{
-                    (c * p.x - s * p.y) * scale,
-                    (s * p.x + c * p.y) * scale,
-                    p.z * scale};
+                const glm::dvec3 rotated = basis * (p * scale);
                 const glm::dvec3 world = rotated + placement.position;
                 minimum = glm::min(minimum, world);
                 maximum = glm::max(maximum, world);
@@ -700,6 +791,15 @@ Selection Vegetation::Select(const SelectionView& view, const CullSettings& conf
     const double crossfade = std::max(0.0, config.crossfadeMeters);
     const uint32_t visibleLimit = std::min<uint32_t>(config.maxVisibleInstances, MaxGroveInstances);
     const uint32_t shadowLimit = std::min<uint32_t>(config.maxShadowInstances, MaxGroveInstances);
+    const uint32_t visibleRegionLimit = config.maxVisibleInstancesPerRegion;
+    const uint32_t shadowRegionLimit = config.maxShadowInstancesPerRegion;
+    {
+        std::map<uint64_t, bool> regions;
+        for (const auto& placement : placements_) {
+            if (placement.regionId != 0) regions.emplace(placement.regionId, true);
+        }
+        result.stats.regions = static_cast<uint32_t>(regions.size());
+    }
 
     struct Candidate {
         InstanceRef ref;
@@ -859,23 +959,47 @@ Selection Vegetation::Select(const SelectionView& view, const CullSettings& conf
     result.stats.shadowBeforeBudget = static_cast<uint32_t>(shadow.size());
     const std::size_t visibleCount = std::min<std::size_t>(visible.size(), visibleLimit);
     const std::size_t shadowCount = std::min<std::size_t>(shadow.size(), shadowLimit);
-    result.stats.droppedVisible = static_cast<uint32_t>(visible.size() - visibleCount);
-    result.stats.droppedShadow = static_cast<uint32_t>(shadow.size() - shadowCount);
     result.visible.reserve(visibleCount);
     result.shadow.reserve(shadowCount);
-    for (std::size_t i = 0; i < visibleCount; ++i) {
-        result.visible.push_back(visible[i].ref);
-        if (visible[i].ref.lod < result.stats.visibleLods.size()) ++result.stats.visibleLods[visible[i].ref.lod];
-        if (visible[i].ref.lodBlend > 0.0f) ++result.stats.visibleCrossfade;
-        if (visible[i].ref.impostor) ++result.stats.visibleImpostors;
+    std::map<uint64_t, uint32_t> visibleRegionCounts;
+    std::map<uint64_t, uint32_t> shadowRegionCounts;
+    for (std::size_t i = 0; i < visible.size() && result.visible.size() < visibleCount; ++i) {
+        const InstanceRef& ref = visible[i].ref;
+        const uint64_t region = placements_[ref.placement].regionId;
+        if (region != 0 && visibleRegionLimit > 0) {
+            uint32_t& used = visibleRegionCounts[region];
+            if (used >= visibleRegionLimit) {
+                ++result.stats.regionBudgetDroppedVisible;
+                continue;
+            }
+            ++used;
+        }
+        result.visible.push_back(ref);
+        if (ref.lod < result.stats.visibleLods.size()) ++result.stats.visibleLods[ref.lod];
+        if (ref.lodBlend > 0.0f) ++result.stats.visibleCrossfade;
+        if (ref.impostor) ++result.stats.visibleImpostors;
     }
-    for (std::size_t i = 0; i < shadowCount; ++i) {
-        result.shadow.push_back(shadow[i].ref);
-        if (shadow[i].ref.lod < result.stats.shadowLods.size()) ++result.stats.shadowLods[shadow[i].ref.lod];
-        if (shadow[i].ref.lodBlend > 0.0f) ++result.stats.shadowCrossfade;
+    for (std::size_t i = 0; i < shadow.size() && result.shadow.size() < shadowCount; ++i) {
+        const InstanceRef& ref = shadow[i].ref;
+        const uint64_t region = placements_[ref.placement].regionId;
+        if (region != 0 && shadowRegionLimit > 0) {
+            uint32_t& used = shadowRegionCounts[region];
+            if (used >= shadowRegionLimit) {
+                ++result.stats.regionBudgetDroppedShadow;
+                continue;
+            }
+            ++used;
+        }
+        result.shadow.push_back(ref);
+        if (ref.lod < result.stats.shadowLods.size()) ++result.stats.shadowLods[ref.lod];
+        if (ref.lodBlend > 0.0f) ++result.stats.shadowCrossfade;
     }
-    result.stats.visible = static_cast<uint32_t>(visibleCount);
-    result.stats.shadow = static_cast<uint32_t>(shadowCount);
+    result.stats.droppedVisible = static_cast<uint32_t>(
+        visible.size() - result.visible.size());
+    result.stats.droppedShadow = static_cast<uint32_t>(
+        shadow.size() - result.shadow.size());
+    result.stats.visible = static_cast<uint32_t>(result.visible.size());
+    result.stats.shadow = static_cast<uint32_t>(result.shadow.size());
     return result;
 }
 

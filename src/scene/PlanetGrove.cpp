@@ -1,0 +1,601 @@
+#include <crescendo/PlanetGrove.hpp>
+#include <crescendo/PlanetDensity.hpp>
+#include <crescendo/PlanetSurface.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <set>
+#include <string>
+#include <tuple>
+
+namespace Crescendo {
+    namespace {
+        constexpr double MaxPlanetCandidatesPerCell = 4096.0;
+        constexpr double Pi = 3.14159265358979323846;
+
+        uint64_t Mix(uint64_t value) {
+            value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+            value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
+            return value ^ (value >> 31);
+        }
+
+        template<class T>
+        void HashBytes(uint64_t& hash, const T& value) {
+            const auto* bytes = reinterpret_cast<const unsigned char*>(&value);
+            for (std::size_t i = 0; i < sizeof(T); ++i) {
+                hash ^= bytes[i];
+                hash *= 1099511628211ULL;
+            }
+        }
+
+        uint64_t HashPlanetCell(const Grove::ScatterRecipe& recipe,
+                                const PlanetChunkKey& cell, uint32_t index, uint32_t tag) {
+            uint64_t hash = 14695981039346656037ULL;
+            HashBytes(hash, recipe.seed);
+            for (const char ch : recipe.id) {
+                hash ^= static_cast<unsigned char>(ch);
+                hash *= 1099511628211ULL;
+            }
+            HashBytes(hash, cell.planetId);
+            HashBytes(hash, static_cast<uint64_t>(cell.face));
+            HashBytes(hash, static_cast<uint64_t>(cell.level));
+            HashBytes(hash, static_cast<uint64_t>(cell.x));
+            HashBytes(hash, static_cast<uint64_t>(cell.y));
+            HashBytes(hash, static_cast<uint64_t>(cell.radialBand));
+            HashBytes(hash, index);
+            HashBytes(hash, tag);
+            return Mix(hash);
+        }
+
+        uint64_t HashPlanetWeather(const Grove::ScatterRecipe& recipe, PlanetId planetId,
+                                   PlanetCubeFace face, int32_t x, int32_t y, uint32_t tag) {
+            uint64_t hash = 14695981039346656037ULL;
+            HashBytes(hash, recipe.seed);
+            for (const char ch : recipe.id) {
+                hash ^= static_cast<unsigned char>(ch);
+                hash *= 1099511628211ULL;
+            }
+            HashBytes(hash, planetId);
+            HashBytes(hash, static_cast<uint64_t>(face));
+            HashBytes(hash, x);
+            HashBytes(hash, y);
+            HashBytes(hash, tag);
+            return Mix(hash);
+        }
+
+        double Unit(uint64_t value) {
+            return static_cast<double>(value >> 11) * 0x1p-53;
+        }
+
+        bool ValidFrame(const PlanetReferenceFrame& frame) {
+            const double orientationLength = glm::length(frame.orientation);
+            if (!std::isfinite(orientationLength) || orientationLength <= 1e-12) return false;
+            if (!std::isfinite(frame.origin.x) || !std::isfinite(frame.origin.y) ||
+                !std::isfinite(frame.origin.z)) return false;
+            return std::isfinite(frame.scale.x) && std::isfinite(frame.scale.y) &&
+                std::isfinite(frame.scale.z) && std::abs(frame.scale.x) > 1e-12 &&
+                std::abs(frame.scale.y) > 1e-12 && std::abs(frame.scale.z) > 1e-12;
+        }
+
+        double CellSurfaceArea(const PlanetDefinition& definition,
+                               const PlanetReferenceFrame& frame,
+                               const PlanetChunkKey& cell) {
+            const uint64_t grid = 1ULL << cell.level;
+            const double s0 = 2.0 * static_cast<double>(cell.x) / grid - 1.0;
+            const double s1 = 2.0 * static_cast<double>(cell.x + 1) / grid - 1.0;
+            const double t0 = 2.0 * static_cast<double>(cell.y) / grid - 1.0;
+            const double t1 = 2.0 * static_cast<double>(cell.y + 1) / grid - 1.0;
+            constexpr int samples = 3;
+            glm::dvec3 positions[samples + 1][samples + 1];
+            PlanetDensityField field(definition);
+            for (int j = 0; j <= samples; ++j) {
+                for (int i = 0; i <= samples; ++i) {
+                    const double s = s0 + (s1 - s0) * static_cast<double>(i) / samples;
+                    const double t = t0 + (t1 - t0) * static_cast<double>(j) / samples;
+                    const glm::dvec3 direction = PlanetChunkHierarchy::FaceToDirection(cell.face, s, t);
+                    const double radius = field.SurfaceRadiusAt(direction);
+                    if (!std::isfinite(radius) || radius <= 0.0) return 0.0;
+                    positions[j][i] = frame.ToWorld(direction * radius);
+                    if (!std::isfinite(positions[j][i].x) || !std::isfinite(positions[j][i].y) ||
+                        !std::isfinite(positions[j][i].z)) return 0.0;
+                }
+            }
+            double area = 0.0;
+            for (int j = 0; j < samples; ++j) {
+                for (int i = 0; i < samples; ++i) {
+                    const glm::dvec3 a = positions[j][i];
+                    const glm::dvec3 b = positions[j][i + 1];
+                    const glm::dvec3 c = positions[j + 1][i + 1];
+                    const glm::dvec3 d = positions[j + 1][i];
+                    area += 0.5 * glm::length(glm::cross(b - a, c - a));
+                    area += 0.5 * glm::length(glm::cross(c - a, d - a));
+                }
+            }
+            return std::isfinite(area) && area > 0.0 ? area : 0.0;
+        }
+
+        double DensityWeather(const Grove::ScatterRecipe& recipe, const PlanetChunkKey& cell) {
+            if (recipe.densityVariation <= 0.0) return 1.0;
+            const double scale = std::max(recipe.clusterScale, 1.0);
+            const double gx = (static_cast<double>(cell.x) + 0.5) * recipe.cellSize / scale;
+            const double gy = (static_cast<double>(cell.y) + 0.5) * recipe.cellSize / scale;
+            const int32_t ix = static_cast<int32_t>(std::floor(gx));
+            const int32_t iy = static_cast<int32_t>(std::floor(gy));
+            const double fx = gx - static_cast<double>(ix);
+            const double fy = gy - static_cast<double>(iy);
+            const auto corner = [&](int32_t cx, int32_t cy) {
+                return Unit(HashPlanetWeather(recipe, cell.planetId, cell.face, cx, cy, 0xD1));
+            };
+            const double smoothX = fx * fx * (3.0 - 2.0 * fx);
+            const double smoothY = fy * fy * (3.0 - 2.0 * fy);
+            const double a = glm::mix(corner(ix, iy), corner(ix + 1, iy), smoothX);
+            const double b = glm::mix(corner(ix, iy + 1), corner(ix + 1, iy + 1), smoothX);
+            const double noise = glm::mix(a, b, smoothY);
+            return 1.0 + recipe.densityVariation * (2.0 * noise - 1.0);
+        }
+
+        bool SatisfiesEdgeClearance(const PlanetBiomeSurfaceSampler& sampler,
+                                    const PlanetReferenceFrame& frame,
+                                    const SurfaceSample& center,
+                                    const Grove::ScatterSurfaceFilter& filter) {
+            if (filter.edgeClearance <= 0.0) return true;
+            glm::dvec3 up;
+            glm::dvec3 tangent;
+            glm::dvec3 bitangent;
+            if (!frame.BuildTangentFrame(center.position, up, tangent, bitangent, glm::dvec3(0.0, 0.0, 1.0)))
+                return false;
+            constexpr int directions = 8;
+            for (int i = 0; i < directions; ++i) {
+                const double angle = (2.0 * Pi * i) / directions;
+                const glm::dvec3 offset = tangent * std::cos(angle) + bitangent * std::sin(angle);
+                SurfaceQuery query;
+                query.position = center.position + offset * filter.edgeClearance;
+                query.up = glm::vec3(frame.WorldUpAt(query.position));
+                SurfaceSample sample;
+                if (!sampler.Sample(query, sample) ||
+                    Grove::EvaluateScatterSurfaceFilter(filter, sample).state != Grove::SurfaceEligibility::Allowed)
+                    return false;
+            }
+            return true;
+        }
+
+        glm::dvec3 CellCenterWorld(const PlanetDefinition& definition,
+                                   const PlanetReferenceFrame& frame,
+                                   const PlanetChunkKey& cell) {
+            const uint64_t grid = 1ULL << cell.level;
+            const double s = (2.0 * static_cast<double>(cell.x) / grid - 1.0 +
+                2.0 * static_cast<double>(cell.x + 1) / grid - 1.0) * 0.5;
+            const double t = (2.0 * static_cast<double>(cell.y) / grid - 1.0 +
+                2.0 * static_cast<double>(cell.y + 1) / grid - 1.0) * 0.5;
+            const glm::dvec3 direction = PlanetChunkHierarchy::FaceToDirection(cell.face, s, t);
+            PlanetDensityField field(definition);
+            const double radius = field.SurfaceRadiusAt(direction);
+            if (!std::isfinite(radius) || radius <= 0.0) return glm::dvec3(0.0);
+            return frame.ToWorld(direction * radius);
+        }
+
+        std::string PlanetPlacementId(const Grove::ScatterRecipe& recipe,
+                                      const PlanetChunkKey& cell, uint32_t index) {
+            return "planet_" + recipe.id + "_" + std::to_string(cell.Hash()) + "_" +
+                std::to_string(index);
+        }
+    }
+
+    int PlanetGroveScatterLevel(const PlanetDefinition& definition, double cellSize) {
+        if (!std::isfinite(definition.radius) || definition.radius <= 0.0f ||
+            !std::isfinite(cellSize) || cellSize <= 0.0) return 0;
+        const double faceArc = 0.5 * Pi * static_cast<double>(definition.radius);
+        const double ratio = faceArc / cellSize;
+        if (ratio <= 1.0) return 0;
+        return std::clamp(static_cast<int>(std::ceil(std::log2(ratio))), 0, 20);
+    }
+
+    bool PlanetGroveCellForWorld(const PlanetDefinition& definition,
+                                 const PlanetReferenceFrame& frame,
+                                 double cellSize,
+                                 glm::dvec3 worldPosition,
+                                 PlanetChunkKey& out) {
+        out = {};
+        if (!ValidFrame(frame)) return false;
+        std::string validationError;
+        if (!definition.Validate(&validationError)) return false;
+        if (!std::isfinite(worldPosition.x) || !std::isfinite(worldPosition.y) ||
+            !std::isfinite(worldPosition.z)) return false;
+        const glm::dvec3 local = frame.ToLocal(worldPosition);
+        const double length = glm::length(local);
+        if (!std::isfinite(length) || length <= 1e-9) return false;
+        PlanetCubeFace face = PlanetCubeFace::PositiveX;
+        double u = 0.0;
+        double v = 0.0;
+        if (!PlanetChunkHierarchy::DirectionToFaceUV(local / length, face, u, v)) return false;
+        const int level = PlanetGroveScatterLevel(definition, cellSize);
+        const uint64_t grid = 1ULL << level;
+        const int x = std::clamp(static_cast<int>(std::floor(u * grid)), 0,
+            static_cast<int>(grid) - 1);
+        const int y = std::clamp(static_cast<int>(std::floor(v * grid)), 0,
+            static_cast<int>(grid) - 1);
+        out.planetId = definition.id;
+        out.face = face;
+        out.level = level;
+        out.x = x;
+        out.y = y;
+        out.radialBand = 0;
+        return true;
+    }
+
+    std::vector<Grove::Placement> GeneratePlanetGroveCell(
+        const PlanetDefinition& definition,
+        const PlanetReferenceFrame& frame,
+        const Grove::ScatterRecipe& recipe,
+        std::size_t variantCount,
+        const PlanetChunkKey& cell,
+        Grove::ScatterStats* stats,
+        std::string* error) {
+        if (stats) *stats = {};
+        if (error) error->clear();
+        if (variantCount == 0) return {};
+        if (!ValidFrame(frame)) {
+            if (error) *error = "planet Grove scatter requires a valid reference frame";
+            return {};
+        }
+        std::string validationError;
+        if (!definition.Validate(&validationError)) {
+            if (error) *error = validationError;
+            return {};
+        }
+        if (!Grove::ValidateScatterRecipe(recipe, &validationError)) {
+            if (error) *error = validationError;
+            return {};
+        }
+        if (!recipe.exclusions.empty()) {
+            if (error) *error = "planet Grove scatter does not support world-XY exclusions";
+            return {};
+        }
+        if (cell.planetId != definition.id || cell.radialBand != 0) {
+            if (error) *error = "planet Grove scatter cell does not match the planet";
+            return {};
+        }
+        if (cell.level < 0 || cell.level > 20) {
+            if (error) *error = "planet Grove scatter cell level is out of range";
+            return {};
+        }
+        const uint64_t grid = 1ULL << cell.level;
+        if (cell.x < 0 || cell.y < 0 || static_cast<uint64_t>(cell.x) >= grid ||
+            static_cast<uint64_t>(cell.y) >= grid) {
+            if (error) *error = "planet Grove scatter cell coordinates are out of range";
+            return {};
+        }
+        const double area = CellSurfaceArea(definition, frame, cell);
+        if (area <= 0.0) {
+            if (error) *error = "planet Grove scatter cell has invalid area";
+            return {};
+        }
+
+        double expected = recipe.densityPerHectare * area / 10000.0;
+        expected *= DensityWeather(recipe, cell);
+        expected = std::clamp(expected, 0.0, MaxPlanetCandidatesPerCell);
+        const uint64_t base = static_cast<uint64_t>(std::floor(expected));
+        const double fraction = expected - static_cast<double>(base);
+        uint64_t count = base;
+        if (fraction > 0.0 && Unit(HashPlanetCell(recipe, cell, 0, 0xA1)) < fraction) ++count;
+
+        Grove::ScatterStats localStats;
+        localStats.cellsConsidered = 1;
+        localStats.cellsRebuilt = 1;
+        PlanetBiomeSurfaceSampler sampler(definition, frame, PlanetSurfaceRevision(definition, frame));
+        std::vector<Grove::Placement> result;
+        result.reserve(static_cast<std::size_t>(count));
+        std::vector<glm::dvec3> acceptedPositions;
+        acceptedPositions.reserve(static_cast<std::size_t>(count));
+
+        const double s0 = 2.0 * static_cast<double>(cell.x) / grid - 1.0;
+        const double s1 = 2.0 * static_cast<double>(cell.x + 1) / grid - 1.0;
+        const double t0 = 2.0 * static_cast<double>(cell.y) / grid - 1.0;
+        const double t1 = 2.0 * static_cast<double>(cell.y + 1) / grid - 1.0;
+        const double queryRadius = std::max(static_cast<double>(definition.radius), 1.0);
+        for (uint32_t index = 0; index < static_cast<uint32_t>(count); ++index) {
+            ++localStats.candidates;
+            const double u = Unit(HashPlanetCell(recipe, cell, index, 0xB1));
+            const double v = Unit(HashPlanetCell(recipe, cell, index, 0xB2));
+            const double s = s0 + (s1 - s0) * u;
+            const double t = t0 + (t1 - t0) * v;
+            const glm::dvec3 direction = PlanetChunkHierarchy::FaceToDirection(cell.face, s, t);
+            SurfaceQuery query;
+            query.position = frame.ToWorld(direction * queryRadius);
+            query.up = glm::vec3(frame.WorldUpAt(query.position));
+            SurfaceSample surface;
+            if (!sampler.Sample(query, surface) || !surface.valid) {
+                ++localStats.rejectedTerrain;
+                continue;
+            }
+            const glm::dvec3 localSurface = frame.ToLocal(surface.position);
+            const double localRadius = glm::length(localSurface);
+            if (!std::isfinite(localRadius)) {
+                ++localStats.rejectedTerrain;
+                continue;
+            }
+            const double height = localRadius - static_cast<double>(definition.radius);
+            if (height < recipe.minHeight || height > recipe.maxHeight) {
+                ++localStats.rejectedHeight;
+                continue;
+            }
+            const float normalLength = glm::length(surface.normal);
+            const float upLength = glm::length(surface.up);
+            if (normalLength <= 1e-6f || upLength <= 1e-6f) {
+                ++localStats.rejectedTerrain;
+                continue;
+            }
+            const double slope = glm::degrees(std::acos(std::clamp(
+                static_cast<double>(glm::dot(surface.normal / normalLength, surface.up / upLength)),
+                -1.0, 1.0)));
+            if (slope > recipe.maxSlopeDegrees) {
+                ++localStats.rejectedSlope;
+                continue;
+            }
+            double allowedWeight = 1.0;
+            if (recipe.surface.enabled) {
+                const Grove::SurfaceFilterResult filter =
+                    Grove::EvaluateScatterSurfaceFilter(recipe.surface, surface);
+                if (filter.state != Grove::SurfaceEligibility::Allowed) {
+                    if (filter.state == Grove::SurfaceEligibility::MissingData)
+                        ++localStats.rejectedSurfaceMissing;
+                    ++localStats.rejectedSurface;
+                    continue;
+                }
+                allowedWeight = filter.allowedWeight;
+                if (!SatisfiesEdgeClearance(sampler, frame, surface, recipe.surface)) {
+                    ++localStats.rejectedSurfaceEdge;
+                    ++localStats.rejectedSurface;
+                    continue;
+                }
+                if (recipe.surface.densityFromWeight > 0.0) {
+                    const double modulation = std::clamp(1.0 - recipe.surface.densityFromWeight +
+                        recipe.surface.densityFromWeight * allowedWeight, 0.0, 1.0);
+                    if (modulation <= 0.0 ||
+                        Unit(HashPlanetCell(recipe, cell, index, 0xB7)) >= modulation) {
+                        ++localStats.rejectedSurfaceDensity;
+                        ++localStats.rejectedSurface;
+                        continue;
+                    }
+                }
+            }
+            bool tooClose = false;
+            for (const glm::dvec3& accepted : acceptedPositions) {
+                if (glm::length(surface.position - accepted) < recipe.minSpacing) {
+                    tooClose = true;
+                    break;
+                }
+            }
+            if (tooClose) {
+                ++localStats.rejectedSpacing;
+                continue;
+            }
+
+            Grove::Placement placement;
+            placement.id = PlanetPlacementId(recipe, cell, index);
+            placement.species = recipe.species;
+            placement.variant = static_cast<uint32_t>(
+                HashPlanetCell(recipe, cell, index, 0xB3) % variantCount);
+            placement.position = surface.position;
+            placement.up = surface.up / upLength;
+            placement.yawDegrees = static_cast<float>(
+                Unit(HashPlanetCell(recipe, cell, index, 0xB4)) * 360.0);
+            placement.scale = static_cast<float>(recipe.scaleMin +
+                (recipe.scaleMax - recipe.scaleMin) * Unit(HashPlanetCell(recipe, cell, index, 0xB5)));
+            placement.tint = {1.0f, 1.0f, 1.0f, 1.0f};
+            placement.owner = recipe.id;
+            placement.windPhase = static_cast<float>(
+                Unit(HashPlanetCell(recipe, cell, index, 0xB6)) * 2.0 * Pi);
+            placement.planetId = definition.id;
+            placement.regionId = cell.Hash();
+            acceptedPositions.push_back(surface.position);
+            result.push_back(std::move(placement));
+        }
+        localStats.placed = static_cast<uint32_t>(result.size());
+        if (stats) *stats = localStats;
+        return result;
+    }
+
+    bool PlanetGroveCellOrder::operator()(const PlanetChunkKey& a, const PlanetChunkKey& b) const {
+        return std::tie(a.planetId, a.face, a.level, a.x, a.y, a.radialBand) <
+            std::tie(b.planetId, b.face, b.level, b.x, b.y, b.radialBand);
+    }
+
+    PlanetGroveScatterStreamer::PlanetGroveScatterStreamer(
+        const PlanetDefinition& definition, const PlanetReferenceFrame& frame,
+        const Grove::ScatterRecipe& recipe, std::size_t variantCount,
+        const PlanetGroveScatterStreamingSettings& settings)
+        : definition_(definition), frame_(frame), recipe_(recipe),
+          variantCount_(variantCount), settings_(settings) {
+        settings_.loadRadius = std::max(0.0, settings_.loadRadius);
+        settings_.unloadRadius = std::max(settings_.loadRadius, settings_.unloadRadius);
+        settings_.maxResidentCells = std::max(1u, settings_.maxResidentCells);
+        settings_.maxResidentInstances = std::max(1u, settings_.maxResidentInstances);
+    }
+
+    void PlanetGroveScatterStreamer::SetReferenceFrame(const PlanetReferenceFrame& frame) {
+        if (frame_.origin == frame.origin && frame_.orientation == frame.orientation &&
+            frame_.scale == frame.scale) return;
+        frame_ = frame;
+        Invalidate();
+    }
+
+    void PlanetGroveScatterStreamer::SetRecipe(const Grove::ScatterRecipe& recipe,
+                                               std::size_t variantCount) {
+        recipe_ = recipe;
+        variantCount_ = variantCount;
+        Invalidate();
+    }
+
+    void PlanetGroveScatterStreamer::SetStreamingSettings(
+        const PlanetGroveScatterStreamingSettings& settings) {
+        settings_ = settings;
+        settings_.loadRadius = std::max(0.0, settings_.loadRadius);
+        settings_.unloadRadius = std::max(settings_.loadRadius, settings_.unloadRadius);
+        settings_.maxResidentCells = std::max(1u, settings_.maxResidentCells);
+        settings_.maxResidentInstances = std::max(1u, settings_.maxResidentInstances);
+    }
+
+    bool PlanetGroveScatterStreamer::Update(glm::dvec3 cameraWorldPosition, std::string* error) {
+        if (error) error->clear();
+        if (variantCount_ == 0) {
+            Clear();
+            return true;
+        }
+        if (!ValidFrame(frame_)) {
+            if (error) *error = "planet Grove scatter streamer requires a valid reference frame";
+            return false;
+        }
+        std::string validationError;
+        if (!definition_.Validate(&validationError)) {
+            if (error) *error = validationError;
+            return false;
+        }
+        if (!Grove::ValidateScatterRecipe(recipe_, &validationError)) {
+            if (error) *error = validationError;
+            return false;
+        }
+        if (!recipe_.exclusions.empty()) {
+            if (error) *error = "planet Grove scatter does not support world-XY exclusions";
+            return false;
+        }
+        if (!std::isfinite(cameraWorldPosition.x) || !std::isfinite(cameraWorldPosition.y) ||
+            !std::isfinite(cameraWorldPosition.z)) {
+            if (error) *error = "planet Grove scatter camera position must be finite";
+            return false;
+        }
+        PlanetChunkKey cameraCell;
+        if (!PlanetGroveCellForWorld(definition_, frame_, recipe_.cellSize,
+                cameraWorldPosition, cameraCell)) {
+            if (error) *error = "planet Grove scatter camera could not be mapped to a cell";
+            return false;
+        }
+
+        PlanetChunkHierarchySettings hierarchySettings;
+        hierarchySettings.cellsPerChunk = 1;
+        hierarchySettings.maxLevel = 20;
+        hierarchySettings.radialBandCount = 1;
+        const PlanetChunkHierarchy hierarchy(definition_, hierarchySettings);
+        const double radius = std::max(static_cast<double>(definition_.radius), 1.0);
+        const double grid = static_cast<double>(1ULL << cameraCell.level);
+        const double cellArc = std::max(1.0, 0.5 * Pi * radius / grid);
+        const int maxDepth = std::clamp(
+            static_cast<int>(std::ceil(settings_.unloadRadius / cellArc)) + 2, 1, 96);
+
+        std::set<PlanetChunkKey, PlanetGroveCellOrder> visited;
+        std::deque<std::pair<PlanetChunkKey, int>> queue;
+        queue.push_back({cameraCell, 0});
+        std::map<PlanetChunkKey, double, PlanetGroveCellOrder> wanted;
+        while (!queue.empty() && visited.size() < 4096) {
+            const auto entry = queue.front();
+            queue.pop_front();
+            const PlanetChunkKey& key = entry.first;
+            if (!visited.insert(key).second) continue;
+            const glm::dvec3 center = CellCenterWorld(definition_, frame_, key);
+            if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z))
+                continue;
+            const double distance = glm::length(center - cameraWorldPosition);
+            const bool resident = cells_.find(key) != cells_.end();
+            const double limit = resident ? settings_.unloadRadius : settings_.loadRadius;
+            if (distance <= limit) wanted[key] = distance;
+            if (entry.second >= maxDepth || distance > settings_.unloadRadius + cellArc * 2.0)
+                continue;
+            for (const PlanetChunkKey& neighbor : hierarchy.Neighbors(key)) {
+                if (neighbor.planetId != definition_.id || neighbor.level != key.level ||
+                    neighbor.radialBand != 0 || neighbor.x < 0 || neighbor.y < 0 ||
+                    static_cast<uint64_t>(neighbor.x) >= static_cast<uint64_t>(grid) ||
+                    static_cast<uint64_t>(neighbor.y) >= static_cast<uint64_t>(grid)) continue;
+                queue.push_back({neighbor, entry.second + 1});
+            }
+        }
+
+        std::vector<std::pair<double, PlanetChunkKey>> ordered;
+        ordered.reserve(wanted.size());
+        for (const auto& [key, distance] : wanted) ordered.push_back({distance, key});
+        std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+            if (a.first != b.first) return a.first < b.first;
+            return PlanetGroveCellOrder{}(a.second, b.second);
+        });
+
+        std::map<PlanetChunkKey, std::vector<Grove::Placement>, PlanetGroveCellOrder> nextCells;
+        uint32_t residentPlacements = 0;
+        uint32_t loaded = 0;
+        uint32_t generated = 0;
+        uint32_t skipped = 0;
+        for (const auto& [distance, key] : ordered) {
+            (void)distance;
+            if (nextCells.size() >= settings_.maxResidentCells) {
+                ++skipped;
+                continue;
+            }
+            const auto old = cells_.find(key);
+            if (old != cells_.end()) {
+                const uint32_t count = static_cast<uint32_t>(old->second.size());
+                if (count > settings_.maxResidentInstances ||
+                    residentPlacements + count > settings_.maxResidentInstances) {
+                    ++skipped;
+                    continue;
+                }
+                nextCells.emplace(key, std::move(old->second));
+                residentPlacements += count;
+                continue;
+            }
+            std::vector<Grove::Placement> generatedPlacements = GeneratePlanetGroveCell(
+                definition_, frame_, recipe_, variantCount_, key, nullptr, nullptr);
+            ++generated;
+            const uint32_t count = static_cast<uint32_t>(generatedPlacements.size());
+            if (count > settings_.maxResidentInstances ||
+                residentPlacements + count > settings_.maxResidentInstances) {
+                ++skipped;
+                continue;
+            }
+            nextCells.emplace(key, std::move(generatedPlacements));
+            residentPlacements += count;
+            ++loaded;
+        }
+
+        uint32_t unloaded = 0;
+        for (const auto& [key, placements] : cells_) {
+            (void)placements;
+            if (nextCells.find(key) == nextCells.end()) ++unloaded;
+        }
+        cells_ = std::move(nextCells);
+        residentCells_.clear();
+        placements_.clear();
+        residentCells_.reserve(cells_.size());
+        placements_.reserve(residentPlacements);
+        for (const auto& [key, cellPlacements] : cells_) {
+            residentCells_.push_back(key);
+            placements_.insert(placements_.end(), cellPlacements.begin(), cellPlacements.end());
+        }
+        stats_.residentCells = static_cast<uint32_t>(cells_.size());
+        stats_.loadedCells = loaded;
+        stats_.unloadedCells = unloaded;
+        stats_.generatedCells += generated;
+        stats_.skippedCells = skipped;
+        stats_.placements = static_cast<uint32_t>(placements_.size());
+        stats_.serial++;
+        return true;
+    }
+
+    void PlanetGroveScatterStreamer::Invalidate() {
+        cells_.clear();
+        residentCells_.clear();
+        placements_.clear();
+        stats_ = {};
+        stats_.serial++;
+    }
+
+    void PlanetGroveScatterStreamer::Clear() {
+        Invalidate();
+    }
+
+    bool PlanetGroveScatterStreamer::SyncToVegetation(Grove::Vegetation& vegetation,
+                                                       std::string* error) const {
+        return vegetation.ReplaceProviderPlacements(recipe_.id, placements_, error);
+    }
+
+} // namespace Crescendo

@@ -245,6 +245,33 @@ public:
         return scale;
     }
 
+    // Creates a double-sided static planet chunk collider in planet-local mesh
+    // space and places it with the planet reference frame transform. The
+    // returned raw id is owned by the caller and released with DestroyCollider.
+    uint32_t CreatePlanetChunkCollider(const std::vector<Vertex>& vertices,
+        const std::vector<uint32_t>& indices, const glm::dvec3& origin,
+        const glm::quat& rotation, glm::vec3 scale, float friction = 1.0f) {
+        const JPH::BodyID body = CreateStaticMeshBody(vertices, indices, origin, rotation, scale,
+            true, friction);
+        return body.IsInvalid() ? 0 : body.GetIndexAndSequenceNumber();
+    }
+
+    // Moves an existing static collider without activating nearby bodies.
+    void SetStaticColliderTransform(uint32_t bodyID_raw, glm::dvec3 position,
+        const glm::quat& rotation) {
+        if (!bodyInterface || bodyID_raw == 0) return;
+        const JPH::BodyID id(bodyID_raw);
+        bodyInterface->SetPositionAndRotation(id,
+            JPH::RVec3(position.x, position.y, position.z),
+            JPH::Quat(rotation.x, rotation.y, rotation.z, rotation.w),
+            JPH::EActivation::DontActivate);
+    }
+
+    void SetStaticColliderScale(uint32_t bodyID_raw, glm::vec3 scale) {
+        if (!bodyInterface || bodyID_raw == 0) return;
+        SetMeshColliderScale(JPH::BodyID(bodyID_raw), scale);
+    }
+
     // The caller owns the added body; it is not tracked in entityBodyMap.
     JPH::BodyID CreateStaticMeshBody(const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices,
         glm::dvec3 position, const glm::quat& rotation, glm::vec3 scale, bool doubleSided, float friction) {
