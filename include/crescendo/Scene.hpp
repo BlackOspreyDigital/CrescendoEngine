@@ -45,6 +45,8 @@ namespace Crescendo {
         float rainIntensity = 1.0f;
         bool enableTimeOfDay = false;
         float timeOfDayHours = 12.0f;
+        bool enableStarMap = false;
+        float starMapIntensity = 1.0f;
         
         glm::vec3 sunDirection = glm::normalize(glm::vec3(0.5f, -1.0f, -0.5f));
         glm::vec3 sunColor     = glm::vec3(1.0f, 0.95f, 0.8f);

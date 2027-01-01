@@ -309,6 +309,7 @@ namespace Crescendo {
     struct GlobalUniforms {
         static constexpr uint32_t maxAreaLights = 16;
         static constexpr uint32_t maxPointLights = 64;
+        static constexpr uint32_t maxAtmospherePlanets = 4;
         glm::mat4 viewProj;
         glm::mat4 view;
         glm::mat4 proj;
@@ -342,6 +343,10 @@ namespace Crescendo {
         glm::vec4 groveWindParams; // x = gust frequency, y = flutter frequency, z = flutter amplitude, w = enabled
         glm::vec4 groveCameraOriginHigh; // power-of-two aligned world anchor base for resident instances
         glm::vec4 groveCameraOriginLow; // camera world position relative to groveCameraOriginHigh
+        glm::vec4 skyStarMap; // x = enabled, y = intensity, z = planet atmosphere count
+        glm::vec4 planetAtmosphereCenter[maxAtmospherePlanets]; // xyz = center camera-relative, w = outer radius
+        glm::vec4 planetAtmosphereParams[maxAtmospherePlanets]; // x = inner radius, y = intensity, z = mie, w = unused
+        glm::vec4 planetAtmosphereRayleigh[maxAtmospherePlanets]; // rgb = rayleigh coefficients, w = unused
     };
 
     struct SceneLightSources {

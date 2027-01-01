@@ -75,6 +75,10 @@ namespace Crescendo {
             {"Enabled", env.enableTimeOfDay},
             {"Hours", env.timeOfDayHours}
         };
+        outData["Environment"]["StarMap"] = {
+            {"Enabled", env.enableStarMap},
+            {"Intensity", env.starMapIntensity}
+        };
         std::string vegetationError;
         const auto vegetationJson = GroveSceneSerializer::Serialize(m_Scene->vegetation, &vegetationError);
         if (!vegetationError.empty()) {

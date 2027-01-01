@@ -1755,6 +1755,10 @@ namespace {
                                 ImGui::SliderFloat("Time of Day", &env.timeOfDayHours, 0.0f, 24.0f, "%.2f h");
                                 ImGui::TextDisabled("Sunset near 18 h");
                             }
+                            ImGui::Checkbox("Star Map", &env.enableStarMap);
+                            ImGui::SetItemTooltip("Adds a deterministic procedural star field to the procedural sky.");
+                            if (env.enableStarMap)
+                                ImGui::SliderFloat("Star Map Intensity", &env.starMapIntensity, 0.0f, 5.0f, "%.2f");
                             ImGui::Checkbox("Scrolling Clouds", &env.enableSkyClouds);
                             ImGui::SetItemTooltip("World-space cloud layers for the procedural sky.");
                             if (env.enableSkyClouds) {

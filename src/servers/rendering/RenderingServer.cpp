@@ -5606,6 +5606,11 @@ namespace Crescendo {
             float amplitude = 0.0f;
             PlanetSurfaceAppearance appearance;
             glm::vec3 atmosphereColor{0.0f};
+            float atmosphereCeiling = 1.0f;
+            float atmosphereFloor = 0.0f;
+            float atmosphereIntensity = 0.0f;
+            float atmosphereMie = 0.0f;
+            glm::vec3 atmosphereRayleigh{0.0f};
             float seedPhase = 0.0f;
             CBaseEntity* materialEntity = nullptr;
         };
@@ -5639,6 +5644,11 @@ namespace Crescendo {
                     std::max(0.0f, planet->settings.caveAmplitude);
                 info.appearance = planet->appearance;
                 info.atmosphereColor = planet->rayleigh * std::max(0.0f, planet->atmosphereIntensity);
+                info.atmosphereCeiling = planet->atmosphereCeiling;
+                info.atmosphereFloor = planet->atmosphereFloor;
+                info.atmosphereIntensity = std::max(0.0f, planet->atmosphereIntensity);
+                info.atmosphereMie = std::max(0.0f, planet->mie);
+                info.atmosphereRayleigh = planet->rayleigh;
                 const double seed = static_cast<double>(planet->settings.seed % 1000003ULL);
                 info.seedPhase = static_cast<float>(std::fmod(seed * 0.6180339887498949, 1.0));
                 info.materialEntity = ent;
@@ -5916,8 +5926,19 @@ namespace Crescendo {
                 data.pos = glm::vec4(glm::vec3(info.frame.origin - cameraWorldPos), 1.0f);
                 data.rot = glm::vec4(glm::eulerAngles(info.frame.orientation), data.rot.w);
                 data.scale = glm::vec4(glm::vec3(info.frame.scale), 1.0f);
+                const double atmosphereScale = std::max({std::abs(info.frame.scale.x),
+                    std::abs(info.frame.scale.y), std::abs(info.frame.scale.z)});
+                const double atmosphereOuter = static_cast<double>(info.radius) *
+                    info.atmosphereCeiling * atmosphereScale;
+                const double atmosphereInner = std::max(0.0, static_cast<double>(info.baseRadius) +
+                    static_cast<double>(info.atmosphereFloor)) * atmosphereScale;
+                const bool cameraInsideAtmosphere = info.atmosphereIntensity > 0.0f &&
+                    atmosphereOuter > atmosphereInner &&
+                    glm::length(info.frame.origin - cameraWorldPos) < atmosphereOuter;
+                // Inside the shell, the sky shader supplies the atmosphere; avoid
+                // painting a second Fresnel haze onto the terrain below it.
                 data.sphereBounds = glm::vec4(info.amplitude, info.appearance.detailStrength,
-                    info.appearance.atmosphereRimStrength, info.baseRadius);
+                    cameraInsideAtmosphere ? 0.0f : info.appearance.atmosphereRimStrength, info.baseRadius);
                 data.planetCenter = glm::vec4(glm::vec3(info.frame.origin - cameraWorldPos), info.seedPhase);
                 data.planetLocal = glm::vec4(0.0f);
                 data.planetRockColor = glm::vec4(info.appearance.rockColor, 0.0f);
@@ -6023,9 +6044,10 @@ namespace Crescendo {
                             const auto& placement = canonicalPlacements[i];
                             if (placement.planetId == 0) continue;
                             const auto frameIt = planetFrames.find(placement.planetId);
+                            if (frameIt == planetFrames.end()) continue;
                             const auto chunksIt = activeChunks.find(placement.planetId);
                             bool supported = false;
-                            if (frameIt != planetFrames.end() && chunksIt != activeChunks.end()) {
+                            if (chunksIt != activeChunks.end()) {
                                 const PlanetReferenceFrame& frame = frameIt->second.frame;
                                 const glm::dvec3 local = frame.ToLocal(placement.position);
                                 const double localLength = glm::length(local);
@@ -6418,6 +6440,47 @@ namespace Crescendo {
             proceduralClouds ? static_cast<float>(environment.skyCloudType) : -1.0f, twilight, daylight);
         globalData.cloudDeck = glm::vec4(static_cast<float>(std::fmod(wind.y / cloudCellMeters, 32.0)),
             cloudControls.size, cloudDeckAmount, (heights[0] + cloudControls.heightOffset) / heights[0]);
+        {
+            std::vector<std::pair<double, const PlanetFrameInfo*>> atmospherePlanets;
+            atmospherePlanets.reserve(planetFrames.size());
+            for (const auto& [id, info] : planetFrames) {
+                (void)id;
+                if (info.atmosphereIntensity <= 0.0f || info.atmosphereCeiling <= 0.0f) continue;
+                const double maxScale = std::max({std::abs(info.frame.scale.x),
+                    std::abs(info.frame.scale.y), std::abs(info.frame.scale.z)});
+                if (maxScale <= 1e-6) continue;
+                const double outerRadius = static_cast<double>(info.radius) * info.atmosphereCeiling * maxScale;
+                const double innerRadius = std::max(0.0, static_cast<double>(info.baseRadius) +
+                    static_cast<double>(info.atmosphereFloor)) * maxScale;
+                if (!(outerRadius > innerRadius)) continue;
+                const glm::dvec3 center = info.frame.origin - cameraWorldPos;
+                atmospherePlanets.push_back({glm::length(center), &info});
+            }
+            std::sort(atmospherePlanets.begin(), atmospherePlanets.end(),
+                [](const auto& a, const auto& b) {
+                    if (a.first != b.first) return a.first < b.first;
+                    return a.second < b.second;
+                });
+            const uint32_t atmosphereCount = static_cast<uint32_t>(
+                std::min<std::size_t>(atmospherePlanets.size(), GlobalUniforms::maxAtmospherePlanets));
+            for (uint32_t i = 0; i < atmosphereCount; ++i) {
+                const PlanetFrameInfo& info = *atmospherePlanets[i].second;
+                const double maxScale = std::max({std::abs(info.frame.scale.x),
+                    std::abs(info.frame.scale.y), std::abs(info.frame.scale.z)});
+                const double outerRadius = static_cast<double>(info.radius) * info.atmosphereCeiling * maxScale;
+                const double innerRadius = std::max(0.0, static_cast<double>(info.baseRadius) +
+                    static_cast<double>(info.atmosphereFloor)) * maxScale;
+                const glm::dvec3 center = info.frame.origin - cameraWorldPos;
+                globalData.planetAtmosphereCenter[i] = glm::vec4(glm::vec3(center), static_cast<float>(outerRadius));
+                globalData.planetAtmosphereParams[i] = glm::vec4(static_cast<float>(innerRadius),
+                    info.atmosphereIntensity, info.atmosphereMie, 0.0f);
+                globalData.planetAtmosphereRayleigh[i] = glm::vec4(info.atmosphereRayleigh, 0.0f);
+            }
+            globalData.skyStarMap = glm::vec4(
+                environment.skyType == SkyType::Procedural && environment.enableStarMap ? 1.0f : 0.0f,
+                std::clamp(environment.starMapIntensity, 0.0f, 5.0f),
+                static_cast<float>(atmosphereCount), 0.0f);
+        }
         memcpy(frameResources.globalUniformBuffersMapped[currentFrame], &globalData, sizeof(GlobalUniforms));
         if (vmaFlushAllocation(allocator, frameResources.globalUniformBuffers[currentFrame].allocation, 0, sizeof(GlobalUniforms)) != VK_SUCCESS)
             throw std::runtime_error("Failed to flush scene uniforms");

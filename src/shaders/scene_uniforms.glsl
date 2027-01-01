@@ -60,6 +60,10 @@ layout(set = 0, binding = 3) uniform GlobalUniforms {
     vec4 groveWindParams; // x = gust frequency, y = flutter frequency, z = flutter amplitude, w = enabled
     vec4 groveCameraOriginHigh; // power-of-two aligned world anchor base for resident instances
     vec4 groveCameraOriginLow; // camera world position relative to groveCameraOriginHigh
+    vec4 skyStarMap; // x = enabled, y = intensity, z = planet atmosphere count
+    vec4 planetAtmosphereCenter[4]; // xyz = center camera-relative, w = outer radius
+    vec4 planetAtmosphereParams[4]; // x = inner radius, y = intensity, z = mie, w = unused
+    vec4 planetAtmosphereRayleigh[4]; // rgb = rayleigh coefficients, w = unused
 } global;
 
 vec3 volumeLocalOffset(vec3 delta, vec4 q) {

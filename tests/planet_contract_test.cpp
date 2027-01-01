@@ -253,6 +253,8 @@ void CheckSerializationRoundTrip() {
     planet->appearance.detailStrength = 0.7f;
     planet->appearance.atmosphereRimStrength = 1.35f;
     planet->appearance.roughness = 0.88f;
+    scene.environment.enableStarMap = true;
+    scene.environment.starMapIntensity = 2.25f;
     scene.RefreshCaches();
     Require(scene.planets.size() == 1, "planet cache was not populated before serialization");
 
@@ -355,6 +357,9 @@ void CheckSerializationRoundTrip() {
     SceneSerializer reader(&reloaded, &reloadRenderer);
     Require(reader.Deserialize(scenePath.string()), "planet scene deserialization failed");
     Require(reloaded.planets.size() == 1, "deserialized planet was not added to Scene cache");
+    Require(reloaded.environment.enableStarMap &&
+            std::abs(reloaded.environment.starMapIntensity - 2.25f) < 1e-6f,
+            "procedural star map settings did not round-trip");
     CBaseEntity* loaded = reloaded.planets.front();
     auto* loadedPlanet = loaded->GetComponent<Voxel::VoxelPlanetComponent>();
     Require(loadedPlanet != nullptr, "deserialized entity has no planet component");

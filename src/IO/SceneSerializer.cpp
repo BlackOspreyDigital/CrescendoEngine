@@ -286,6 +286,11 @@ namespace Crescendo {
                     savedEnvironment.enableTimeOfDay = clock->value("Enabled", savedEnvironment.enableTimeOfDay);
                     savedEnvironment.timeOfDayHours = std::clamp(clock->value("Hours", savedEnvironment.timeOfDayHours), 0.0f, 24.0f);
                 }
+                if (const auto stars = env->find("StarMap"); stars != env->end()) {
+                    savedEnvironment.enableStarMap = stars->value("Enabled", savedEnvironment.enableStarMap);
+                    savedEnvironment.starMapIntensity = std::clamp(
+                        stars->value("Intensity", savedEnvironment.starMapIntensity), 0.0f, 5.0f);
+                }
             }
         } catch (const json::exception& e) {
             std::cerr << "[Serializer] Invalid scene JSON: " << e.what() << '\n';
@@ -314,6 +319,8 @@ namespace Crescendo {
         env.rainIntensity = savedEnvironment.rainIntensity;
         env.enableTimeOfDay = savedEnvironment.enableTimeOfDay;
         env.timeOfDayHours = savedEnvironment.timeOfDayHours;
+        env.enableStarMap = savedEnvironment.enableStarMap;
+        env.starMapIntensity = savedEnvironment.starMapIntensity;
 
         std::vector<CBaseEntity *> records(entities->size());
         std::unordered_map<std::string, std::vector<CBaseEntity *>> assets;
