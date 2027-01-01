@@ -826,6 +826,10 @@ void CheckPlanetGroveCoordinator() {
             std::to_string(vegetation.ProviderPlacementCount(providerA)) + "/" + std::to_string(countA) +
             " B=" + std::to_string(vegetation.ProviderPlacementCount(providerB)) + "/" +
             std::to_string(countB) + " total=" + std::to_string(vegetation.Placements().size()));
+    const uint64_t syncedRevision = vegetation.Revision();
+    Require(coordinator.SyncToVegetation(vegetation, &error) &&
+            vegetation.Revision() == syncedRevision,
+            "coordinator unchanged sync churned Grove vegetation revision");
 
     PlanetGroveScatterStreamingSettings gated = settings;
     gated.requireResidentTerrain = true;

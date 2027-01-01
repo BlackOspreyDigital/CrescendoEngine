@@ -67,6 +67,46 @@ namespace {
         if (!feedback.empty()) ImGui::TextWrapped("%s", feedback.c_str());
     }
 
+    void DrawPlanetScatterInspector(Voxel::VoxelPlanetComponent& planet,
+                                    const std::vector<Grove::ScatterRecipe>& recipes) {
+        ImGui::SeparatorText("Planet Grove Scatter");
+        ImGui::Checkbox("Enable Planet Scatter", &planet.planetScatterEnabled);
+        if (!planet.planetScatterEnabled) return;
+        if (recipes.empty()) {
+            ImGui::TextDisabled("No Grove scatter recipes are defined in scene vegetation.");
+            return;
+        }
+        const char* current = planet.planetScatterRecipe.empty() ?
+            "(select recipe)" : planet.planetScatterRecipe.c_str();
+        if (ImGui::BeginCombo("Scatter Recipe", current)) {
+            for (const Grove::ScatterRecipe& recipe : recipes) {
+                const bool selected = recipe.id == planet.planetScatterRecipe;
+                if (ImGui::Selectable(recipe.id.c_str(), selected))
+                    planet.planetScatterRecipe = recipe.id;
+                if (selected) ImGui::SetItemDefaultFocus();
+            }
+            ImGui::EndCombo();
+        }
+        auto& settings = planet.planetScatterStreaming;
+        if (ImGui::InputDouble("Scatter Load Radius", &settings.loadRadius, 16.0, 64.0, "%.0f"))
+            settings.loadRadius = std::max(0.0, settings.loadRadius);
+        if (ImGui::InputDouble("Scatter Unload Radius", &settings.unloadRadius, 16.0, 64.0, "%.0f"))
+            settings.unloadRadius = std::max(settings.loadRadius, settings.unloadRadius);
+        int cells = static_cast<int>(std::clamp<uint32_t>(settings.maxResidentCells, 1, 1024));
+        if (ImGui::SliderInt("Scatter Resident Cells", &cells, 1, 64))
+            settings.maxResidentCells = static_cast<uint32_t>(cells);
+        int instances = static_cast<int>(std::clamp<uint32_t>(settings.maxResidentInstances, 1, 65536));
+        if (ImGui::SliderInt("Scatter Resident Instances", &instances, 1, 16384))
+            settings.maxResidentInstances = static_cast<uint32_t>(instances);
+        ImGui::Checkbox("Scatter Async", &settings.async);
+        if (settings.async) {
+            ImGui::SliderInt("Scatter Workers", &settings.workerThreads, 1, 4);
+            ImGui::SliderInt("Scatter Pending Jobs", &settings.maxPendingJobs, 1, 64);
+        }
+        ImGui::Checkbox("Scatter Require Resident Terrain", &settings.requireResidentTerrain);
+        ImGui::TextDisabled("Terrain gating consumes renderer terrain residency events when bridged.");
+    }
+
     void DrawPlanetSurfaceAndBiomeInspector(Voxel::VoxelPlanetComponent& planet) {
         auto& appearance = planet.appearance;
         auto& biome = planet.settings.biome;

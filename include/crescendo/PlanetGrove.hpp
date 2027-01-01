@@ -132,6 +132,7 @@ namespace Crescendo {
         const std::vector<Grove::Placement>& Placements() const { return placements_; }
         const std::vector<PlanetChunkKey>& ResidentCells() const { return residentCells_; }
         const PlanetGroveScatterStreamingStats& Stats() const { return stats_; }
+        uint64_t PlacementsSignature() const { return placementsSignature_; }
 
     private:
         struct AsyncState;
@@ -154,6 +155,7 @@ namespace Crescendo {
         std::map<PlanetChunkKey, std::vector<Grove::Placement>, PlanetGroveCellOrder> cells_;
         std::vector<PlanetChunkKey> residentCells_;
         std::vector<Grove::Placement> placements_;
+        uint64_t placementsSignature_ = 0;
         PlanetGroveScatterStreamingStats stats_;
     };
 
@@ -198,6 +200,8 @@ namespace Crescendo {
         struct Entry {
             std::string providerId;
             std::unique_ptr<PlanetGroveScatterStreamer> streamer;
+            mutable uint64_t syncedSignature = 0;
+            mutable bool synced = false;
         };
         std::map<PlanetId, Entry> planets_;
     };

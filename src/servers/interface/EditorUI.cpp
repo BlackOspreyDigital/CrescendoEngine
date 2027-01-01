@@ -1901,6 +1901,7 @@ namespace {
                                 static_cast<unsigned long long>(streamingStats.uploadedChunks),
                                 static_cast<unsigned long long>(streamingStats.revision));
                         }
+                        DrawPlanetScatterInspector(*planet, scene->vegetation.ScatterRecipes());
                     }
                 }
 

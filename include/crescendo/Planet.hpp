@@ -10,7 +10,7 @@
 
 namespace Crescendo {
 
-    inline constexpr uint32_t PlanetSchemaVersion = 6;
+    inline constexpr uint32_t PlanetSchemaVersion = 7;
     using PlanetId = uint64_t;
     inline constexpr PlanetId InvalidPlanetId = 0;
 

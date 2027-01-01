@@ -2,6 +2,7 @@
 #include "scene/Component.hpp"
 #include "VoxelSettings.hpp"
 #include <crescendo/Planet.hpp>
+#include <crescendo/PlanetGrove.hpp>
 #include <crescendo/PlanetStreaming.hpp>
 #include <glm/glm.hpp>
 #include <cstdint>
@@ -58,6 +59,12 @@ namespace Crescendo::Voxel {
         PlanetChunkHierarchySettings streamingHierarchy;
         PlanetChunkSelectionSettings streamingSelection;
         PlanetStreamingSettings streaming;
+
+        // Optional planet-owned Grove scatter orchestration. The recipe id is
+        // resolved against Scene::vegetation.scatterRecipes() at runtime.
+        bool planetScatterEnabled = false;
+        std::string planetScatterRecipe;
+        PlanetGroveScatterStreamingSettings planetScatterStreaming;
 
         PlanetReferenceFrame ReferenceFrame() const;
         bool Validate(std::string* error = nullptr) const;

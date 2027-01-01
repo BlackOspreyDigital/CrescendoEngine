@@ -5,6 +5,7 @@
 #include "IO/VirtualFileSystem.hpp"
 #include "deps/json/json.hpp"
 #include "modules/gltf/AssetLoader.hpp"
+#include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "servers/audio/SoundSynth.hpp"
 #include "servers/interface/EditorInspectors.hpp"
 #include "servers/interface/EditorUI.hpp"
@@ -1486,6 +1487,75 @@ int main() {
                reloadedSpawn->modelPath.empty() && reloadedSpawn->modelIndex < 0 &&
                glm::distance(reloadedSpawn->origin, authoredSpawn->origin) < 1e-6,
            "generic player spawn survives serialization without assets");
+
+    {
+        auto* scatterEntity = engine.scene.CreateEntity("prop_dynamic");
+        auto* scatterPlanet = scatterEntity->AddComponent<Voxel::VoxelPlanetComponent>();
+        scatterPlanet->settings.radius = 25000.0f;
+        scatterPlanet->settings.seed = 12345;
+        scatterPlanet->planetScatterEnabled = true;
+        scatterPlanet->planetScatterRecipe = "engine_planet_scatter";
+        scatterPlanet->planetScatterStreaming.loadRadius = 420.0;
+        scatterPlanet->planetScatterStreaming.unloadRadius = 520.0;
+        scatterPlanet->planetScatterStreaming.maxResidentCells = 4;
+        scatterPlanet->planetScatterStreaming.maxResidentInstances = 256;
+        const glm::dvec3 cameraPos = renderer->GetMainCamera()->GetPositionDouble();
+        scatterEntity->origin = cameraPos - glm::dvec3(
+            static_cast<double>(scatterPlanet->settings.radius) + 200.0, 0.0, 0.0);
+        scatterEntity->scale = glm::vec3(1.0f);
+
+        Grove::PreparedSpecies species;
+        species.id = "engine_scatter_tree";
+        species.sources.push_back({"assets/tree.gltf", 0, 0});
+        Grove::PreparedVariant variant;
+        variant.placements.push_back({0, -1, glm::dmat4(1.0)});
+        Grove::PreparedLod lod;
+        lod.bounds.min = glm::vec3(-1.0f, -1.0f, 0.0f);
+        lod.bounds.max = glm::vec3(1.0f, 1.0f, 4.0f);
+        Grove::PreparedMesh mesh;
+        mesh.materialSource = 0;
+        mesh.vertices.push_back({});
+        mesh.indices = {0, 0, 0};
+        lod.meshes.push_back(std::move(mesh));
+        variant.lods.push_back(std::move(lod));
+        species.variants.push_back(std::move(variant));
+        Grove::ScatterRecipe recipe;
+        recipe.id = "engine_planet_scatter";
+        recipe.species = species.id;
+        recipe.seed = 1234;
+        recipe.densityPerHectare = 50.0;
+        recipe.cellSize = 256.0;
+        recipe.maxSlopeDegrees = 89.0;
+        recipe.minHeight = -100000.0;
+        recipe.maxHeight = 100000.0;
+        recipe.scaleMin = 0.8;
+        recipe.scaleMax = 1.2;
+        recipe.surface.enabled = true;
+        recipe.surface.allowedLayers = {"planet_lowland", "planet_rock", "planet_highland"};
+        recipe.surface.minAllowedWeight = 0.99f;
+        std::string scatterError;
+        const bool scatterConfigured =
+            engine.scene.vegetation.AddSpecies(species.id, species, &scatterError) &&
+            engine.scene.vegetation.AddScatterRecipe(recipe, &scatterError);
+        expect(scatterConfigured, "Engine scatter test configured vegetation: " + scatterError);
+        engine.scene.RefreshCaches();
+        if (scatterConfigured) {
+            engine.Update();
+            const std::string providerId =
+                PlanetGroveProviderId(scatterPlanet->settings.id, recipe.id);
+            expect(engine.scene.vegetation.ProviderPlacementCount(providerId) > 0,
+                   "Engine orchestrates planet Grove scatter providers");
+            const uint64_t vegetationRevision = engine.scene.vegetation.Revision();
+            engine.Update();
+            expect(engine.scene.vegetation.Revision() == vegetationRevision,
+                   "Engine planet scatter sync is stable across unchanged frames");
+            engine.scene.DeleteEntity(scatterEntity->index);
+            engine.scene.RefreshCaches();
+            engine.Update();
+            expect(engine.scene.vegetation.ProviderPlacementCount(providerId) == 0,
+                   "Engine removes planet scatter provider when the planet is deleted");
+        }
+    }
 
     engine.CloseProject();
     const auto relocatedClosed = renderer->GetProjectResourceStats();

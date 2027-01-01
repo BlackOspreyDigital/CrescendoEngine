@@ -15,6 +15,7 @@
 namespace Crescendo {
     class ScriptSystem;
     class SceneVfxPlayback;
+    struct PlanetScatterRuntime;
 
     class Engine {
     public:
@@ -74,6 +75,7 @@ namespace Crescendo {
         Flux::Runtime flux;
         std::unique_ptr<SceneVfxPlayback> sceneVfx;
         std::unique_ptr<ProjectSession> project;
+        std::unique_ptr<PlanetScatterRuntime> planetScatterRuntime;
         ProjectSessionPolicy playPolicy;
         ProjectRequest projectRequest;
     };

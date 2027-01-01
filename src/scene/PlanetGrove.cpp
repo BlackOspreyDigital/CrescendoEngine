@@ -35,6 +35,39 @@ namespace Crescendo {
             }
         }
 
+        template <typename T>
+        void HashValue(uint64_t& hash, const T& value) {
+            HashBytes(hash, value);
+            hash *= 1099511628211ULL;
+        }
+
+        uint64_t PlacementSignature(const std::vector<Grove::Placement>& placements) {
+            uint64_t hash = 14695981039346656037ULL;
+            HashValue(hash, placements.size());
+            for (const Grove::Placement& placement : placements) {
+                HashValue(hash, std::hash<std::string>{}(placement.id));
+                HashValue(hash, std::hash<std::string>{}(placement.species));
+                HashValue(hash, placement.variant);
+                HashValue(hash, placement.position.x);
+                HashValue(hash, placement.position.y);
+                HashValue(hash, placement.position.z);
+                HashValue(hash, placement.yawDegrees);
+                HashValue(hash, placement.scale);
+                HashValue(hash, placement.tint.x);
+                HashValue(hash, placement.tint.y);
+                HashValue(hash, placement.tint.z);
+                HashValue(hash, placement.tint.w);
+                HashValue(hash, std::hash<std::string>{}(placement.owner));
+                HashValue(hash, placement.windPhase);
+                HashValue(hash, placement.up.x);
+                HashValue(hash, placement.up.y);
+                HashValue(hash, placement.up.z);
+                HashValue(hash, placement.planetId);
+                HashValue(hash, placement.regionId);
+            }
+            return hash;
+        }
+
         uint64_t HashPlanetCell(const Grove::ScatterRecipe& recipe,
                                 const PlanetChunkKey& cell, uint32_t index, uint32_t tag) {
             uint64_t hash = 14695981039346656037ULL;
@@ -620,6 +653,7 @@ namespace Crescendo {
         stats_.discardedStaleResults += discarded;
         stats_.residentCells = static_cast<uint32_t>(cells_.size());
         stats_.placements = static_cast<uint32_t>(placements_.size());
+        placementsSignature_ = PlacementSignature(placements_);
         if (removed > 0 || cancelled > 0 || discarded > 0) stats_.serial++;
     }
 
@@ -905,6 +939,7 @@ namespace Crescendo {
             stats_.generatedCells += generated;
             stats_.skippedCells = skipped;
             stats_.placements = static_cast<uint32_t>(placements_.size());
+            placementsSignature_ = PlacementSignature(placements_);
             stats_.pendingJobs = pending;
             stats_.discardedStaleResults += discarded;
             stats_.cancelledJobs += cancelledNow;
@@ -972,6 +1007,7 @@ namespace Crescendo {
         stats_.generatedCells += generated;
         stats_.skippedCells = skipped;
         stats_.placements = static_cast<uint32_t>(placements_.size());
+        placementsSignature_ = PlacementSignature(placements_);
         stats_.terrainGating = terrainGating_;
         stats_.terrainResidentChunks = static_cast<uint32_t>(terrainResident_.size());
         stats_.serial++;
@@ -983,6 +1019,7 @@ namespace Crescendo {
         cells_.clear();
         residentCells_.clear();
         placements_.clear();
+        placementsSignature_ = PlacementSignature(placements_);
         if (async_) {
             std::lock_guard<std::mutex> lock(async_->mutex);
             async_->queue.clear();
@@ -1006,6 +1043,7 @@ namespace Crescendo {
         cells_.clear();
         residentCells_.clear();
         placements_.clear();
+        placementsSignature_ = PlacementSignature(placements_);
         terrainResident_.clear();
         terrainStreamRevision_ = 0;
         stats_ = {};
@@ -1130,12 +1168,17 @@ namespace Crescendo {
         Grove::Vegetation& vegetation, std::string* error) const {
         if (error) error->clear();
         for (const auto& [planetId, entry] : planets_) {
+            if (!entry.streamer) continue;
+            const uint64_t signature = entry.streamer->PlacementsSignature();
+            if (entry.synced && signature == entry.syncedSignature) continue;
             std::string localError;
-            if (!entry.streamer || !entry.streamer->SyncToVegetation(vegetation, &localError)) {
+            if (!entry.streamer->SyncToVegetation(vegetation, &localError)) {
                 if (error) *error = "planet " + std::to_string(planetId) +
                     " Grove provider sync failed: " + localError;
                 return false;
             }
+            entry.syncedSignature = signature;
+            entry.synced = true;
         }
         return true;
     }

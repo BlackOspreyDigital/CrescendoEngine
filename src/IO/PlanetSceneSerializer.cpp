@@ -1,5 +1,6 @@
 #include "IO/PlanetSceneSerializer.hpp"
 #include <crescendo/BaseEntity.hpp>
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -14,6 +15,21 @@ namespace Crescendo::PlanetSceneSerializer {
 
         bool IsFiniteNumber(const Json& value) {
             return value.is_number() && std::isfinite(value.get<double>());
+        }
+
+        bool ReadBool(const Json& object, const char* key, bool& out, bool required,
+                      std::string& error, const std::string& path) {
+            const auto it = object.find(key);
+            if (it == object.end()) {
+                if (required) error = path + "." + key + " is required";
+                return !required;
+            }
+            if (!it->is_boolean()) {
+                error = path + "." + key + " must be a boolean";
+                return false;
+            }
+            out = it->get<bool>();
+            return true;
         }
 
         bool ReadNumber(const Json& object, const char* key, double& out, bool required,
@@ -194,6 +210,46 @@ namespace Crescendo::PlanetSceneSerializer {
                     parsed.streamingSelection.maxViewDistance = value;
             }
 
+            if (const auto scatter = data.find("Scatter"); scatter != data.end()) {
+                if (!scatter->is_object()) return Fail(&error, "Planet.Scatter must be an object");
+                if (!ReadBool(*scatter, "Enabled", parsed.planetScatterEnabled, false, error, "Planet.Scatter"))
+                    return false;
+                if (const auto recipe = scatter->find("Recipe"); recipe != scatter->end()) {
+                    if (!recipe->is_string())
+                        return Fail(&error, "Planet.Scatter.Recipe must be a string");
+                    parsed.planetScatterRecipe = recipe->get<std::string>();
+                }
+                if (!ReadNumber(*scatter, "LoadRadius", value, false, error, "Planet.Scatter")) return false;
+                if (scatter->contains("LoadRadius"))
+                    parsed.planetScatterStreaming.loadRadius = value;
+                if (!ReadNumber(*scatter, "UnloadRadius", value, false, error, "Planet.Scatter")) return false;
+                if (scatter->contains("UnloadRadius"))
+                    parsed.planetScatterStreaming.unloadRadius = value;
+                int integerValue = 0;
+                if (!ReadInt(*scatter, "MaxResidentCells", integerValue, false, error, "Planet.Scatter")) return false;
+                if (scatter->contains("MaxResidentCells"))
+                    parsed.planetScatterStreaming.maxResidentCells = integerValue > 0 ?
+                        static_cast<uint32_t>(integerValue) : 1u;
+                if (!ReadInt(*scatter, "MaxResidentInstances", integerValue, false, error, "Planet.Scatter")) return false;
+                if (scatter->contains("MaxResidentInstances"))
+                    parsed.planetScatterStreaming.maxResidentInstances = integerValue > 0 ?
+                        static_cast<uint32_t>(integerValue) : 1u;
+                if (!ReadBool(*scatter, "Async", parsed.planetScatterStreaming.async, false, error, "Planet.Scatter"))
+                    return false;
+                if (!ReadInt(*scatter, "WorkerThreads", integerValue, false, error, "Planet.Scatter")) return false;
+                if (scatter->contains("WorkerThreads"))
+                    parsed.planetScatterStreaming.workerThreads = std::clamp(integerValue, 1, 4);
+                if (!ReadInt(*scatter, "MaxPendingJobs", integerValue, false, error, "Planet.Scatter")) return false;
+                if (scatter->contains("MaxPendingJobs"))
+                    parsed.planetScatterStreaming.maxPendingJobs = std::clamp(integerValue, 1, 64);
+                if (!ReadBool(*scatter, "RequireResidentTerrain",
+                              parsed.planetScatterStreaming.requireResidentTerrain,
+                              false, error, "Planet.Scatter")) return false;
+                auto& scatterSettings = parsed.planetScatterStreaming;
+                scatterSettings.loadRadius = std::max(0.0, scatterSettings.loadRadius);
+                scatterSettings.unloadRadius = std::max(scatterSettings.loadRadius, scatterSettings.unloadRadius);
+            }
+
             if (!ReadNumber(data, "AtmosphereCeiling", value, false, error, "Planet")) return false;
             if (data.contains("AtmosphereCeiling")) parsed.atmosphereCeiling = static_cast<float>(value);
             if (!ReadNumber(data, "AtmosphereFloor", value, false, error, "Planet")) return false;
@@ -273,6 +329,9 @@ namespace Crescendo::PlanetSceneSerializer {
             out.streamingHierarchy = parsed.streamingHierarchy;
             out.streamingSelection = parsed.streamingSelection;
             out.streaming = parsed.streaming;
+            out.planetScatterEnabled = parsed.planetScatterEnabled;
+            out.planetScatterRecipe = parsed.planetScatterRecipe;
+            out.planetScatterStreaming = parsed.planetScatterStreaming;
             error.clear();
             return true;
         }
@@ -331,6 +390,18 @@ namespace Crescendo::PlanetSceneSerializer {
             {"ViewportHeight", component.streamingSelection.viewportHeight},
             {"VerticalFovDegrees", component.streamingSelection.verticalFovDegrees},
             {"MaxViewDistance", component.streamingSelection.maxViewDistance}
+        };
+        out["Scatter"] = {
+            {"Enabled", component.planetScatterEnabled},
+            {"Recipe", component.planetScatterRecipe},
+            {"LoadRadius", component.planetScatterStreaming.loadRadius},
+            {"UnloadRadius", component.planetScatterStreaming.unloadRadius},
+            {"MaxResidentCells", component.planetScatterStreaming.maxResidentCells},
+            {"MaxResidentInstances", component.planetScatterStreaming.maxResidentInstances},
+            {"Async", component.planetScatterStreaming.async},
+            {"WorkerThreads", component.planetScatterStreaming.workerThreads},
+            {"MaxPendingJobs", component.planetScatterStreaming.maxPendingJobs},
+            {"RequireResidentTerrain", component.planetScatterStreaming.requireResidentTerrain}
         };
         out["PreviewResolution"] = component.previewResolution;
         out["AtmosphereCeiling"] = component.atmosphereCeiling;

@@ -211,6 +211,16 @@ void CheckSerializationRoundTrip() {
     planet->streamingSelection.viewportHeight = 1080.0f;
     planet->streamingSelection.verticalFovDegrees = 72.0f;
     planet->streamingSelection.maxViewDistance = 250000.0;
+    planet->planetScatterEnabled = true;
+    planet->planetScatterRecipe = "planet_oak_scatter";
+    planet->planetScatterStreaming.loadRadius = 900.0;
+    planet->planetScatterStreaming.unloadRadius = 1200.0;
+    planet->planetScatterStreaming.maxResidentCells = 9;
+    planet->planetScatterStreaming.maxResidentInstances = 777;
+    planet->planetScatterStreaming.async = true;
+    planet->planetScatterStreaming.workerThreads = 2;
+    planet->planetScatterStreaming.maxPendingJobs = 5;
+    planet->planetScatterStreaming.requireResidentTerrain = true;
     planet->settings.maxLOD = 4;
     planet->settings.splitThreshold = 1.5f;
     planet->settings.caveAmplitude = 900.0f;
@@ -280,6 +290,7 @@ void CheckSerializationRoundTrip() {
     legacy["Entities"][0]["Planet"].erase("CaveOctaves");
     legacy["Entities"][0]["Planet"].erase("Biome");
     legacy["Entities"][0]["Planet"].erase("Streaming");
+    legacy["Entities"][0]["Planet"].erase("Scatter");
     legacy["Entities"][0]["Planet"].erase("SurfaceLowlandColor");
     legacy["Entities"][0]["Planet"].erase("SurfaceRockColor");
     legacy["Entities"][0]["Planet"].erase("SurfaceHighlandColor");
@@ -322,6 +333,17 @@ void CheckSerializationRoundTrip() {
             std::abs(loadedPlanet->streamingSelection.verticalFovDegrees - 72.0f) < 1e-5f &&
             std::abs(loadedPlanet->streamingSelection.maxViewDistance - 250000.0) < 1e-6,
             "planet streaming settings did not round-trip");
+    Require(loadedPlanet->planetScatterEnabled &&
+            loadedPlanet->planetScatterRecipe == "planet_oak_scatter" &&
+            std::abs(loadedPlanet->planetScatterStreaming.loadRadius - 900.0) < 1e-6 &&
+            std::abs(loadedPlanet->planetScatterStreaming.unloadRadius - 1200.0) < 1e-6 &&
+            loadedPlanet->planetScatterStreaming.maxResidentCells == 9 &&
+            loadedPlanet->planetScatterStreaming.maxResidentInstances == 777 &&
+            loadedPlanet->planetScatterStreaming.async &&
+            loadedPlanet->planetScatterStreaming.workerThreads == 2 &&
+            loadedPlanet->planetScatterStreaming.maxPendingJobs == 5 &&
+            loadedPlanet->planetScatterStreaming.requireResidentTerrain,
+            "planet scatter settings did not round-trip");
     Require(loadedPlanet->settings.biome.rockSlopeStart == 0.18f &&
             loadedPlanet->settings.biome.rockSlopeEnd == 0.52f &&
             loadedPlanet->settings.biome.rockNoiseInfluence == 0.22f &&

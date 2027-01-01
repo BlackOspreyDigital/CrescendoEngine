@@ -163,6 +163,12 @@ void test_inspector_interaction() {
     expect(material.transmission > 0.0f, "clicking material inspector slider updates material transmission");
 
     Voxel::VoxelPlanetComponent planet;
+    planet.planetScatterEnabled = true;
+    Grove::ScatterRecipe planetScatterRecipe;
+    planetScatterRecipe.id = "planet_oak_scatter";
+    planetScatterRecipe.species = "oak";
+    const std::vector<Grove::ScatterRecipe> planetScatterRecipes{planetScatterRecipe};
+    planet.planetScatterStreaming.async = true;
     const float originalBiomeNoise = planet.settings.biome.highlandNoiseInfluence;
     auto render_planet_inspector = [&](ImVec2 mouse, bool mouse_down,
                                        ImVec2* out_min, ImVec2* out_max) {
@@ -174,6 +180,7 @@ void test_inspector_interaction() {
         ImGui::Begin("PlanetInspectorValidation", nullptr,
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse);
         DrawPlanetBiomeAssetInspector(planet);
+        DrawPlanetScatterInspector(planet, planetScatterRecipes);
         DrawPlanetSurfaceAndBiomeInspector(planet);
         const ImVec2 mn = ImGui::GetItemRectMin();
         const ImVec2 mx = ImGui::GetItemRectMax();

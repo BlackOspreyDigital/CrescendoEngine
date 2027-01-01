@@ -1,15 +1,19 @@
 #pragma once
 
 #include <glm/vec3.hpp>
+#include <vector>
 
 namespace Crescendo {
     class CBaseEntity;
     class Component;
     class PhysicsServer;
+    namespace Grove { struct ScatterRecipe; }
     namespace Voxel { class VoxelPlanetComponent; }
 
     void DrawPlanetSurfaceAndBiomeInspector(Voxel::VoxelPlanetComponent& planet);
     void DrawPlanetBiomeAssetInspector(Voxel::VoxelPlanetComponent& planet);
+    void DrawPlanetScatterInspector(Voxel::VoxelPlanetComponent& planet,
+                                    const std::vector<Grove::ScatterRecipe>& recipes);
     void TranslateEntityHierarchy(CBaseEntity& entity, const glm::dvec3& delta, PhysicsServer* physics);
     void SetEntityHierarchyRotationScale(CBaseEntity& entity, const glm::vec3& angles,
                                          glm::vec3 scale, PhysicsServer* physics);
