@@ -426,24 +426,16 @@ vec4 evaluateFog(float dist, vec3 fragPos) {
 }
 
 float analyticPlanetShadow(vec3 fragWorldPos, vec3 planetCenter, float planetRadius, vec3 sunDir) {
-    vec3 oc = fragWorldPos - planetCenter;
-    
-    // Distance along the sun ray. If negative, the fragment is on the dark side.
-    float lightDistance = dot(oc, sunDir);
-    
-    if (lightDistance < 0.0) {
-        // Calculate the fragment's perpendicular distance from the exact center of the shadow cylinder
-        float distToAxis = length(oc - lightDistance * sunDir);
-        
-        // Create a soft penumbra at the edge of the planet's radius
-        // Tweak these values (0.95 to 1.02) to make the twilight zone sharper or softer!
-        float penumbraStart = planetRadius * 0.98;
-        float penumbraEnd   = planetRadius * 1.02;
-        
-        return smoothstep(penumbraStart, penumbraEnd, distToAxis);
-    }
-    
-    return 1.0; // Fragment is on the sun-ward side
+    vec3 radial = fragWorldPos - planetCenter;
+    float inverseRadius = inversesqrt(max(dot(radial, radial), 1e-12));
+    float sinElevation = dot(radial, sunDir) * inverseRadius;
+
+    // Above the reference sphere, the tangent horizon dips below the local
+    // horizontal. At or below it, use the local horizontal for the horizon.
+    float radiusRatio = min(planetRadius * inverseRadius, 1.0);
+    float sinHorizon = -sqrt(max(0.0, 1.0 - radiusRatio * radiusRatio));
+    const float penumbraHalfWidth = 0.02;
+    return smoothstep(-penumbraHalfWidth, penumbraHalfWidth, sinElevation - sinHorizon);
 }
 
 layout(binding = 7) uniform samplerCube reflectionCubemap;
