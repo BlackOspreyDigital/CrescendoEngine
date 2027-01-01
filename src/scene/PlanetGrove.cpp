@@ -430,6 +430,18 @@ namespace Crescendo {
         return result;
     }
 
+    namespace {
+        bool ValidTerrainSurfaceKey(const PlanetDefinition& definition, const PlanetChunkKey& key) {
+            if (key.planetId != definition.id || key.radialBand != 0) return false;
+            if (key.level < 0 || key.level > 20) return false;
+            const int face = static_cast<int>(key.face);
+            if (face < 0 || face >= PlanetCubeFaceCount) return false;
+            const uint64_t grid = 1ULL << key.level;
+            return key.x >= 0 && key.y >= 0 &&
+                static_cast<uint64_t>(key.x) < grid && static_cast<uint64_t>(key.y) < grid;
+        }
+    }
+
     bool PlanetGroveCellOrder::operator()(const PlanetChunkKey& a, const PlanetChunkKey& b) const {
         return std::tie(a.planetId, a.face, a.level, a.x, a.y, a.radialBand) <
             std::tie(b.planetId, b.face, b.level, b.x, b.y, b.radialBand);
@@ -538,6 +550,160 @@ namespace Crescendo {
         if (!settings_.async) StopWorkers();
     }
 
+    bool PlanetGroveScatterStreamer::TerrainCoversCell(const PlanetChunkKey& cell) const {
+        if (terrainResident_.empty()) return false;
+        if (cell.planetId != definition_.id || cell.radialBand != 0 ||
+            cell.level < 0 || cell.level > 20) return false;
+        const uint64_t grid = 1ULL << cell.level;
+        if (cell.x < 0 || cell.y < 0 || static_cast<uint64_t>(cell.x) >= grid ||
+            static_cast<uint64_t>(cell.y) >= grid) return false;
+        const double u = (static_cast<double>(cell.x) + 0.5) / static_cast<double>(grid);
+        const double v = (static_cast<double>(cell.y) + 0.5) / static_cast<double>(grid);
+        for (const auto& [key, revision] : terrainResident_) {
+            (void)revision;
+            if (key.planetId != cell.planetId || key.face != cell.face ||
+                key.radialBand != cell.radialBand) continue;
+            const uint64_t terrainGrid = 1ULL << key.level;
+            const double u0 = static_cast<double>(key.x) / static_cast<double>(terrainGrid);
+            const double u1 = static_cast<double>(key.x + 1) / static_cast<double>(terrainGrid);
+            const double v0 = static_cast<double>(key.y) / static_cast<double>(terrainGrid);
+            const double v1 = static_cast<double>(key.y + 1) / static_cast<double>(terrainGrid);
+            if (u >= u0 && u <= u1 && v >= v0 && v <= v1) return true;
+        }
+        return false;
+    }
+
+    void PlanetGroveScatterStreamer::PruneTerrainResidency() {
+        uint64_t removed = 0;
+        for (auto it = cells_.begin(); it != cells_.end();) {
+            if (!TerrainCoversCell(it->first)) {
+                it = cells_.erase(it);
+                ++removed;
+            } else {
+                ++it;
+            }
+        }
+        uint64_t cancelled = 0;
+        uint64_t discarded = 0;
+        if (async_) {
+            std::lock_guard<std::mutex> lock(async_->mutex);
+            for (auto it = async_->queue.begin(); it != async_->queue.end();) {
+                if (!TerrainCoversCell(it->key)) {
+                    async_->scheduled.erase(it->key);
+                    it = async_->queue.erase(it);
+                    ++cancelled;
+                } else {
+                    ++it;
+                }
+            }
+            for (auto it = async_->completed.begin(); it != async_->completed.end();) {
+                if (!TerrainCoversCell(it->key)) {
+                    async_->scheduled.erase(it->key);
+                    it = async_->completed.erase(it);
+                    ++discarded;
+                } else {
+                    ++it;
+                }
+            }
+        }
+        residentCells_.clear();
+        placements_.clear();
+        residentCells_.reserve(cells_.size());
+        for (const auto& [key, cellPlacements] : cells_) {
+            residentCells_.push_back(key);
+            placements_.insert(placements_.end(), cellPlacements.begin(), cellPlacements.end());
+        }
+        stats_.terrainGating = terrainGating_;
+        stats_.terrainResidentChunks = static_cast<uint32_t>(terrainResident_.size());
+        stats_.terrainEvictedCells += removed;
+        stats_.cancelledJobs += cancelled;
+        stats_.discardedStaleResults += discarded;
+        stats_.residentCells = static_cast<uint32_t>(cells_.size());
+        stats_.placements = static_cast<uint32_t>(placements_.size());
+        if (removed > 0 || cancelled > 0 || discarded > 0) stats_.serial++;
+    }
+
+    void PlanetGroveScatterStreamer::SetTerrainResidencyGating(bool enabled) {
+        if (terrainGating_ == enabled) return;
+        terrainGating_ = enabled;
+        stats_.terrainGating = enabled;
+        stats_.terrainResidentChunks = static_cast<uint32_t>(terrainResident_.size());
+        if (enabled) PruneTerrainResidency();
+        else stats_.serial++;
+    }
+
+    void PlanetGroveScatterStreamer::ApplyTerrainResidencyEvent(
+        const PlanetChunkResidencyEvent& event) {
+        if (shutdown_) return;
+        if (!ValidTerrainSurfaceKey(definition_, event.key) ||
+            (event.change != PlanetChunkResidencyChange::Loaded &&
+             event.change != PlanetChunkResidencyChange::Evicted)) {
+            ++stats_.terrainIgnoredEvents;
+            return;
+        }
+        if (event.streamRevision < terrainStreamRevision_) {
+            ++stats_.terrainIgnoredEvents;
+            return;
+        }
+        bool changed = false;
+        if (event.streamRevision > terrainStreamRevision_) {
+            terrainStreamRevision_ = event.streamRevision;
+            if (!terrainResident_.empty()) {
+                terrainResident_.clear();
+                changed = true;
+            }
+        }
+        auto it = terrainResident_.find(event.key);
+        if (event.change == PlanetChunkResidencyChange::Loaded) {
+            if (it == terrainResident_.end()) {
+                terrainResident_.emplace(event.key, event.chunkRevision);
+                changed = true;
+            } else if (event.chunkRevision > it->second) {
+                it->second = event.chunkRevision;
+                changed = true;
+            } else if (event.chunkRevision < it->second) {
+                ++stats_.terrainIgnoredEvents;
+                return;
+            }
+        } else {
+            if (it != terrainResident_.end()) {
+                if (event.chunkRevision < it->second) {
+                    ++stats_.terrainIgnoredEvents;
+                    return;
+                }
+                terrainResident_.erase(it);
+                changed = true;
+            }
+        }
+        if (changed) {
+            if (terrainGating_) PruneTerrainResidency();
+            else {
+                stats_.terrainResidentChunks = static_cast<uint32_t>(terrainResident_.size());
+                stats_.serial++;
+            }
+        }
+    }
+
+    void PlanetGroveScatterStreamer::ReplaceTerrainResidency(
+        const std::vector<PlanetChunkKey>& keys, uint64_t streamRevision) {
+        if (shutdown_) return;
+        if (streamRevision < terrainStreamRevision_) {
+            ++stats_.terrainIgnoredEvents;
+            return;
+        }
+        terrainStreamRevision_ = streamRevision;
+        terrainResident_.clear();
+        for (const PlanetChunkKey& key : keys) {
+            if (ValidTerrainSurfaceKey(definition_, key))
+                terrainResident_.emplace(key, streamRevision);
+        }
+        if (terrainGating_) PruneTerrainResidency();
+        else {
+            stats_.terrainResidentChunks = static_cast<uint32_t>(terrainResident_.size());
+            stats_.serial++;
+        }
+    }
+
     bool PlanetGroveScatterStreamer::Update(glm::dvec3 cameraWorldPosition, std::string* error) {
         if (error) error->clear();
         if (shutdown_) {
@@ -601,9 +767,10 @@ namespace Crescendo {
             if (!std::isfinite(center.x) || !std::isfinite(center.y) || !std::isfinite(center.z))
                 continue;
             const double distance = glm::length(center - cameraWorldPosition);
-            const bool resident = cells_.find(key) != cells_.end();
+            const bool covered = !terrainGating_ || TerrainCoversCell(key);
+            const bool resident = covered && cells_.find(key) != cells_.end();
             const double limit = resident ? settings_.unloadRadius : settings_.loadRadius;
-            if (distance <= limit) wanted[key] = distance;
+            if (covered && distance <= limit) wanted[key] = distance;
             if (entry.second >= maxDepth || distance > settings_.unloadRadius + cellArc * 2.0)
                 continue;
             for (const PlanetChunkKey& neighbor : hierarchy.Neighbors(key)) {
@@ -741,6 +908,8 @@ namespace Crescendo {
             stats_.pendingJobs = pending;
             stats_.discardedStaleResults += discarded;
             stats_.cancelledJobs += cancelledNow;
+            stats_.terrainGating = terrainGating_;
+            stats_.terrainResidentChunks = static_cast<uint32_t>(terrainResident_.size());
             stats_.serial++;
             return true;
         }
@@ -803,6 +972,8 @@ namespace Crescendo {
         stats_.generatedCells += generated;
         stats_.skippedCells = skipped;
         stats_.placements = static_cast<uint32_t>(placements_.size());
+        stats_.terrainGating = terrainGating_;
+        stats_.terrainResidentChunks = static_cast<uint32_t>(terrainResident_.size());
         stats_.serial++;
         return true;
     }
@@ -820,6 +991,8 @@ namespace Crescendo {
         }
         stats_ = {};
         stats_.async = settings_.async;
+        stats_.terrainGating = terrainGating_;
+        stats_.terrainResidentChunks = static_cast<uint32_t>(terrainResident_.size());
         stats_.serial++;
     }
 
@@ -833,8 +1006,11 @@ namespace Crescendo {
         cells_.clear();
         residentCells_.clear();
         placements_.clear();
+        terrainResident_.clear();
+        terrainStreamRevision_ = 0;
         stats_ = {};
         stats_.async = settings_.async;
+        stats_.terrainGating = terrainGating_;
         stats_.serial++;
         shutdown_ = true;
     }

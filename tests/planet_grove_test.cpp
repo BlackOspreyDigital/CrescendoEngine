@@ -1,6 +1,7 @@
 #include <crescendo/Planet.hpp>
 #include <crescendo/PlanetBiome.hpp>
 #include <crescendo/PlanetGrove.hpp>
+#include <crescendo/PlanetStreaming.hpp>
 #include <crescendo/PlanetSurface.hpp>
 #include <crescendo/Scene.hpp>
 #include "IO/GroveSceneSerializer.hpp"
@@ -22,6 +23,18 @@ namespace {
 void Require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
+
+class TestPlanetTerrainSink final : public PlanetChunkSink {
+public:
+    uint64_t AcquireChunk(const PlanetChunkKey&, uint64_t,
+                          std::vector<Vertex>&&, std::vector<uint32_t>&&) override {
+        return ++nextHandle_;
+    }
+    void ReleaseChunk(uint64_t) override {}
+
+private:
+    uint64_t nextHandle_ = 0;
+};
 
 PlanetDefinition TestPlanet() {
     PlanetDefinition definition;
@@ -574,6 +587,183 @@ void CheckPlanetTangentWind() {
             "zero wind direction was not rejected");
 }
 
+void CheckPlanetGroveTerrainResidency() {
+    const PlanetDefinition definition = TestPlanet();
+    const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(
+        {500000.0, -250000.0, 100000.0}, {10.0f, 20.0f, 30.0f}, {1.0f, 1.0f, 1.0f});
+    Grove::ScatterRecipe recipe = TestRecipe();
+    recipe.species = "oak";
+    recipe.densityPerHectare = 10.0;
+    recipe.surface.allowedLayers = {"planet_lowland", "planet_rock", "planet_highland"};
+    recipe.surface.minAllowedWeight = 0.99;
+    PlanetGroveScatterStreamingSettings settings;
+    settings.loadRadius = 420.0;
+    settings.unloadRadius = 520.0;
+    settings.maxResidentCells = 6;
+    settings.maxResidentInstances = 2000;
+    const glm::dvec3 direction = glm::normalize(glm::dvec3(0.2, -0.7, 0.6));
+    const glm::dvec3 cameraLocal = direction * static_cast<double>(definition.radius + 200.0);
+    const glm::dvec3 cameraWorld = frame.ToWorld(cameraLocal);
+    std::string error;
+
+    PlanetChunkHierarchySettings hierarchySettings;
+    hierarchySettings.cellsPerChunk = 4;
+    hierarchySettings.maxLevel = 2;
+    hierarchySettings.radialBandCount = 1;
+    PlanetChunkHierarchy hierarchy(definition, hierarchySettings);
+    PlanetChunkKey scatterCell;
+    Require(PlanetGroveCellForWorld(definition, frame, recipe.cellSize, cameraWorld, scatterCell),
+            "terrain residency test could not map the camera cell");
+    const PlanetChunkKey terrainRoot = hierarchy.RootKey(scatterCell.face);
+
+    PlanetGroveScatterStreamer streamer(definition, frame, recipe, 1, settings);
+    streamer.SetTerrainResidencyGating(true);
+    Require(streamer.TerrainResidencyGatingEnabled(), "terrain residency gating did not enable");
+    Require(streamer.Update(cameraWorld, &error),
+            "gated scatter update without terrain failed: " + error);
+    Require(streamer.ResidentCells().empty() && streamer.Placements().empty() &&
+            streamer.Stats().terrainGating && streamer.Stats().terrainResidentChunks == 0,
+            "scatter streamer loaded cells without resident terrain");
+
+    PlanetChunkResidencyEvent loaded;
+    loaded.key = terrainRoot;
+    loaded.streamRevision = 3;
+    loaded.chunkRevision = 5;
+    loaded.handle = 11;
+    loaded.change = PlanetChunkResidencyChange::Loaded;
+    streamer.ApplyTerrainResidencyEvent(loaded);
+    Require(streamer.ResidentTerrainChunks() == 1, "terrain Loaded event was not tracked");
+    Require(streamer.Update(cameraWorld, &error),
+            "gated scatter update with resident terrain failed: " + error);
+    const std::vector<Grove::Placement> firstPlacements = streamer.Placements();
+    Require(!streamer.ResidentCells().empty() && !firstPlacements.empty(),
+            "terrain-gated scatter produced no resident cells or placements");
+
+    Grove::Vegetation vegetation;
+    Require(vegetation.AddSpecies("oak", BudgetSpecies(), &error),
+            "terrain residency provider species failed: " + error);
+    Require(streamer.SyncToVegetation(vegetation, &error) &&
+            vegetation.ProviderPlacementCount(recipe.id) == firstPlacements.size(),
+            "terrain-gated provider sync count is wrong");
+
+    const uint64_t ignoredBefore = streamer.Stats().terrainIgnoredEvents;
+    PlanetChunkResidencyEvent staleStreamLoad = loaded;
+    staleStreamLoad.streamRevision = 2;
+    streamer.ApplyTerrainResidencyEvent(staleStreamLoad);
+    PlanetChunkResidencyEvent staleChunkEvict = loaded;
+    staleChunkEvict.chunkRevision = 4;
+    staleChunkEvict.change = PlanetChunkResidencyChange::Evicted;
+    streamer.ApplyTerrainResidencyEvent(staleChunkEvict);
+    Require(streamer.Stats().terrainIgnoredEvents == ignoredBefore + 2 &&
+            streamer.ResidentTerrainChunks() == 1 && !streamer.ResidentCells().empty(),
+            "stale terrain residency events were not ignored");
+
+    PlanetChunkResidencyEvent evicted = loaded;
+    evicted.change = PlanetChunkResidencyChange::Evicted;
+    streamer.ApplyTerrainResidencyEvent(evicted);
+    Require(streamer.ResidentTerrainChunks() == 0 && streamer.ResidentCells().empty() &&
+            streamer.Placements().empty() && streamer.Stats().terrainEvictedCells > 0,
+            "terrain Evicted event did not prune scatter cells");
+    Require(streamer.SyncToVegetation(vegetation, &error) &&
+            vegetation.ProviderPlacementCount(recipe.id) == 0,
+            "terrain eviction did not clear Grove provider placements");
+
+    PlanetChunkResidencyEvent reloaded = loaded;
+    reloaded.streamRevision = 4;
+    reloaded.chunkRevision = 1;
+    streamer.ApplyTerrainResidencyEvent(reloaded);
+    Require(streamer.Update(cameraWorld, &error), "reloaded terrain scatter update failed: " + error);
+    Require(streamer.Placements().size() == firstPlacements.size(),
+            "reloaded terrain changed deterministic scatter placement count");
+    for (std::size_t i = 0; i < firstPlacements.size(); ++i) {
+        Require(streamer.Placements()[i].id == firstPlacements[i].id,
+                "reloaded terrain changed deterministic scatter placement identity");
+    }
+
+    streamer.ReplaceTerrainResidency({terrainRoot}, 5);
+    Require(streamer.ResidentTerrainChunks() == 1, "ReplaceTerrainResidency did not prime terrain");
+    streamer.ReplaceTerrainResidency({}, 4);
+    Require(streamer.Stats().terrainIgnoredEvents > ignoredBefore + 2 &&
+            streamer.ResidentTerrainChunks() == 1,
+            "stale ReplaceTerrainResidency revision was accepted");
+    streamer.ReplaceTerrainResidency({}, 6);
+    Require(streamer.ResidentTerrainChunks() == 0 && streamer.ResidentCells().empty() &&
+            streamer.Placements().empty(),
+            "ReplaceTerrainResidency did not prune uncovered cells immediately");
+
+    PlanetGroveScatterStreamingSettings asyncSettings = settings;
+    asyncSettings.async = true;
+    asyncSettings.workerThreads = 1;
+    asyncSettings.maxPendingJobs = 4;
+    PlanetGroveScatterStreamer asyncStreamer(definition, frame, recipe, 1, asyncSettings);
+    asyncStreamer.SetTerrainResidencyGating(true);
+    PlanetChunkResidencyEvent asyncLoaded = loaded;
+    asyncLoaded.streamRevision = 1;
+    asyncLoaded.chunkRevision = 1;
+    asyncStreamer.ApplyTerrainResidencyEvent(asyncLoaded);
+    Require(asyncStreamer.Update(cameraWorld, &error),
+            "async gated scatter update failed: " + error);
+    Require(asyncStreamer.Pending(), "async gated scatter did not queue cell work");
+    PlanetChunkResidencyEvent asyncEvicted = asyncLoaded;
+    asyncEvicted.change = PlanetChunkResidencyChange::Evicted;
+    asyncStreamer.ApplyTerrainResidencyEvent(asyncEvicted);
+    for (int i = 0; i < 600 && asyncStreamer.Pending(); ++i) {
+        Require(asyncStreamer.Update(cameraWorld, &error),
+                "async gated scatter pump failed: " + error);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    Require(!asyncStreamer.Pending() && asyncStreamer.ResidentCells().empty() &&
+            asyncStreamer.Placements().empty(),
+            "async terrain eviction left stale scatter cells or pending work");
+
+    PlanetChunkSelectionSettings selection;
+    selection.minLevel = 0;
+    selection.maxLevel = 2;
+    selection.maxChunks = 2;
+    selection.splitThreshold = 0.22f;
+    selection.hysteresis = 0.1f;
+    selection.cameraLocalPosition = cameraLocal;
+    PlanetStreamingSettings streamSettings;
+    streamSettings.enabled = true;
+    streamSettings.workerThreads = 1;
+    streamSettings.maxPendingJobs = 2;
+    streamSettings.cellsPerChunk = 4;
+    streamSettings.maxResidentChunks = 8;
+    streamSettings.maxResidentBytes = 16ULL * 1024ULL * 1024ULL;
+    streamSettings.maxReadyBytes = 16ULL * 1024ULL * 1024ULL;
+    streamSettings.maxUploadsPerUpdate = 2;
+    streamSettings.maxUploadBytesPerUpdate = 4ULL * 1024ULL * 1024ULL;
+    TestPlanetTerrainSink sink;
+    PlanetChunkStreamer chunkStreamer(definition, hierarchySettings, selection, streamSettings, &sink);
+    PlanetGroveScatterStreamer gatedStreamer(definition, frame, recipe, 1, settings);
+    gatedStreamer.SetTerrainResidencyGating(true);
+    chunkStreamer.SetResidencyCallback([&](const PlanetChunkResidencyEvent& event) {
+        gatedStreamer.ApplyTerrainResidencyEvent(event);
+    });
+    bool chunkReady = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+        chunkStreamer.Update(cameraLocal);
+        if (chunkStreamer.Stats().residentChunks > 0 && !chunkStreamer.Pending()) {
+            chunkReady = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    Require(chunkReady, "terrain chunk streamer did not produce resident surface chunks");
+    Require(gatedStreamer.ResidentTerrainChunks() > 0,
+            "PlanetChunkStreamer residency callback did not reach scatter streamer");
+    Require(gatedStreamer.Update(cameraWorld, &error),
+            "callback-gated scatter update failed: " + error);
+    Require(gatedStreamer.Stats().residentCells > 0 && !gatedStreamer.Placements().empty(),
+            "PlanetChunkStreamer residency did not enable scatter generation");
+    chunkStreamer.Invalidate();
+    Require(gatedStreamer.ResidentTerrainChunks() == 0 && gatedStreamer.ResidentCells().empty() &&
+            gatedStreamer.Placements().empty(),
+            "PlanetChunkStreamer invalidation did not prune Grove scatter cells");
+    chunkStreamer.Shutdown();
+}
+
 } // namespace
 
 int main() {
@@ -585,6 +775,7 @@ int main() {
         CheckPlanetGroveStreaming();
         CheckPlanetGroveAsyncStreaming();
         CheckPlanetTangentWind();
+        CheckPlanetGroveTerrainResidency();
         std::cout << "planet Grove placement tests passed\n";
         return 0;
     } catch (const std::exception& exception) {

@@ -501,7 +501,23 @@ int main(int argc, char* argv[]) {
     Crescendo::PlanetGroveScatterStreamingStats installedScatterStatsProbe;
     installedScatterStatsProbe.async = installedScatterSettingsProbe.async;
     installedScatterStatsProbe.pendingJobs = 1;
+    installedScatterStatsProbe.terrainGating = true;
+    installedScatterStatsProbe.terrainResidentChunks = 1;
     (void)installedScatterStatsProbe;
+    Crescendo::PlanetReferenceFrame installedScatterFrameProbe;
+    Crescendo::Grove::ScatterRecipe installedScatterRecipeProbe;
+    installedScatterRecipeProbe.id = "installed_probe";
+    installedScatterRecipeProbe.species = "oak";
+    Crescendo::PlanetGroveScatterStreamer installedScatterStreamerProbe(
+        installedPlanetProbe, installedScatterFrameProbe, installedScatterRecipeProbe, 1);
+    installedScatterStreamerProbe.SetTerrainResidencyGating(true);
+    if (!installedScatterStreamerProbe.TerrainResidencyGatingEnabled()) return 23;
+    Crescendo::PlanetChunkResidencyEvent installedResidencyProbe;
+    installedResidencyProbe.change = Crescendo::PlanetChunkResidencyChange::Loaded;
+    installedScatterStreamerProbe.ApplyTerrainResidencyEvent(installedResidencyProbe);
+    installedScatterStreamerProbe.ReplaceTerrainResidency({}, 0);
+    installedScatterStreamerProbe.Shutdown();
+    if (installedScatterStreamerProbe.ResidentTerrainChunks() != 0) return 24;
     (void)installedPlanetProbe;
     Crescendo::Grove::ProceduralTreeDefinition installedProceduralProbe =
         Crescendo::Grove::MakeProceduralPreset(Crescendo::Grove::ProceduralPreset::Pine);

@@ -3,6 +3,7 @@
 #include <crescendo/Planet.hpp>
 #include <crescendo/PlanetBiome.hpp>
 #include <crescendo/PlanetChunk.hpp>
+#include <crescendo/PlanetStreaming.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -75,6 +76,10 @@ namespace Crescendo {
         uint64_t discardedStaleResults = 0;
         uint64_t cancelledJobs = 0;
         uint64_t serial = 0;
+        bool terrainGating = false;
+        uint32_t terrainResidentChunks = 0;
+        uint64_t terrainEvictedCells = 0;
+        uint64_t terrainIgnoredEvents = 0;
     };
 
     // Streams deterministic planet-local scatter cells around a camera and
@@ -95,6 +100,22 @@ namespace Crescendo {
         void SetReferenceFrame(const PlanetReferenceFrame& frame);
         void SetRecipe(const Grove::ScatterRecipe& recipe, std::size_t variantCount);
         void SetStreamingSettings(const PlanetGroveScatterStreamingSettings& settings);
+        // Optional terrain surface-chunk residency gate. Disabled by default.
+        // When enabled, only cells whose face/UV center is covered by a
+        // resident radial-band-0 terrain chunk can be loaded or retained.
+        void SetTerrainResidencyGating(bool enabled);
+        bool TerrainResidencyGatingEnabled() const { return terrainGating_; }
+        // Applies PlanetChunkStreamer residency notifications. Events from an
+        // older streamRevision or chunkRevision are ignored; a newer stream
+        // revision replaces the tracked terrain set before applying the event.
+        void ApplyTerrainResidencyEvent(const PlanetChunkResidencyEvent& event);
+        // Replaces the tracked surface terrain set, for priming from
+        // PlanetChunkStreamer::ResidentKeys()/Stats().revision.
+        void ReplaceTerrainResidency(const std::vector<PlanetChunkKey>& keys,
+                                     uint64_t streamRevision);
+        uint32_t ResidentTerrainChunks() const {
+            return static_cast<uint32_t>(terrainResident_.size());
+        }
         bool Update(glm::dvec3 cameraWorldPosition, std::string* error = nullptr);
         void Invalidate();
         void Clear();
@@ -110,8 +131,13 @@ namespace Crescendo {
         struct AsyncState;
         void EnsureWorkers();
         void StopWorkers();
+        bool TerrainCoversCell(const PlanetChunkKey& cell) const;
+        void PruneTerrainResidency();
         bool shutdown_ = false;
         uint64_t epoch_ = 0;
+        bool terrainGating_ = false;
+        uint64_t terrainStreamRevision_ = 0;
+        std::map<PlanetChunkKey, uint64_t, PlanetGroveCellOrder> terrainResident_;
         std::unique_ptr<AsyncState> async_;
         PlanetDefinition definition_;
         PlanetReferenceFrame frame_;
