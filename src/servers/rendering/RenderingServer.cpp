@@ -5411,6 +5411,9 @@ namespace Crescendo {
         float planetRadius = 0.0f;
         if (const auto* planet = entity.GetComponent<Crescendo::Voxel::VoxelPlanetComponent>()) {
             planetRadius = planet->settings.radius;
+            const double seed = static_cast<double>(planet->settings.seed % 1000003ULL);
+            data.planetCenter = glm::vec4(renderPosition,
+                static_cast<float>(std::fmod(seed * 0.6180339887498949, 1.0)));
             data.volumeColor = glm::vec4(planet->rayleigh * planet->atmosphereIntensity, data.volumeColor.w);
         }
         if (paintedTerrain) {
@@ -6445,7 +6448,7 @@ namespace Crescendo {
             atmospherePlanets.reserve(planetFrames.size());
             for (const auto& [id, info] : planetFrames) {
                 (void)id;
-                if (info.atmosphereIntensity <= 0.0f || info.atmosphereCeiling <= 0.0f) continue;
+                if (info.atmosphereCeiling <= 0.0f) continue;
                 const double maxScale = std::max({std::abs(info.frame.scale.x),
                     std::abs(info.frame.scale.y), std::abs(info.frame.scale.z)});
                 if (maxScale <= 1e-6) continue;

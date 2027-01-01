@@ -440,8 +440,8 @@ float analyticPlanetShadow(vec3 fragWorldPos, vec3 planetCenter, float planetRad
 
 layout(binding = 7) uniform samplerCube reflectionCubemap;
 
-vec3 sampleProceduralEnvironment(vec3 direction, vec3 position, float roughness, float skyBlur) {
-    vec3 sky = mix(global.groundColor.rgb, global.skyColor.rgb, smoothstep(-0.2, 0.4, direction.z));
+vec3 sampleProceduralEnvironment(vec3 direction, vec3 position, float roughness, float skyBlur, vec3 up) {
+    vec3 sky = mix(global.groundColor.rgb, global.skyColor.rgb, smoothstep(-0.2, 0.4, dot(direction, up)));
     float sunDot = max(dot(direction, normalize(-global.sunDirection.xyz)), 0.0);
     sky += global.sunColor.rgb * global.sunDirection.w * pow(sunDot, 256.0);
     vec3 mean = (global.skyColor.rgb + global.groundColor.rgb) * 0.5;
@@ -454,25 +454,25 @@ vec3 sampleProceduralEnvironment(vec3 direction, vec3 position, float roughness,
 }
 #endif
 
-vec3 sampleReflectionEnvironment(vec3 direction, vec3 position, float roughness) {
+vec3 sampleReflectionEnvironment(vec3 direction, vec3 position, float roughness, vec3 up) {
 #ifdef MATERIAL_STUDIO
     vec3 sky = mix(studioGround, studioSky, smoothstep(-0.3, 0.8, direction.z));
     float softbox = pow(max(dot(direction, normalize(vec3(-0.55, -0.7, 0.8))), 0.0), 12.0);
     return sky + vec3(1.35, 1.22, 1.04) * softbox;
 #else
     int skyType = int(global.params.y);
-    if (skyType == 1) return sampleProceduralEnvironment(direction, position, roughness, 0.0);
+    if (skyType == 1) return sampleProceduralEnvironment(direction, position, roughness, 0.0, up);
     return skyType != 0 ? texture(skyTexture, direction).rgb : global.skyColor.rgb;
 #endif
 }
 
-vec3 sampleOpaqueEnvironment(vec3 direction, vec3 position, float roughness) {
+vec3 sampleOpaqueEnvironment(vec3 direction, vec3 position, float roughness, vec3 up) {
 #ifdef MATERIAL_STUDIO
-    return mix(sampleReflectionEnvironment(direction, position, roughness), (studioSky + studioGround) * 0.5, roughness * roughness);
+    return mix(sampleReflectionEnvironment(direction, position, roughness, up), (studioSky + studioGround) * 0.5, roughness * roughness);
 #else
     int skyType = int(global.params.y);
     if (skyType == 0) return global.skyColor.rgb;
-    if (skyType == 1) return sampleProceduralEnvironment(direction, position, roughness, roughness * roughness);
+    if (skyType == 1) return sampleProceduralEnvironment(direction, position, roughness, roughness * roughness, up);
 
     float topMip = float(textureQueryLevels(reflectionCubemap) - 1);
     vec3 radiance = textureLod(reflectionCubemap, direction, roughness * topMip).rgb;
@@ -560,7 +560,9 @@ float rainPoolNoise(vec2 p) {
 #endif
 
 vec3 evaluateDiffuseAmbient(vec3 irradiance, Surface s, float ao, float ambient) {
-    return irradiance * s.albedo * 0.15 * ao * ambient * (1.0 - s.metallic) * (1.0 - s.transmission);
+    // Sky/ground colors are radiance values. A uniform hemisphere has irradiance
+    // PI * radiance, which cancels the diffuse BRDF's 1/PI factor.
+    return irradiance * s.albedo * ao * ambient * (1.0 - s.metallic) * (1.0 - s.transmission);
 }
 
 void writeMaterial(vec3 radiance, vec3 normal, float roughness, float coverage) {
@@ -744,6 +746,35 @@ void main() {
     s.coatRoughness = clamp(ent.advancedPbr.y, 0.04, 1.0);
     s.sheen = clamp(ent.advancedPbr.z, 0.0, 1.0);
 
+    // Planet surfaces and vegetation must orient the hemisphere and reflection
+    // lookups around the local radial up, not world +Z.
+    vec3 lightingUp = vec3(0.0, 0.0, 1.0);
+    vec3 planetLightingCenter = vec3(0.0);
+    float planetLightingRadius = 0.0;
+    bool planetLighting = false;
+#ifndef MATERIAL_STUDIO
+    if (ent.sphereBounds.w > 0.0) {
+        planetLightingCenter = ent.planetCenter.xyz;
+        planetLightingRadius = ent.sphereBounds.w;
+        const vec3 radial = fragPos - planetLightingCenter;
+        const float radialLength = length(radial);
+        if (radialLength > 1e-4) {
+            lightingUp = radial / radialLength;
+            planetLighting = true;
+        }
+    } else if (global.skyStarMap.z > 0.5) {
+        // Planet frames are sorted nearest-camera first, including airless planets.
+        planetLightingCenter = global.planetAtmosphereCenter[0].xyz;
+        planetLightingRadius = global.planetAtmosphereParams[0].x;
+        const vec3 radial = fragPos - planetLightingCenter;
+        const float radialLength = length(radial);
+        if (radialLength > 1e-4) {
+            lightingUp = radial / radialLength;
+            planetLighting = true;
+        }
+    }
+#endif
+
 #ifndef MATERIAL_STUDIO
     vec3 worldPos = fragPos + global.cameraPos.xyz;
     float phase = global.params.x;
@@ -838,7 +869,7 @@ void main() {
         if (any(greaterThan(importedEmission, vec3(0.0)))) opacity = max(opacity, 0.0001);
         if (opacity <= 0.0) discard;
         vec3 environment = reflected > 0.0
-            ? sampleReflectionEnvironment(reflect(-s.V, s.N), fragPos, roughness) : vec3(0.0);
+            ? sampleReflectionEnvironment(reflect(-s.V, s.N), fragPos, roughness, lightingUp) : vec3(0.0);
         float skyReflection = 1.0;
         vec4 fog = vec4(0.0, 0.0, 0.0, 1.0);
 #ifndef MATERIAL_STUDIO
@@ -916,7 +947,7 @@ void main() {
         : dielectricF0 * mix(vec3(1.0), tint, ent.extendedPbr.z);
     s.F0 = clamp(mix(dielectric, s.albedo, s.metallic), 0.0, 1.0);
 
-    float skyWeight = s.N.z * 0.5 + 0.5;
+    float skyWeight = dot(s.N, lightingUp) * 0.5 + 0.5;
 #ifdef MATERIAL_STUDIO
     vec4 localAmbient = vec4(mix(studioGround, studioSky, skyWeight), 1.0);
 #else
@@ -924,12 +955,20 @@ void main() {
     LocalAmbient probe = sampleLocalAmbient(fragPos, skyAmbient);
     vec4 localAmbient = probe.value;
 #endif
+    float planetVisibility = 1.0;
+#ifndef MATERIAL_STUDIO
+    if (planetLighting && length(global.sunDirection.xyz) > 0.01) {
+        vec3 planetLightDirection = normalize(-global.sunDirection.xyz);
+        planetVisibility = analyticPlanetShadow(fragPos, planetLightingCenter,
+            planetLightingRadius, planetLightDirection);
+    }
+#endif
 #ifdef MATERIAL_OPAQUE_SCENE
     uint debugView = global.lightingDiagnostics.x;
     vec3 rectangleDebug = vec3(0.0);
-    float planetAmbientVisibility = 1.0;
+    float planetAmbientVisibility = planetVisibility;
 #endif
-    vec3 diffuseAmbient = evaluateDiffuseAmbient(localAmbient.rgb, s, ao, ambient);
+    vec3 diffuseAmbient = evaluateDiffuseAmbient(localAmbient.rgb, s, ao, ambient) * planetVisibility;
     vec3 R = reflect(-s.V, s.N);
 #ifdef MATERIAL_STUDIO
     const vec3 key = normalize(vec3(-0.65, -0.7, 1.0));
@@ -952,16 +991,7 @@ void main() {
         float viewDepth = -(global.view * vec4(fragPos, 1.0)).z;
         float shadow = CalculateShadow(fragPos, s.N, viewDepth);
 #endif
-        if (ent.sphereBounds.w > 0.0) {
-            vec3 planetCenter = (uv1Mask & surfacePlanet) != 0 ? ent.planetCenter.xyz : ent.pos.xyz;
-            float planetShadow = analyticPlanetShadow(fragPos, planetCenter, ent.sphereBounds.w, L);
-            shadow = min(shadow, planetShadow);
-            float visibility = max(0.02, planetShadow);
-            diffuseAmbient *= visibility;
-#ifdef MATERIAL_OPAQUE_SCENE
-            planetAmbientVisibility = visibility;
-#endif
-        }
+        shadow *= planetVisibility;
 
 #ifndef MATERIAL_AUXILIARY
         shadow *= cloudSunVisibility(fragPos, L);
@@ -1031,11 +1061,11 @@ void main() {
     if (translucent) {
         vec3 baseResponse = F * (1.0 - roughness) * (1.0 - coatF);
         vec3 coatResponse = coatF * (1.0 - s.coatRoughness);
-        vec3 environment = sampleReflectionEnvironment(R, fragPos, roughness);
+        vec3 environment = sampleReflectionEnvironment(R, fragPos, roughness, lightingUp);
 #if !defined(MATERIAL_STUDIO) && !defined(MATERIAL_AUXILIARY)
         if (int(global.params.y) == 1 && global.cloudAtlas.w > 0.0 &&
             s.coat > 0.0 && s.coatRoughness < 1.0 && s.coatRoughness != roughness) {
-            vec3 coatEnvironment = sampleReflectionEnvironment(R, fragPos, s.coatRoughness);
+            vec3 coatEnvironment = sampleReflectionEnvironment(R, fragPos, s.coatRoughness, lightingUp);
             reflection = environment * baseResponse + coatEnvironment * coatResponse;
         } else
 #endif
@@ -1044,7 +1074,7 @@ void main() {
         }
     } else {
         vec3 baseResponse = opaqueEnvironmentBRDF(NdotV, roughness, s.F0) * (1.0 - coatF);
-        vec3 baseEnvironment = sampleOpaqueEnvironment(R, fragPos, roughness) * baseResponse;
+        vec3 baseEnvironment = sampleOpaqueEnvironment(R, fragPos, roughness, lightingUp) * baseResponse;
         reflection = baseEnvironment;
 #ifdef MATERIAL_OPAQUE_SCENE
         if (useSSR) {
@@ -1055,7 +1085,7 @@ void main() {
 #endif
         if (s.coat > 0.0) {
             vec3 coatResponse = s.coat * opaqueEnvironmentBRDF(NdotV, s.coatRoughness, vec3(0.04));
-            vec3 coatEnvironment = sampleOpaqueEnvironment(R, fragPos, s.coatRoughness) * coatResponse;
+            vec3 coatEnvironment = sampleOpaqueEnvironment(R, fragPos, s.coatRoughness, lightingUp) * coatResponse;
             reflection += coatEnvironment;
 #ifdef MATERIAL_OPAQUE_SCENE
             if (useSSR) {

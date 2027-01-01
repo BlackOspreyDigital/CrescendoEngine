@@ -312,6 +312,8 @@ namespace Crescendo {
         env.enableFog = savedEnvironment.enableFog;
         env.fogColor = savedEnvironment.fogColor;
         env.fogParams = savedEnvironment.fogParams;
+        env.skyColor = savedEnvironment.skyColor;
+        env.groundColor = savedEnvironment.groundColor;
         env.enableSkyClouds = savedEnvironment.enableSkyClouds;
         env.skyCloudSpeed = savedEnvironment.skyCloudSpeed;
         env.skyCloudType = savedEnvironment.skyCloudType;
@@ -442,6 +444,17 @@ namespace Crescendo {
             }
 
             if (!RestoreMaterial(item, *ent, *m_Renderer)) restored = false;
+
+            if (ent->className == "env_sky") {
+                const auto material = item.find("Material");
+                const bool hasMaterial = material != item.end() && material->is_object();
+                if (!hasMaterial || !material->contains("Albedo"))
+                    ent->albedoColor = m_Scene->environment.skyColor;
+                const auto volume = hasMaterial ? material->find("Volume") : item.end();
+                if (!hasMaterial || volume == material->end() || !volume->is_object() ||
+                    !volume->contains("AttColor"))
+                    ent->attenuationColor = m_Scene->environment.groundColor;
+            }
 
             if (const auto planetData = item.find("Planet"); planetData != item.end()) {
                 try {
