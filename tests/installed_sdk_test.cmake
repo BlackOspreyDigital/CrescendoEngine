@@ -454,6 +454,9 @@ int main(int argc, char* argv[]) {
     if (installedResolvedSelection.viewportHeight != 1440.0f ||
         installedResolvedSelection.verticalFovDegrees != 75.0f) return 30;
     Crescendo::PlanetStreamingSettings installedStreamingProbe;
+    installedStreamingProbe.generateCollision = true;
+    if (!installedStreamingProbe.generateCollision ||
+        Crescendo::PlanetStreamingStats{}.collisionChunks != 0) return 31;
     installedStreamingProbe.maxPendingJobs = 1;
     Crescendo::PlanetChunkStreamer installedStreamer(installedPlanetProbe, {}, {},
         installedStreamingProbe);

@@ -1576,6 +1576,22 @@ int main() {
                    scatterPlanet->planetScatterStats.terrainResidentChunks > 0,
                    "renderer terrain residency events unlock planet scatter");
 
+            scatterPlanet->streaming.generateCollision = true;
+            PlanetStreamingStats collisionStats;
+            for (int frame = 0; frame < 120; ++frame) {
+                engine.Render();
+                collisionStats = renderer->GetPlanetStreamingStats(scatterPlanet->settings.id);
+                if (collisionStats.collisionChunks > 0 && collisionStats.residentChunks > 0) break;
+            }
+            expect(collisionStats.collisionChunks > 0 && collisionStats.residentChunks > 0,
+                   "Engine creates Jolt colliders for streamed planet chunks");
+            scatterPlanet->streaming.generateCollision = false;
+            engine.Render();
+            const PlanetStreamingStats releasedCollisionStats =
+                renderer->GetPlanetStreamingStats(scatterPlanet->settings.id);
+            expect(releasedCollisionStats.collisionChunks == 0,
+                   "Engine releases planet chunk colliders when collision is disabled");
+
             scatterPlanet->planetScatterRecipe = "missing_engine_recipe";
             engine.Update();
             expect(!scatterPlanet->planetScatterActive &&

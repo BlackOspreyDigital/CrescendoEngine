@@ -166,6 +166,7 @@ namespace Crescendo::PlanetSceneSerializer {
                     return true;
                 };
                 if (!readBool("Enabled", parsed.streaming.enabled) ||
+                    !readBool("GenerateCollision", parsed.streaming.generateCollision) ||
                     !ReadInt(*streaming, "WorkerThreads", parsed.streaming.workerThreads, false, error, "Planet.Streaming") ||
                     !ReadInt(*streaming, "MaxPendingJobs", parsed.streaming.maxPendingJobs, false, error, "Planet.Streaming") ||
                     !ReadInt(*streaming, "CellsPerChunk", parsed.streaming.cellsPerChunk, false, error, "Planet.Streaming") ||
@@ -366,6 +367,7 @@ namespace Crescendo::PlanetSceneSerializer {
         };
         out["Streaming"] = {
             {"Enabled", component.streaming.enabled},
+            {"GenerateCollision", component.streaming.generateCollision},
             {"WorkerThreads", component.streaming.workerThreads},
             {"MaxPendingJobs", component.streaming.maxPendingJobs},
             {"CellsPerChunk", component.streaming.cellsPerChunk},

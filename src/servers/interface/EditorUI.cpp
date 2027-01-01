@@ -1858,6 +1858,9 @@ namespace {
                         ImGui::SeparatorText("Planet Chunk Streaming");
                         ImGui::Checkbox("Enable Planet Streaming", &planet->streaming.enabled);
                         if (planet->streaming.enabled) {
+                            ImGui::Checkbox("Generate Planet Collision", &planet->streaming.generateCollision);
+                            if (ImGui::IsItemHovered())
+                                ImGui::SetTooltip("Creates Jolt static mesh colliders for streamed planet chunks.");
                             ImGui::SliderInt("Stream Workers", &planet->streaming.workerThreads, 1, 8);
                             ImGui::SliderInt("Stream Pending Jobs", &planet->streaming.maxPendingJobs, 1, 64);
                             ImGui::SliderInt("Hierarchy Cells Per Chunk", &planet->streamingHierarchy.cellsPerChunk, 1, 16);
@@ -1896,8 +1899,9 @@ namespace {
                             const PlanetStreamingStats streamingStats = rendererRef
                                 ? rendererRef->GetPlanetStreamingStats(planet->settings.id)
                                 : PlanetStreamingStats{};
-                            ImGui::TextDisabled("Resident %u | Pending %u | Uploaded %llu | Rev %llu",
-                                streamingStats.residentChunks, streamingStats.pendingJobs,
+                            ImGui::TextDisabled("Resident %u | Colliders %u | Pending %u | Uploaded %llu | Rev %llu",
+                                streamingStats.residentChunks, streamingStats.collisionChunks,
+                                streamingStats.pendingJobs,
                                 static_cast<unsigned long long>(streamingStats.uploadedChunks),
                                 static_cast<unsigned long long>(streamingStats.revision));
                         }

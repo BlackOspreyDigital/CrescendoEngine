@@ -108,6 +108,11 @@ namespace Crescendo {
         virtual void SetPlanetChunkResidencyCallback(PlanetChunkResidencyCallback callback) {
             (void)callback;
         }
+        // Installs the optional collision sink factory used by streamed planet
+        // chunks when the planet enables collision generation.
+        virtual void SetPlanetChunkCollisionSinkFactory(PlanetCollisionSinkFactory factory) {
+            (void)factory;
+        }
         virtual bool GetPlanetChunkResidencySnapshot(PlanetId planetId,
                                                      std::vector<PlanetChunkKey>& keys,
                                                      uint64_t& streamRevision) const {

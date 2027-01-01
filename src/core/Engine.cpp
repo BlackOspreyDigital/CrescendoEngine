@@ -18,6 +18,7 @@
 #include "IO/SceneSerializer.hpp"
 #include "IO/VirtualFileSystem.hpp"
 #include "modules/voxel/VoxelPlanetComponent.hpp"
+#include <crescendo/PlanetCollision.hpp>
 
 // --- THE RHI SWITCH ---
 #ifdef __EMSCRIPTEN__
@@ -209,6 +210,11 @@ namespace Crescendo {
 
         physicsServer.Initialize();
         scene.physics = &physicsServer;
+        renderer->SetPlanetChunkCollisionSinkFactory(
+            [this](const PlanetDefinition&, const PlanetReferenceFrame& frame)
+                -> std::unique_ptr<PlanetChunkCollisionSink> {
+                return std::make_unique<PhysicsPlanetChunkCollisionSink>(physicsServer, frame);
+            });
         audioServer.Initialize();
 
         if (!isTagEditorMode) {
@@ -572,6 +578,7 @@ namespace Crescendo {
         }
         scene.Clear();
 
+        if (renderer) renderer->SetPlanetChunkCollisionSinkFactory({});
         physicsServer.Cleanup(); 
 
         if (renderer) { 

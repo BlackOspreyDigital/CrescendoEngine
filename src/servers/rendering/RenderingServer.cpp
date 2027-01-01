@@ -1886,6 +1886,16 @@ namespace Crescendo {
         return it == planetChunkStreamers.end() ? PlanetStreamingStats{} : it->second.lastStats;
     }
 
+    void RenderingServer::SetPlanetChunkCollisionSinkFactory(PlanetCollisionSinkFactory factory) {
+        planetCollisionSinkFactory = std::move(factory);
+        for (auto& [planetId, runtime] : planetChunkStreamers) {
+            (void)planetId;
+            if (!runtime.collisionSink) continue;
+            if (runtime.streamer) runtime.streamer->SetCollisionSink(nullptr);
+            runtime.collisionSink.reset();
+        }
+    }
+
     void RenderingServer::SetPlanetChunkResidencyCallback(PlanetChunkResidencyCallback callback) {
         planetResidencyCallback = std::move(callback);
         for (auto& [planetId, runtime] : planetChunkStreamers) {
@@ -5672,13 +5682,20 @@ namespace Crescendo {
                     runtime.hierarchy.radialBandCount != component->streamingHierarchy.radialBandCount;
                 const bool workersChanged = !runtime.streamer ||
                     runtime.workerThreads != component->streaming.workerThreads;
+                const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(*ent);
                 if (definitionChanged || hierarchyChanged || workersChanged) {
                     if (runtime.streamer) runtime.streamer.reset();
+                    if (runtime.collisionSink) runtime.collisionSink.reset();
                     if (runtime.sink) runtime.sink.reset();
                     runtime.sink = std::make_unique<RendererPlanetChunkSink>(*this);
+                    if (planetCollisionSinkFactory && component->streaming.generateCollision) {
+                        runtime.collisionSink = planetCollisionSinkFactory(
+                            component->settings, frame);
+                    }
                     runtime.streamer = std::make_unique<PlanetChunkStreamer>(
                         component->settings, component->streamingHierarchy,
-                        component->streamingSelection, component->streaming, runtime.sink.get());
+                        component->streamingSelection, component->streaming,
+                        runtime.sink.get(), runtime.collisionSink.get());
                     if (planetResidencyCallback) {
                         runtime.streamer->SetResidencyCallback([this](const PlanetChunkResidencyEvent& event) {
                             if (planetResidencyCallback) planetResidencyCallback(event);
@@ -5688,7 +5705,19 @@ namespace Crescendo {
                     runtime.hierarchy = component->streamingHierarchy;
                     runtime.workerThreads = component->streaming.workerThreads;
                 }
-                const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(*ent);
+                const bool wantCollision = component->streaming.generateCollision &&
+                    static_cast<bool>(planetCollisionSinkFactory);
+                if (runtime.collisionSink && !wantCollision) {
+                    runtime.streamer->SetCollisionSink(nullptr);
+                    runtime.collisionSink.reset();
+                } else if (!runtime.collisionSink && wantCollision) {
+                    auto nextCollisionSink = planetCollisionSinkFactory(component->settings, frame);
+                    if (nextCollisionSink) {
+                        runtime.streamer->SetCollisionSink(nextCollisionSink.get());
+                        runtime.collisionSink = std::move(nextCollisionSink);
+                    }
+                }
+                if (runtime.collisionSink) runtime.collisionSink->SetReferenceFrame(frame);
                 PlanetChunkSelectionSettings selection = ResolvePlanetChunkSelectionPolicy(
                     component->streamingSelection, targets.extent.height, camera.fov);
                 selection.cameraLocalPosition = frame.ToLocal(cameraWorldPos);
@@ -5696,10 +5725,13 @@ namespace Crescendo {
                 runtime.streamer->SetStreamingSettings(component->streaming);
                 runtime.streamer->Update(selection.cameraLocalPosition);
                 runtime.lastStats = runtime.streamer->Stats();
+                runtime.lastStats.collisionChunks = runtime.collisionSink
+                    ? static_cast<uint32_t>(runtime.collisionSink->ColliderCount()) : 0;
             }
             for (auto it = planetChunkStreamers.begin(); it != planetChunkStreamers.end();) {
                 if (activeStreamingPlanets.find(it->first) == activeStreamingPlanets.end()) {
                     if (it->second.streamer) it->second.streamer.reset();
+                    it->second.collisionSink.reset();
                     it = planetChunkStreamers.erase(it);
                 } else {
                     ++it;

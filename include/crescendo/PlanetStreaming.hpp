@@ -33,7 +33,13 @@ namespace Crescendo {
                                       const std::vector<Vertex>& vertices,
                                       const std::vector<uint32_t>& indices) = 0;
         virtual void ReleaseChunk(uint64_t handle) = 0;
+        virtual std::size_t ColliderCount() const { return 0; }
+        virtual void SetReferenceFrame(const PlanetReferenceFrame& frame) { (void)frame; }
     };
+
+    using PlanetCollisionSinkFactory =
+        std::function<std::unique_ptr<PlanetChunkCollisionSink>(
+            const PlanetDefinition&, const PlanetReferenceFrame&)>;
 
     enum class PlanetChunkResidencyChange : uint8_t {
         Loaded = 0,
@@ -71,6 +77,8 @@ namespace Crescendo {
 
     struct PlanetStreamingSettings {
         bool enabled = true;
+        // Opt-in Jolt mesh colliders owned by streamed planet chunks.
+        bool generateCollision = false;
         // Planet-owned bounded worker pool. No global/general job system is
         // used; workers only read immutable definitions and generate meshes.
         int workerThreads = 2;
@@ -96,6 +104,7 @@ namespace Crescendo {
         uint64_t revision = 0;
         uint32_t frame = 0;
         bool enabled = false;
+        uint32_t collisionChunks = 0;
         uint32_t queuedJobs = 0;
         uint32_t activeJobs = 0;
         uint32_t completedJobs = 0;

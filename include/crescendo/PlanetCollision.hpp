@@ -24,7 +24,7 @@ namespace Crescendo {
         PhysicsPlanetChunkCollisionSink(const PhysicsPlanetChunkCollisionSink&) = delete;
         PhysicsPlanetChunkCollisionSink& operator=(const PhysicsPlanetChunkCollisionSink&) = delete;
 
-        void SetReferenceFrame(const PlanetReferenceFrame& frame);
+        void SetReferenceFrame(const PlanetReferenceFrame& frame) override;
         const PlanetReferenceFrame& ReferenceFrame() const { return frame_; }
         void SetFriction(float friction);
 
@@ -34,7 +34,7 @@ namespace Crescendo {
         void ReleaseChunk(uint64_t handle) override;
 
         void Clear();
-        std::size_t ColliderCount() const { return colliders_.size(); }
+        std::size_t ColliderCount() const override { return colliders_.size(); }
 
     private:
         PhysicsServer* physics_ = nullptr;

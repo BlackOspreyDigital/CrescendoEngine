@@ -27,6 +27,9 @@ namespace Crescendo {
     }
 
     void PhysicsPlanetChunkCollisionSink::SetReferenceFrame(const PlanetReferenceFrame& frame) {
+        if (frame_.origin == frame.origin && frame_.orientation == frame.orientation &&
+            frame_.scale == frame.scale)
+            return;
         const bool scaleChanged = frame_.scale != frame.scale;
         frame_ = frame;
         if (!physics_ || !physics_->bodyInterface) return;

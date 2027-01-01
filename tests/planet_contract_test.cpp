@@ -189,6 +189,7 @@ void CheckSerializationRoundTrip() {
     planet->settings.biome.highlandAltitudeEnd = 0.91f;
     planet->settings.biome.highlandNoiseInfluence = 0.12f;
     planet->streaming.enabled = true;
+    planet->streaming.generateCollision = true;
     planet->streaming.workerThreads = 3;
     planet->streaming.maxPendingJobs = 12;
     planet->streaming.cellsPerChunk = 5;
@@ -311,7 +312,8 @@ void CheckSerializationRoundTrip() {
     Require(loadedPlanet->settings.id == expectedId, "planet id did not round-trip");
     Require(loadedPlanet->settings.seed == 424242 && loadedPlanet->settings.revision == 7,
             "planet seed/revision did not round-trip");
-    Require(loadedPlanet->streaming.enabled && loadedPlanet->streaming.workerThreads == 3 &&
+    Require(loadedPlanet->streaming.enabled && loadedPlanet->streaming.generateCollision &&
+            loadedPlanet->streaming.workerThreads == 3 &&
             loadedPlanet->streaming.maxPendingJobs == 12 && loadedPlanet->streaming.cellsPerChunk == 5 &&
             loadedPlanet->streaming.maxResidentChunks == 48 &&
             loadedPlanet->streaming.maxResidentBytes == 24ULL * 1024ULL * 1024ULL &&

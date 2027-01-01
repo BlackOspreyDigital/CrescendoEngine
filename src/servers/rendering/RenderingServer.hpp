@@ -477,6 +477,7 @@ namespace Crescendo {
         PlanetRenderStats GetPlanetRenderStats() const override { return planetStats; }
         PlanetStreamingStats GetPlanetStreamingStats(PlanetId planetId) const override;
         void SetPlanetChunkResidencyCallback(PlanetChunkResidencyCallback callback) override;
+        void SetPlanetChunkCollisionSinkFactory(PlanetCollisionSinkFactory factory) override;
         bool GetPlanetChunkResidencySnapshot(PlanetId planetId,
                                              std::vector<PlanetChunkKey>& keys,
                                              uint64_t& streamRevision) const override;
@@ -705,6 +706,7 @@ namespace Crescendo {
         };
         struct PlanetChunkStreamRuntime {
             std::unique_ptr<RendererPlanetChunkSink> sink;
+            std::unique_ptr<PlanetChunkCollisionSink> collisionSink;
             std::unique_ptr<PlanetChunkStreamer> streamer;
             PlanetDefinition definition;
             PlanetChunkHierarchySettings hierarchy;
@@ -715,6 +717,7 @@ namespace Crescendo {
         std::map<PlanetId, PlanetFrameOverride> planetFrameOverrides;
         std::map<PlanetId, PlanetChunkStreamRuntime> planetChunkStreamers;
         PlanetChunkResidencyCallback planetResidencyCallback;
+        PlanetCollisionSinkFactory planetCollisionSinkFactory;
         std::vector<PlanetChunkRetirement> planetChunkRetirements;
         uint64_t planetChunkNextHandle = 1;
         static constexpr size_t PlanetBatchMaxVertices = 262144;
