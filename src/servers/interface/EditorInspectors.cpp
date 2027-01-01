@@ -37,6 +37,36 @@ namespace {
     }
 }
 
+    void DrawPlanetBiomeAssetInspector(Voxel::VoxelPlanetComponent& planet) {
+        ImGui::SeparatorText("Planet Biome Asset");
+        char pathBuffer[256]{};
+        const std::string trimmed = planet.biomeAssetPath.substr(0, sizeof(pathBuffer) - 1);
+        std::copy(trimmed.begin(), trimmed.end(), pathBuffer);
+        if (ImGui::InputText("Biome Asset Path", pathBuffer, sizeof(pathBuffer))) {
+            planet.biomeAssetPath = pathBuffer;
+            planet.biomeAssetHash = 0;
+        }
+        static std::string feedback;
+        if (ImGui::Button("Load Biome Asset")) {
+            std::string error;
+            feedback = planet.LoadBiomeAsset(pathBuffer, &error) ? "Biome asset loaded" : error;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save Biome Asset")) {
+            std::string error;
+            feedback = planet.SaveBiomeAsset(&error) ? "Biome asset saved" : error;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Reload Biome Asset")) {
+            std::string error;
+            feedback = planet.RefreshBiomeAsset(true, &error) ? "Biome asset reloaded" : error;
+        }
+        if (!planet.biomeAssetPath.empty()) {
+            ImGui::TextDisabled("Bound: %s", planet.biomeAssetPath.c_str());
+        }
+        if (!feedback.empty()) ImGui::TextWrapped("%s", feedback.c_str());
+    }
+
     void DrawPlanetSurfaceAndBiomeInspector(Voxel::VoxelPlanetComponent& planet) {
         auto& appearance = planet.appearance;
         auto& biome = planet.settings.biome;

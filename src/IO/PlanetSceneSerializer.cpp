@@ -132,6 +132,11 @@ namespace Crescendo::PlanetSceneSerializer {
                     !readBiome("HighlandNoiseInfluence", settings.biome.highlandNoiseInfluence))
                     return false;
             }
+            if (const auto biomeAsset = data.find("BiomeAsset"); biomeAsset != data.end()) {
+                if (!biomeAsset->is_string())
+                    return Fail(&error, "Planet.BiomeAsset must be a string");
+                parsed.biomeAssetPath = biomeAsset->get<std::string>();
+            }
             if (const auto streaming = data.find("Streaming"); streaming != data.end()) {
                 if (!streaming->is_object()) return Fail(&error, "Planet.Streaming must be an object");
                 const auto readBool = [&](const char* key, bool& target) {
@@ -248,6 +253,8 @@ namespace Crescendo::PlanetSceneSerializer {
             out.rayleigh = parsed.rayleigh;
             out.mie = parsed.mie;
             out.appearance = parsed.appearance;
+            out.biomeAssetPath = parsed.biomeAssetPath;
+            out.biomeAssetHash = 0;
             out.streamingHierarchy = parsed.streamingHierarchy;
             out.streamingSelection = parsed.streamingSelection;
             out.streaming = parsed.streaming;
@@ -273,6 +280,7 @@ namespace Crescendo::PlanetSceneSerializer {
         out["CaveAmplitude"] = settings.caveAmplitude;
         out["CaveFrequency"] = settings.caveFrequency;
         out["CaveOctaves"] = settings.caveOctaves;
+        out["BiomeAsset"] = component.biomeAssetPath;
         out["Biome"] = {
             {"RockSlopeStart", settings.biome.rockSlopeStart},
             {"RockSlopeEnd", settings.biome.rockSlopeEnd},
@@ -353,6 +361,11 @@ namespace Crescendo::PlanetSceneSerializer {
             entity.origin = origin;
             entity.angles = angles;
             entity.scale = scale;
+        }
+        if (!component.biomeAssetPath.empty()) {
+            std::string assetError;
+            if (!component.RefreshBiomeAsset(true, &assetError))
+                return Fail(error, "Planet.BiomeAsset: " + assetError);
         }
         component.diagnostics = {};
         if (error) error->clear();

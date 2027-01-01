@@ -14,6 +14,7 @@
 #include "servers/networking/NetworkingServer.hpp"
 #include "IO/SceneSerializer.hpp"
 #include "IO/VirtualFileSystem.hpp"
+#include "modules/voxel/VoxelPlanetComponent.hpp"
 
 // --- THE RHI SWITCH ---
 #ifdef __EMSCRIPTEN__
@@ -266,6 +267,15 @@ namespace Crescendo {
             if (!scene.vegetation.UpdateStreaming(scene, cameraPosition, groveVelocity, nullptr, &streamingError) &&
                 !streamingError.empty()) {
                 std::cerr << "[Grove] Streaming update failed: " << streamingError << '\n';
+            }
+        }
+        for (CBaseEntity* entity : scene.entities) {
+            if (!entity) continue;
+            if (auto* planet = entity->GetComponent<Voxel::VoxelPlanetComponent>()) {
+                if (!planet->biomeAssetPath.empty()) {
+                    std::string assetError;
+                    (void)planet->RefreshBiomeAsset(false, &assetError);
+                }
             }
         }
         scene.SyncGroveCollision(&physicsServer);

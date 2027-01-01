@@ -1851,6 +1851,7 @@ namespace {
                         ImGui::Spacing();
                         ImGui::Separator();
                         ImGui::Spacing();
+                        DrawPlanetBiomeAssetInspector(*planet);
                         DrawPlanetSurfaceAndBiomeInspector(*planet);
 
                         ImGui::Spacing();

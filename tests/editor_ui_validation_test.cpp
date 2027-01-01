@@ -173,6 +173,7 @@ void test_inspector_interaction() {
         ImGui::SetNextWindowSize(ImVec2(420.0f, 900.0f), ImGuiCond_Always);
         ImGui::Begin("PlanetInspectorValidation", nullptr,
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse);
+        DrawPlanetBiomeAssetInspector(planet);
         DrawPlanetSurfaceAndBiomeInspector(planet);
         const ImVec2 mn = ImGui::GetItemRectMin();
         const ImVec2 mx = ImGui::GetItemRectMax();

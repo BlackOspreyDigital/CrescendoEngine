@@ -1,6 +1,7 @@
 #include <crescendo/Camera.hpp>
 #include <crescendo/IRenderer.hpp>
 #include <crescendo/Planet.hpp>
+#include <crescendo/PlanetBiome.hpp>
 #include <crescendo/Scene.hpp>
 #include <crescendo/VirtualFileSystem.hpp>
 #include "IO/PlanetSceneSerializer.hpp"
@@ -356,6 +357,90 @@ void CheckSerializationRoundTrip() {
             "deserialized planet frame is not centered on the entity");
 }
 
+void CheckBiomeAssetBinding() {
+    TempProject project;
+    Scene scene;
+    CBaseEntity* entity = scene.CreateEntity("prop_dynamic");
+    auto* planet = entity->AddComponent<Voxel::VoxelPlanetComponent>();
+    const std::string path = "project://assets/biomes/binding.json";
+    std::string error;
+
+    PlanetBiomeAsset assetA;
+    assetA.id = "binding";
+    assetA.biome.rockSlopeStart = 0.24f;
+    assetA.biome.highlandAltitudeStart = 0.61f;
+    assetA.appearance.lowlandColor = {0.11f, 0.42f, 0.13f};
+    assetA.appearance.roughness = 0.71f;
+    Require(SavePlanetBiomeAsset(path, assetA, &error),
+            "biome asset binding could not create asset: " + error);
+    planet->biomeAssetPath = path;
+    Require(planet->RefreshBiomeAsset(true, &error),
+            "biome asset binding could not load asset: " + error);
+    Require(planet->settings.biome.rockSlopeStart == assetA.biome.rockSlopeStart &&
+            planet->settings.biome.highlandAltitudeStart == assetA.biome.highlandAltitudeStart &&
+            planet->appearance.lowlandColor == assetA.appearance.lowlandColor &&
+            planet->appearance.roughness == assetA.appearance.roughness &&
+            planet->biomeAssetHash != 0,
+            "biome asset binding did not apply authored values");
+
+    PlanetBiomeAsset assetB = assetA;
+    assetB.biome.rockSlopeStart = 0.33f;
+    assetB.appearance.lowlandColor = {0.55f, 0.21f, 0.09f};
+    Require(SavePlanetBiomeAsset(path, assetB, &error),
+            "biome asset binding could not rewrite asset: " + error);
+    Require(planet->RefreshBiomeAsset(false, &error) &&
+            planet->settings.biome.rockSlopeStart == assetB.biome.rockSlopeStart &&
+            planet->appearance.lowlandColor == assetB.appearance.lowlandColor,
+            "biome asset binding hot reload did not apply changed asset");
+    const uint64_t reloadedHash = planet->biomeAssetHash;
+    Require(planet->RefreshBiomeAsset(false, &error) && planet->biomeAssetHash == reloadedHash,
+            "biome asset binding hot reload cache did not skip unchanged content");
+
+    planet->settings.biome.rockSlopeStart = 0.29f;
+    const bool savedBiomeAsset = planet->SaveBiomeAsset(&error);
+    Require(savedBiomeAsset, "biome asset binding save failed: " + error);
+    PlanetBiomeAsset saved;
+    const bool loadedSavedAsset = LoadPlanetBiomeAsset(path, saved, &error);
+    Require(loadedSavedAsset && saved.biome.rockSlopeStart == 0.29f,
+            "biome asset binding save did not persist authored component state: " + error);
+
+    Scene serialized;
+    FakeRenderer serializedRenderer;
+    CBaseEntity* serializedEntity = serialized.CreateEntity("prop_dynamic");
+    auto* serializedPlanet = serializedEntity->AddComponent<Voxel::VoxelPlanetComponent>();
+    serializedPlanet->biomeAssetPath = path;
+    Require(serializedPlanet->RefreshBiomeAsset(true, &error),
+            "biome asset binding could not refresh before scene serialize: " + error);
+    serialized.RefreshCaches();
+    const fs::path scenePath = project.root / "binding_scene.json";
+    SceneSerializer writer(&serialized, &serializedRenderer);
+    Require(writer.Serialize(scenePath.string()),
+            "biome asset binding scene serialize failed");
+    PlanetBiomeAsset assetC = assetB;
+    assetC.biome.rockSlopeStart = 0.47f;
+    assetC.appearance.highlandColor = {0.19f, 0.29f, 0.39f};
+    Require(SavePlanetBiomeAsset(path, assetC, &error),
+            "biome asset binding could not rewrite asset before deserialize: " + error);
+    Scene loaded;
+    FakeRenderer loadedRenderer;
+    SceneSerializer reader(&loaded, &loadedRenderer);
+    Require(reader.Deserialize(scenePath.string()),
+            "biome asset binding scene deserialize failed");
+    Require(loaded.planets.size() == 1 && loaded.planets[0]->GetComponent<Voxel::VoxelPlanetComponent>(),
+            "biome asset binding did not restore planet entity");
+    auto* loadedPlanet = loaded.planets[0]->GetComponent<Voxel::VoxelPlanetComponent>();
+    Require(loadedPlanet->biomeAssetPath == path && loadedPlanet->biomeAssetHash != 0 &&
+            loadedPlanet->settings.biome.rockSlopeStart == assetC.biome.rockSlopeStart &&
+            loadedPlanet->appearance.highlandColor == assetC.appearance.highlandColor,
+            "deserialized planet did not bind and apply the current biome asset");
+
+    const std::string oldPath = planet->biomeAssetPath;
+    Require(!planet->LoadBiomeAsset("project://assets/biomes/missing.json", &error) &&
+            !error.empty() && planet->biomeAssetPath == oldPath,
+            "failed biome asset load mutated the existing binding");
+    Require(!planet->LoadBiomeAsset("", &error), "empty biome asset path was accepted");
+}
+
 } // namespace
 
 int main() {
@@ -365,6 +450,7 @@ int main() {
         CheckCameraDoublePosition();
         CheckSceneCacheLifecycle();
         CheckSerializationRoundTrip();
+        CheckBiomeAssetBinding();
         std::cout << "planet contract tests passed\n";
         return 0;
     } catch (const std::exception& exception) {

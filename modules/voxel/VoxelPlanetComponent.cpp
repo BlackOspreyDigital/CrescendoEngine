@@ -1,6 +1,9 @@
 #include "VoxelPlanetComponent.hpp"
 #include <crescendo/BaseEntity.hpp>
+#include <crescendo/PlanetBiome.hpp>
+#include <crescendo/VirtualFileSystem.hpp>
 #include <cmath>
+#include <filesystem>
 
 namespace Crescendo::Voxel {
     namespace {
@@ -12,6 +15,85 @@ namespace Crescendo::Voxel {
         bool Finite(float value) {
             return std::isfinite(value);
         }
+
+        uint64_t HashBytes(const std::vector<char>& bytes) {
+            uint64_t hash = 14695981039346656037ULL;
+            for (const unsigned char byte : bytes) {
+                hash ^= byte;
+                hash *= 1099511628211ULL;
+            }
+            return hash;
+        }
+    }
+
+    bool VoxelPlanetComponent::LoadBiomeAsset(const std::string& uri, std::string* error) {
+        if (uri.empty()) {
+            if (error) *error = "biome asset path must not be empty";
+            return false;
+        }
+        std::string pathError;
+        const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(uri, &pathError);
+        if (canonical.empty()) {
+            if (error) *error = pathError.empty() ? "invalid biome asset path" : pathError;
+            return false;
+        }
+        const std::vector<char> bytes = VirtualFileSystem::Get().ReadFile(canonical);
+        if (bytes.empty()) {
+            if (error) *error = "biome asset could not be read: " + canonical;
+            return false;
+        }
+        PlanetBiomeAsset asset;
+        if (!ParsePlanetBiomeAssetJson(std::string_view(bytes.data(), bytes.size()), asset, error))
+            return false;
+        if (!ApplyPlanetBiomeAsset(asset, settings, appearance, error)) return false;
+        biomeAssetPath = canonical;
+        biomeAssetHash = HashBytes(bytes);
+        if (error) error->clear();
+        return true;
+    }
+
+    bool VoxelPlanetComponent::SaveBiomeAsset(std::string* error) {
+        if (biomeAssetPath.empty()) {
+            if (error) *error = "biome asset path must not be empty";
+            return false;
+        }
+        PlanetBiomeAsset asset;
+        asset.id = std::filesystem::path(biomeAssetPath).stem().string();
+        if (asset.id.empty()) asset.id = "planet_biome";
+        asset.biome = settings.biome;
+        asset.appearance = appearance;
+        if (!SavePlanetBiomeAsset(biomeAssetPath, asset, error)) {
+            if (error && error->empty()) *error = "biome asset could not be written: " + biomeAssetPath;
+            return false;
+        }
+        const std::vector<char> bytes = VirtualFileSystem::Get().ReadFile(biomeAssetPath);
+        biomeAssetHash = bytes.empty() ? 0 : HashBytes(bytes);
+        if (error) error->clear();
+        return true;
+    }
+
+    bool VoxelPlanetComponent::RefreshBiomeAsset(bool force, std::string* error) {
+        if (biomeAssetPath.empty()) {
+            if (error) error->clear();
+            return true;
+        }
+        const std::vector<char> bytes = VirtualFileSystem::Get().ReadFile(biomeAssetPath);
+        if (bytes.empty()) {
+            if (error) *error = "biome asset could not be read: " + biomeAssetPath;
+            return false;
+        }
+        const uint64_t hash = HashBytes(bytes);
+        if (!force && hash == biomeAssetHash) {
+            if (error) error->clear();
+            return true;
+        }
+        PlanetBiomeAsset asset;
+        if (!ParsePlanetBiomeAssetJson(std::string_view(bytes.data(), bytes.size()), asset, error))
+            return false;
+        if (!ApplyPlanetBiomeAsset(asset, settings, appearance, error)) return false;
+        biomeAssetHash = hash;
+        if (error) error->clear();
+        return true;
     }
 
     PlanetReferenceFrame VoxelPlanetComponent::ReferenceFrame() const {

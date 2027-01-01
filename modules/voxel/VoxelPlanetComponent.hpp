@@ -47,6 +47,11 @@ namespace Crescendo::Voxel {
         float mie = 0.003f;
 
         PlanetSurfaceAppearance appearance;
+        // Optional project-VFS biome asset bound to this planet. Loading applies
+        // the asset's biome settings and surface palette; the content hash is
+        // runtime cache state used by RefreshBiomeAsset for hot reload.
+        std::string biomeAssetPath;
+        uint64_t biomeAssetHash = 0;
 
         // Planet-owned surface chunk streaming settings and runtime selection state.
         // cameraLocalPosition is filled by the renderer each frame and is not serialized.
@@ -56,6 +61,9 @@ namespace Crescendo::Voxel {
 
         PlanetReferenceFrame ReferenceFrame() const;
         bool Validate(std::string* error = nullptr) const;
+        bool LoadBiomeAsset(const std::string& uri, std::string* error = nullptr);
+        bool SaveBiomeAsset(std::string* error = nullptr);
+        bool RefreshBiomeAsset(bool force = false, std::string* error = nullptr);
 
         std::string GetName() const override { return "Voxel Planet"; }
         void DrawInspectorUI() override {}
