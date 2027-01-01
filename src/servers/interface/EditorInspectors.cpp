@@ -1,7 +1,9 @@
 #include "servers/interface/EditorInspectors.hpp"
 
 #include <crescendo/BaseEntity.hpp>
+#include <crescendo/Camera.hpp>
 #include <crescendo/PhysicsServer.hpp>
+#include <crescendo/PlanetCamera.hpp>
 #include <crescendo/components/PointLightComponent.hpp>
 #include <crescendo/components/TransformComponent.hpp>
 #include "modules/voxel/VoxelPlanetComponent.hpp"
@@ -105,61 +107,144 @@ namespace {
     void DrawPlanetScatterInspector(Voxel::VoxelPlanetComponent& planet,
                                     const std::vector<Grove::ScatterRecipe>& recipes) {
         ImGui::SeparatorText("Planet Grove Scatter");
-        ImGui::Checkbox("Enable Planet Scatter", &planet.planetScatterEnabled);
-        if (!planet.planetScatterEnabled) return;
-        if (recipes.empty()) {
+        if (ImGui::Button("Add Scatter Layer")) {
+            Voxel::PlanetGroveScatterLayer layer;
+            if (!recipes.empty()) layer.recipe = recipes.front().id;
+            planet.planetScatterLayers.push_back(std::move(layer));
+        }
+        if (recipes.empty())
             ImGui::TextDisabled("No Grove scatter recipes are defined in scene vegetation.");
+        if (planet.planetScatterLayers.empty()) {
+            ImGui::TextDisabled("No planet scatter layers configured.");
             return;
         }
-        const char* current = planet.planetScatterRecipe.empty() ?
-            "(select recipe)" : planet.planetScatterRecipe.c_str();
-        if (ImGui::BeginCombo("Scatter Recipe", current)) {
-            for (const Grove::ScatterRecipe& recipe : recipes) {
-                const bool selected = recipe.id == planet.planetScatterRecipe;
-                if (ImGui::Selectable(recipe.id.c_str(), selected))
-                    planet.planetScatterRecipe = recipe.id;
-                if (selected) ImGui::SetItemDefaultFocus();
+        int removeIndex = -1;
+        for (int index = 0; index < static_cast<int>(planet.planetScatterLayers.size()); ++index) {
+            auto& layer = planet.planetScatterLayers[static_cast<std::size_t>(index)];
+            ImGui::PushID(index);
+            ImGui::SeparatorText(("Scatter Layer " + std::to_string(index + 1)).c_str());
+            ImGui::Checkbox("Enabled", &layer.enabled);
+            ImGui::SameLine();
+            if (ImGui::Button("Remove Layer")) removeIndex = index;
+            const char* current = layer.recipe.empty() ? "(select recipe)" : layer.recipe.c_str();
+            if (ImGui::BeginCombo("Recipe", current)) {
+                for (const Grove::ScatterRecipe& recipe : recipes) {
+                    const bool selected = recipe.id == layer.recipe;
+                    if (ImGui::Selectable(recipe.id.c_str(), selected))
+                        layer.recipe = recipe.id;
+                    if (selected) ImGui::SetItemDefaultFocus();
+                }
+                ImGui::EndCombo();
             }
-            ImGui::EndCombo();
+            auto& settings = layer.streaming;
+            if (ImGui::InputDouble("Load Radius", &settings.loadRadius, 16.0, 64.0, "%.0f"))
+                settings.loadRadius = std::max(0.0, settings.loadRadius);
+            if (ImGui::InputDouble("Unload Radius", &settings.unloadRadius, 16.0, 64.0, "%.0f"))
+                settings.unloadRadius = std::max(settings.loadRadius, settings.unloadRadius);
+            int cells = static_cast<int>(std::clamp<uint32_t>(settings.maxResidentCells, 1, 1024));
+            if (ImGui::SliderInt("Resident Cells", &cells, 1, 64))
+                settings.maxResidentCells = static_cast<uint32_t>(cells);
+            int instances = static_cast<int>(std::clamp<uint32_t>(settings.maxResidentInstances, 1, 65536));
+            if (ImGui::SliderInt("Resident Instances", &instances, 1, 16384))
+                settings.maxResidentInstances = static_cast<uint32_t>(instances);
+            ImGui::Checkbox("Async", &settings.async);
+            if (settings.async) {
+                ImGui::SliderInt("Workers", &settings.workerThreads, 1, 4);
+                ImGui::SliderInt("Pending Jobs", &settings.maxPendingJobs, 1, 64);
+            }
+            ImGui::Checkbox("Require Resident Terrain", &settings.requireResidentTerrain);
+            if (layer.active) {
+                const auto& stats = layer.stats;
+                ImGui::TextDisabled("Provider: %s | %u placements",
+                    layer.providerId.c_str(), layer.providerPlacements);
+                ImGui::TextDisabled("Active cells %u (loaded %u, unloaded %u) | Placements %u | Pending %u",
+                    stats.residentCells, stats.loadedCells, stats.unloadedCells,
+                    stats.placements, stats.pendingJobs);
+                ImGui::TextDisabled("Generated %u | Skipped %u | Discarded %llu | Cancelled %llu",
+                    stats.generatedCells, stats.skippedCells,
+                    static_cast<unsigned long long>(stats.discardedStaleResults),
+                    static_cast<unsigned long long>(stats.cancelledJobs));
+                ImGui::TextDisabled("Terrain gating %s | Resident terrain %u | Evicted cells %llu | Ignored %llu",
+                    stats.terrainGating ? "on" : "off", stats.terrainResidentChunks,
+                    static_cast<unsigned long long>(stats.terrainEvictedCells),
+                    static_cast<unsigned long long>(stats.terrainIgnoredEvents));
+            } else {
+                ImGui::TextDisabled("Scatter layer inactive");
+            }
+            if (!layer.error.empty())
+                ImGui::TextWrapped("Scatter layer error: %s", layer.error.c_str());
+            ImGui::PopID();
         }
-        auto& settings = planet.planetScatterStreaming;
-        if (ImGui::InputDouble("Scatter Load Radius", &settings.loadRadius, 16.0, 64.0, "%.0f"))
-            settings.loadRadius = std::max(0.0, settings.loadRadius);
-        if (ImGui::InputDouble("Scatter Unload Radius", &settings.unloadRadius, 16.0, 64.0, "%.0f"))
-            settings.unloadRadius = std::max(settings.loadRadius, settings.unloadRadius);
-        int cells = static_cast<int>(std::clamp<uint32_t>(settings.maxResidentCells, 1, 1024));
-        if (ImGui::SliderInt("Scatter Resident Cells", &cells, 1, 64))
-            settings.maxResidentCells = static_cast<uint32_t>(cells);
-        int instances = static_cast<int>(std::clamp<uint32_t>(settings.maxResidentInstances, 1, 65536));
-        if (ImGui::SliderInt("Scatter Resident Instances", &instances, 1, 16384))
-            settings.maxResidentInstances = static_cast<uint32_t>(instances);
-        ImGui::Checkbox("Scatter Async", &settings.async);
-        if (settings.async) {
-            ImGui::SliderInt("Scatter Workers", &settings.workerThreads, 1, 4);
-            ImGui::SliderInt("Scatter Pending Jobs", &settings.maxPendingJobs, 1, 64);
-        }
-        ImGui::Checkbox("Scatter Require Resident Terrain", &settings.requireResidentTerrain);
-        ImGui::SeparatorText("Scatter Diagnostics");
-        if (planet.planetScatterActive) {
-            const auto& stats = planet.planetScatterStats;
-            ImGui::TextDisabled("Provider: %s | %u placements",
-                planet.planetScatterProviderId.c_str(), planet.planetScatterProviderPlacements);
-            ImGui::TextDisabled("Active cells %u (loaded %u, unloaded %u) | Placements %u | Pending %u",
-                stats.residentCells, stats.loadedCells, stats.unloadedCells,
-                stats.placements, stats.pendingJobs);
-            ImGui::TextDisabled("Generated %u | Skipped %u | Discarded %llu | Cancelled %llu",
-                stats.generatedCells, stats.skippedCells,
-                static_cast<unsigned long long>(stats.discardedStaleResults),
-                static_cast<unsigned long long>(stats.cancelledJobs));
-            ImGui::TextDisabled("Terrain gating %s | Resident terrain %u | Evicted cells %llu | Ignored %llu",
-                stats.terrainGating ? "on" : "off", stats.terrainResidentChunks,
-                static_cast<unsigned long long>(stats.terrainEvictedCells),
-                static_cast<unsigned long long>(stats.terrainIgnoredEvents));
-        } else {
-            ImGui::TextDisabled("Scatter inactive");
-        }
+        if (removeIndex >= 0 && static_cast<std::size_t>(removeIndex) < planet.planetScatterLayers.size())
+            planet.planetScatterLayers.erase(planet.planetScatterLayers.begin() + removeIndex);
         if (!planet.planetScatterError.empty())
             ImGui::TextWrapped("Scatter error: %s", planet.planetScatterError.c_str());
+    }
+
+    void DrawPlanetCameraInspector(const Voxel::VoxelPlanetComponent& planet,
+                                   PlanetOrbitController& controller, Camera& camera) {
+        ImGui::SeparatorText("Planet Camera");
+        controller.SetTarget(planet.settings, planet.ReferenceFrame());
+        if (!controller.HasTarget()) {
+            ImGui::TextDisabled("Planet camera target is invalid.");
+            return;
+        }
+        PlanetViewCoordinates view = controller.Coordinates();
+        bool changed = false;
+        if (ImGui::InputDouble("Orbit Altitude", &view.altitude, 16.0, 64.0, "%.1f"))
+            changed = true;
+        if (ImGui::SliderFloat("Orbit Heading", &view.headingDegrees, -180.0f, 180.0f, "%.0f"))
+            changed = true;
+        if (ImGui::SliderFloat("Orbit Pitch", &view.pitchDegrees, -89.0f, 89.0f, "%.0f"))
+            changed = true;
+        if (changed) controller.SetCoordinates(view);
+        static std::string feedback;
+        if (ImGui::Button("Apply Planet Camera")) {
+            PlanetCameraPose pose;
+            feedback = controller.Apply(camera, &pose) ?
+                "Planet camera applied" : "Planet camera pose is invalid";
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Orbit +15deg")) {
+            controller.Orbit(15.0f, 0.0f);
+            feedback = controller.Apply(camera) ? "Planet camera orbited" : "Planet camera pose is invalid";
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Orbit -15deg")) {
+            controller.Orbit(-15.0f, 0.0f);
+            feedback = controller.Apply(camera) ? "Planet camera orbited" : "Planet camera pose is invalid";
+        }
+        if (ImGui::Button("Surface View")) {
+            view = controller.Coordinates();
+            view.altitude = 2.0;
+            controller.SetCoordinates(view);
+            feedback = controller.Apply(camera) ? "Surface camera view applied" : "Surface camera view failed";
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Orbit View")) {
+            view = controller.Coordinates();
+            view.altitude = std::max(2.0, static_cast<double>(planet.settings.radius));
+            controller.SetCoordinates(view);
+            feedback = controller.Apply(camera) ? "Orbit camera view applied" : "Orbit camera view failed";
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Zoom In")) {
+            controller.Zoom(1.0);
+            feedback = controller.Apply(camera) ? "Zoomed in" : "Planet camera pose is invalid";
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Zoom Out")) {
+            controller.Zoom(-1.0);
+            feedback = controller.Apply(camera) ? "Zoomed out" : "Planet camera pose is invalid";
+        }
+        const auto& resolved = controller.Coordinates();
+        PlanetCameraPose pose;
+        if (controller.Resolve(pose)) {
+            ImGui::TextDisabled("Altitude %.2f | Heading %.0f | Pitch %.0f | Near %.2f | Far %.0f",
+                resolved.altitude, resolved.headingDegrees, resolved.pitchDegrees,
+                pose.nearClip, pose.farClip);
+        }
+        if (!feedback.empty()) ImGui::TextWrapped("%s", feedback.c_str());
     }
 
     void DrawPlanetSurfaceAndBiomeInspector(Voxel::VoxelPlanetComponent& planet) {

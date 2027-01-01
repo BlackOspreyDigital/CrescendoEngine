@@ -497,6 +497,12 @@ int main(int argc, char* argv[]) {
     if (!Crescendo::BlendPlanetCameraPose(installedPlanetProbe, {}, installedPlanetView,
             installedPlanetView, 0.5f, installedPlanetOrbitPose) || !installedPlanetOrbitPose.valid)
         return 19;
+    Crescendo::PlanetOrbitController installedOrbitController;
+    installedOrbitController.SetTarget(installedPlanetProbe, installedPlanetFrame);
+    Crescendo::PlanetCameraPose installedControllerPose;
+    if (!installedOrbitController.HasTarget() ||
+        !installedOrbitController.Resolve(installedControllerPose) ||
+        !installedControllerPose.valid) return 33;
     Crescendo::PlanetBiomeSurfaceSampler installedBiomeSampler(installedPlanetProbe);
     Crescendo::SurfaceSample installedBiomeSample;
     if (!installedBiomeSampler.Sample(installedPlanetQuery, installedBiomeSample) ||

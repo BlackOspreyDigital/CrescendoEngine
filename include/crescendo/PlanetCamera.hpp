@@ -76,4 +76,31 @@ bool RefreshPlanetCameraPose(const PlanetDefinition& definition,
 // setting camera up/near/far for the current altitude.
 void ApplyPlanetCameraPose(const PlanetCameraPose& pose, Camera& camera);
 
+// Stateful surface-to-orbit controller for inspector/editor camera workflows.
+// Tracks a planet target, clamps orbit angles and altitude, and resolves/applies
+// PlanetCameraPose through the continuous clip-plane policy.
+class PlanetOrbitController {
+public:
+    void SetTarget(const PlanetDefinition& definition, const PlanetReferenceFrame& frame);
+    void Clear();
+    bool HasTarget() const { return hasTarget_; }
+
+    bool SetCoordinates(const PlanetViewCoordinates& coordinates);
+    const PlanetViewCoordinates& Coordinates() const { return coordinates_; }
+    void Orbit(float deltaHeadingDegrees, float deltaPitchDegrees);
+    bool Zoom(double steps);
+    bool Resolve(PlanetCameraPose& out,
+                 const PlanetCameraClipSettings& clip = {}) const;
+    bool Apply(Camera& camera, PlanetCameraPose* out = nullptr,
+               const PlanetCameraClipSettings& clip = {}) const;
+
+private:
+    double MinAltitude() const;
+    double MaxAltitude() const;
+    PlanetDefinition definition_;
+    PlanetReferenceFrame frame_;
+    PlanetViewCoordinates coordinates_;
+    bool hasTarget_ = false;
+};
+
 } // namespace Crescendo

@@ -190,12 +190,69 @@ void CheckSurfaceToOrbitBlendContinuity() {
             "negative camera altitude unexpectedly resolved");
 }
 
+void CheckPlanetOrbitController() {
+    const PlanetDefinition definition = TestPlanet();
+    const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(
+        {500000.0, -300000.0, 200000.0}, {15.0f, -25.0f, 35.0f}, {1.0f, 1.0f, 1.0f});
+    PlanetOrbitController controller;
+    PlanetCameraPose pose;
+    Require(!controller.HasTarget() && !controller.Resolve(pose) && !controller.Zoom(1.0),
+            "empty orbit controller unexpectedly resolved or zoomed");
+    PlanetDefinition invalid = definition;
+    invalid.id = InvalidPlanetId;
+    controller.SetTarget(invalid, frame);
+    Require(!controller.HasTarget(), "invalid planet orbit target was accepted");
+
+    controller.SetTarget(definition, frame);
+    Require(controller.HasTarget(), "orbit controller did not accept valid target");
+    PlanetViewCoordinates view;
+    view.localDirection = glm::normalize(glm::dvec3(0.25, -0.5, 0.75));
+    view.altitude = 2.0;
+    view.headingDegrees = 170.0f;
+    view.pitchDegrees = -10.0f;
+    Require(controller.SetCoordinates(view), "orbit controller rejected valid coordinates");
+    PlanetViewCoordinates invalidView = view;
+    invalidView.localDirection = {0.0, 0.0, 0.0};
+    Require(!controller.SetCoordinates(invalidView),
+            "orbit controller accepted a zero direction");
+    controller.Orbit(30.0f, 140.0f);
+    Require(std::abs(controller.Coordinates().headingDegrees + 160.0f) < 1e-4f &&
+            controller.Coordinates().pitchDegrees == 89.0f,
+            "orbit controller did not wrap heading or clamp pitch");
+    const double priorAltitude = controller.Coordinates().altitude;
+    Require(controller.Zoom(1.0) && controller.Coordinates().altitude < priorAltitude &&
+            controller.Coordinates().altitude > 0.0,
+            "orbit controller zoom-in did not reduce altitude");
+    Require(controller.Zoom(-1.0) &&
+            std::abs(controller.Coordinates().altitude - priorAltitude) < 1e-5,
+            "orbit controller zoom-out did not restore altitude");
+    Require(controller.Zoom(-1000.0) && std::isfinite(controller.Coordinates().altitude) &&
+            controller.Zoom(1000.0) && controller.Coordinates().altitude > 0.0,
+            "orbit controller extreme zoom produced invalid altitude");
+
+    Camera camera;
+    Require(controller.Apply(camera, &pose) && pose.valid &&
+            camera.Position == pose.worldPosition && camera.farClip == pose.farClip,
+            "orbit controller did not apply resolved camera pose");
+    const PlanetViewCoordinates preserved = controller.Coordinates();
+    PlanetReferenceFrame movedFrame = frame;
+    movedFrame.origin += glm::dvec3(100.0, 0.0, 0.0);
+    controller.SetTarget(definition, movedFrame);
+    Require(controller.Coordinates().localDirection == preserved.localDirection &&
+            std::abs(controller.Coordinates().altitude - preserved.altitude) < 1e-9,
+            "orbit target refresh reset the authored view coordinates");
+    controller.Clear();
+    Require(!controller.HasTarget() && !controller.Resolve(pose),
+            "orbit controller clear did not drop target");
+}
+
 } // namespace
 
 int main() {
     try {
         CheckResolveAndClipContinuity();
         CheckSurfaceToOrbitBlendContinuity();
+        CheckPlanetOrbitController();
         std::cout << "planet camera continuity tests passed\n";
         return 0;
     } catch (const std::exception& exception) {

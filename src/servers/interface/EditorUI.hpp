@@ -22,6 +22,7 @@
 #include "servers/interface/EditorCommandHistory.hpp"
 #include "servers/rendering/NativePresentation.hpp"
 #include <crescendo/GroveVegetation.hpp>
+#include <crescendo/PlanetCamera.hpp>
 
 namespace Crescendo {
     
@@ -116,6 +117,7 @@ namespace Crescendo {
         void DrawChildMaterials(const CBaseEntity& entity);
         float materialYaw = 0.45f;
         float materialPitch = 0.18f;
+        PlanetOrbitController planetOrbitController;
         char materialTexturePath[4096]{};
         const char* materialTextureError = nullptr;
         int materialTextureChannel = 0;

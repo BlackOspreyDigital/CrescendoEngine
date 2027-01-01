@@ -7,9 +7,13 @@ namespace Crescendo {
     class CBaseEntity;
     class Component;
     class PhysicsServer;
+    class Camera;
+    class PlanetOrbitController;
     namespace Grove { struct ScatterRecipe; }
     namespace Voxel { class VoxelPlanetComponent; }
 
+    void DrawPlanetCameraInspector(const Voxel::VoxelPlanetComponent& planet,
+                                   PlanetOrbitController& controller, Camera& camera);
     void DrawPlanetSurfaceAndBiomeInspector(Voxel::VoxelPlanetComponent& planet);
     void DrawPlanetBiomeAssetInspector(Voxel::VoxelPlanetComponent& planet);
     void DrawPlanetScatterInspector(Voxel::VoxelPlanetComponent& planet,

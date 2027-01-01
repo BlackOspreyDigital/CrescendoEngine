@@ -1853,6 +1853,9 @@ namespace {
                         ImGui::Spacing();
                         DrawPlanetBiomeAssetInspector(*planet);
                         DrawPlanetSurfaceAndBiomeInspector(*planet);
+                        if (Camera* camera = sceneManager && sceneManager->GetRenderer()
+                                ? sceneManager->GetRenderer()->GetMainCamera() : nullptr)
+                            DrawPlanetCameraInspector(*planet, planetOrbitController, *camera);
 
                         ImGui::Spacing();
                         ImGui::SeparatorText("Planet Chunk Streaming");

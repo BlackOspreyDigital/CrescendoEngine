@@ -196,6 +196,8 @@ void test_inspector_interaction() {
     planet.planetScatterProviderId = "pg_test";
     planet.planetScatterProviderPlacements = 128;
     planet.planetScatterStats = oakLayer.stats;
+    Camera planetCamera;
+    PlanetOrbitController planetOrbitController;
     const float originalBiomeNoise = planet.settings.biome.highlandNoiseInfluence;
     auto render_planet_inspector = [&](ImVec2 mouse, bool mouse_down,
                                        ImVec2* out_min, ImVec2* out_max) {
@@ -208,6 +210,7 @@ void test_inspector_interaction() {
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse);
         DrawPlanetBiomeAssetInspector(planet);
         DrawPlanetScatterInspector(planet, planetScatterRecipes);
+        DrawPlanetCameraInspector(planet, planetOrbitController, planetCamera);
         DrawPlanetSurfaceAndBiomeInspector(planet);
         const ImVec2 mn = ImGui::GetItemRectMin();
         const ImVec2 mx = ImGui::GetItemRectMax();

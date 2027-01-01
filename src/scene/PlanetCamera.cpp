@@ -242,4 +242,104 @@ namespace Crescendo {
         camera.farClip = pose.farClip;
     }
 
+    double PlanetOrbitController::MinAltitude() const {
+        return std::max(0.05, static_cast<double>(definition_.radius) * 0.00000001);
+    }
+
+    double PlanetOrbitController::MaxAltitude() const {
+        const double radius = std::max(1.0, static_cast<double>(definition_.radius));
+        const double amplitude = std::max(0.0, static_cast<double>(definition_.amplitude));
+        return std::max(radius * 16.0, radius + amplitude * 8.0);
+    }
+
+    void PlanetOrbitController::SetTarget(const PlanetDefinition& definition,
+                                          const PlanetReferenceFrame& frame) {
+        std::string validationError;
+        if (!definition.Validate(&validationError) || !ValidFrame(frame)) {
+            Clear();
+            return;
+        }
+        const bool samePlanet = hasTarget_ && definition_.id == definition.id;
+        definition_ = definition;
+        frame_ = frame;
+        hasTarget_ = true;
+        if (!samePlanet) {
+            coordinates_ = {};
+            coordinates_.localDirection = glm::dvec3(0.0, 1.0, 0.0);
+            coordinates_.altitude = std::clamp(2.0, MinAltitude(), MaxAltitude());
+            coordinates_.headingDegrees = 0.0f;
+            coordinates_.pitchDegrees = 0.0f;
+        } else {
+            coordinates_.altitude = std::clamp(coordinates_.altitude, MinAltitude(), MaxAltitude());
+        }
+    }
+
+    void PlanetOrbitController::Clear() {
+        definition_ = {};
+        frame_ = {};
+        coordinates_ = {};
+        hasTarget_ = false;
+    }
+
+    bool PlanetOrbitController::SetCoordinates(const PlanetViewCoordinates& coordinates) {
+        if (!hasTarget_) return false;
+        if (!FiniteVec3(coordinates.localDirection) || glm::length(coordinates.localDirection) <= 1e-12)
+            return false;
+        if (!std::isfinite(coordinates.altitude) || coordinates.altitude < 0.0 ||
+            !std::isfinite(coordinates.headingDegrees) || !std::isfinite(coordinates.pitchDegrees))
+            return false;
+        coordinates_ = coordinates;
+        coordinates_.localDirection = glm::normalize(coordinates_.localDirection);
+        coordinates_.altitude = std::clamp(coordinates_.altitude, MinAltitude(), MaxAltitude());
+        double heading = std::fmod(static_cast<double>(coordinates_.headingDegrees) + 180.0, 360.0);
+        if (heading < 0.0) heading += 360.0;
+        coordinates_.headingDegrees = static_cast<float>(heading - 180.0);
+        coordinates_.pitchDegrees = std::clamp(coordinates_.pitchDegrees, -89.0f, 89.0f);
+        return true;
+    }
+
+    void PlanetOrbitController::Orbit(float deltaHeadingDegrees, float deltaPitchDegrees) {
+        if (!hasTarget_) return;
+        if (std::isfinite(deltaHeadingDegrees)) {
+            double heading = std::fmod(
+                static_cast<double>(coordinates_.headingDegrees) +
+                static_cast<double>(deltaHeadingDegrees) + 180.0, 360.0);
+            if (heading < 0.0) heading += 360.0;
+            coordinates_.headingDegrees = static_cast<float>(heading - 180.0);
+        }
+        if (std::isfinite(deltaPitchDegrees)) {
+            coordinates_.pitchDegrees = std::clamp(
+                coordinates_.pitchDegrees + deltaPitchDegrees, -89.0f, 89.0f);
+        }
+    }
+
+    bool PlanetOrbitController::Zoom(double steps) {
+        if (!hasTarget_ || !std::isfinite(steps)) return false;
+        const double factor = std::exp2(-std::clamp(steps, -32.0, 32.0));
+        coordinates_.altitude = std::clamp(
+            coordinates_.altitude * factor, MinAltitude(), MaxAltitude());
+        return true;
+    }
+
+    bool PlanetOrbitController::Resolve(PlanetCameraPose& out,
+                                        const PlanetCameraClipSettings& clip) const {
+        if (!hasTarget_) {
+            out = {};
+            return false;
+        }
+        return ResolvePlanetCameraPose(definition_, frame_, coordinates_, out, clip);
+    }
+
+    bool PlanetOrbitController::Apply(Camera& camera, PlanetCameraPose* out,
+                                      const PlanetCameraClipSettings& clip) const {
+        PlanetCameraPose pose;
+        if (!Resolve(pose, clip)) {
+            if (out) *out = {};
+            return false;
+        }
+        ApplyPlanetCameraPose(pose, camera);
+        if (out) *out = pose;
+        return true;
+    }
+
 } // namespace Crescendo
