@@ -20,6 +20,8 @@ namespace Crescendo {
                                       std::vector<Vertex>&& vertices,
                                       std::vector<uint32_t>&& indices) = 0;
         virtual void ReleaseChunk(uint64_t handle) = 0;
+        // Publish draw eligibility on the render thread, independently of handle lifetime.
+        virtual void SetChunkDrawn(uint64_t, bool) {}
     };
 
     // Optional collision-data ownership boundary. Called alongside the render
@@ -70,6 +72,7 @@ namespace Crescendo {
                               std::vector<Vertex>&& vertices,
                               std::vector<uint32_t>&& indices) override;
         void ReleaseChunk(uint64_t handle) override;
+        void SetChunkDrawn(uint64_t handle, bool drawn) override;
 
     private:
         IRenderer* renderer_ = nullptr;
@@ -85,13 +88,14 @@ namespace Crescendo {
         // Bound on queued + active + completed-but-not-consumed jobs.
         int maxPendingJobs = 8;
         int cellsPerChunk = 6;
+        // Steady-state limits. In-flight replacement chunks may temporarily coexist
+        // with the drawn coverage, bounded by the current target and per-mesh limits.
         int maxResidentChunks = 64;
         uint64_t maxResidentBytes = 64ULL * 1024ULL * 1024ULL;
         uint64_t maxReadyBytes = 32ULL * 1024ULL * 1024ULL;
         int maxUploadsPerUpdate = 2;
         uint64_t maxUploadBytesPerUpdate = 4ULL * 1024ULL * 1024ULL;
-        // Keep a coarse resident parent until all target descendants are
-        // resident (unless memory/chunk budgets require eviction).
+        // Legacy serialized option. Atomic draw coverage always retains the fallback.
         bool parentRetention = true;
         int retirementDelayFrames = 1;
         // Camera jumps larger than this fraction of the planet radius are

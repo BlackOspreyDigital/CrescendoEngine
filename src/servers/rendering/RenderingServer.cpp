@@ -1410,20 +1410,16 @@ namespace Crescendo {
                 frameResources.billboardBuffers,
                 frameResources.billboardBuffersMapped,
                 BillboardCapacity * sizeof(BillboardInstance),
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
-            !createMappedBuffers(
-                frameResources.planetBatchVertexBuffers,
-                frameResources.planetBatchVertexBuffersMapped,
-                sizeof(Vertex) * PlanetBatchMaxVertices,
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
-            !createMappedBuffers(
-                frameResources.planetBatchIndexBuffers,
-                frameResources.planetBatchIndexBuffersMapped,
-                sizeof(uint32_t) * PlanetBatchMaxIndices,
-                VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
             destroyViewFrameResources(frameResources);
             return false;
         }
+        frameResources.planetBatchVertexBuffers.resize(MAX_FRAMES_IN_FLIGHT);
+        frameResources.planetBatchIndexBuffers.resize(MAX_FRAMES_IN_FLIGHT);
+        frameResources.planetBatchVertexBuffersMapped.assign(MAX_FRAMES_IN_FLIGHT, nullptr);
+        frameResources.planetBatchIndexBuffersMapped.assign(MAX_FRAMES_IN_FLIGHT, nullptr);
+        frameResources.planetBatchVertexCapacities.assign(MAX_FRAMES_IN_FLIGHT, 0);
+        frameResources.planetBatchIndexCapacities.assign(MAX_FRAMES_IN_FLIGHT, 0);
         billboardScratch.resize(BillboardCapacity);
         groveResident.Initialize(allocator, MAX_FRAMES_IN_FLIGHT);
         if (groveTimestampPool != VK_NULL_HANDLE) {
@@ -1980,6 +1976,11 @@ namespace Crescendo {
     void RenderingServer::releasePlanetChunkMesh(uint64_t handle) {
         if (handle == 0) return;
         planetChunkResources.erase(handle);
+    }
+
+    void RenderingServer::setPlanetChunkDrawn(uint64_t handle, bool drawn) {
+        const auto entry = planetChunkResources.find(handle);
+        if (entry != planetChunkResources.end()) entry->second.drawn = drawn;
     }
 
     void RenderingServer::setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) {
@@ -5431,7 +5432,7 @@ namespace Crescendo {
         billboardStats = {};
         groveStats = {};
         planetStats = {};
-        planetStats.enabled = !planetChunkResources.empty();
+        planetRecordedChunkKeys.clear();
         if (!scene || !mainRenderView.enabled || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return;
         const auto completeFrameStart = std::chrono::steady_clock::now();
         for (auto* ent : scene->entities) {
@@ -5738,6 +5739,7 @@ namespace Crescendo {
                 }
             }
         }
+        planetStats.enabled = !planetChunkResources.empty();
         planetStats.residentChunks = static_cast<uint32_t>(planetChunkResources.size());
         planetStats.residentBytes = 0;
         for (const auto& [handle, entry] : planetChunkResources) {
@@ -5881,13 +5883,13 @@ namespace Crescendo {
         }
         for (const auto& emitter : roadEmitters) collectEntity(emitter.second);
 
-        // Stage resident planet chunks as ordinary scene-material draws with
-        // chunk-local vertices and camera-relative transforms. All resident
-        // chunks of one planet share one material/planet data slot; each vertex
+        // Stage only the active cover, never staged replacements or retired fallbacks.
+        // Active chunks of one planet share a material/planet data slot; each vertex
         // carries its planet-local chunk origin for dedicated GPU batching.
         std::map<PlanetId, uint32_t> planetDataSlots;
         for (const auto& [handle, entry] : planetChunkResources) {
             (void)handle;
+            if (!entry.drawn) continue;
             const auto frameIt = planetFrames.find(entry.key.planetId);
             if (frameIt == planetFrames.end()) {
                 ++planetStats.skippedNoFrame;
@@ -6144,33 +6146,56 @@ namespace Crescendo {
             }
             planetStats.visibleChunks = static_cast<uint32_t>(planetVisibleChunks.size());
         }
-        if (!planetVisibleChunks.empty() &&
-            frameResources.planetBatchVertexBuffersMapped[currentFrame] &&
-            frameResources.planetBatchIndexBuffersMapped[currentFrame]) {
+        if (!planetVisibleChunks.empty()) {
+            size_t vertexCount = 0;
+            size_t indexCount = 0;
+            for (const auto& chunk : planetVisibleChunks) {
+                vertexCount += chunk.entry->localVertices.size();
+                indexCount += chunk.entry->indices.size();
+            }
+            if (vertexCount > std::numeric_limits<uint32_t>::max() ||
+                indexCount > std::numeric_limits<uint32_t>::max())
+                throw std::runtime_error("Planet batch exceeds the Vulkan 32-bit index range");
+
+            // This frame slot's previous submission has completed. Grow its mapped
+            // buffers rather than truncating an atomically selected cover.
+            const auto reserve = [&](VulkanBuffer& buffer, void*& mapped, VkDeviceSize& capacity,
+                                     VkDeviceSize required, VkBufferUsageFlags usage) {
+                if (required <= capacity) return;
+                const VkDeviceSize next = std::max(required, capacity + capacity / 2);
+                VulkanBuffer replacement(allocator, next, usage,
+                    VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT);
+                void* replacementMapped = nullptr;
+                if (vmaMapMemory(allocator, replacement.allocation, &replacementMapped) != VK_SUCCESS)
+                    throw std::runtime_error("Failed to map grown planet batch buffer");
+                buffer = std::move(replacement);
+                mapped = replacementMapped;
+                capacity = next;
+            };
+            reserve(frameResources.planetBatchVertexBuffers[currentFrame],
+                frameResources.planetBatchVertexBuffersMapped[currentFrame],
+                frameResources.planetBatchVertexCapacities[currentFrame],
+                sizeof(Vertex) * vertexCount, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT);
+            reserve(frameResources.planetBatchIndexBuffers[currentFrame],
+                frameResources.planetBatchIndexBuffersMapped[currentFrame],
+                frameResources.planetBatchIndexCapacities[currentFrame],
+                sizeof(uint32_t) * indexCount, VK_BUFFER_USAGE_INDEX_BUFFER_BIT);
             auto* batchVertices = static_cast<Vertex*>(
                 frameResources.planetBatchVertexBuffersMapped[currentFrame]);
             auto* batchIndices = static_cast<uint32_t*>(
                 frameResources.planetBatchIndexBuffersMapped[currentFrame]);
             std::map<uint32_t, std::vector<const PlanetChunkStaged*>> byPlanet;
-            for (const PlanetChunkStaged& chunk : planetVisibleChunks) {
-                if (!chunk.entry || chunk.entry->localVertices.empty() ||
-                    chunk.entry->indices.empty()) continue;
+            for (const PlanetChunkStaged& chunk : planetVisibleChunks)
                 byPlanet[chunk.dataSlot].push_back(&chunk);
-            }
             uint32_t vertexUsed = 0;
             uint32_t indexUsed = 0;
-            bool full = false;
             for (const auto& [dataSlot, chunks] : byPlanet) {
                 PlanetChunkBatch batch;
                 batch.dataSlot = dataSlot;
                 batch.indexFirst = indexUsed;
                 for (const PlanetChunkStaged* staged : chunks) {
                     const PlanetChunkRenderEntry& entry = *staged->entry;
-                    if (entry.localVertices.size() > PlanetBatchMaxVertices - vertexUsed ||
-                        entry.indices.size() > PlanetBatchMaxIndices - indexUsed) {
-                        full = true;
-                        break;
-                    }
+                    planetRecordedChunkKeys.push_back(entry.key);
                     const uint32_t baseVertex = vertexUsed;
                     const glm::vec3 origin(entry.localCenter);
                     for (const Vertex& source : entry.localVertices) {
@@ -6183,8 +6208,7 @@ namespace Crescendo {
                     batch.indexCount += static_cast<uint32_t>(entry.indices.size());
                     ++batch.chunkCount;
                 }
-                if (batch.indexCount > 0) planetChunkBatches.push_back(batch);
-                if (full) break;
+                planetChunkBatches.push_back(batch);
             }
             if (vertexUsed > 0 &&
                 vmaFlushAllocation(allocator,
@@ -8220,6 +8244,7 @@ namespace Crescendo {
         
             result = vkQueuePresentKHR(presentQueue, &presentInfo);
         }
+        planetSubmittedChunkKeys.swap(planetRecordedChunkKeys);
     
         if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR) {
             recreateSwapChain(window);

@@ -164,6 +164,8 @@ namespace Crescendo {
         std::vector<void*> planetBatchVertexBuffersMapped;
         std::vector<VulkanBuffer> planetBatchIndexBuffers;
         std::vector<void*> planetBatchIndexBuffersMapped;
+        std::vector<VkDeviceSize> planetBatchVertexCapacities;
+        std::vector<VkDeviceSize> planetBatchIndexCapacities;
         std::vector<VkDescriptorSet> sceneDescriptorSets;
     };
 
@@ -473,8 +475,10 @@ namespace Crescendo {
         uint64_t acquirePlanetChunkMesh(const PlanetChunkKey& key, uint64_t revision,
             const std::vector<Vertex>& vertices, const std::vector<uint32_t>& indices) override;
         void releasePlanetChunkMesh(uint64_t handle) override;
+        void setPlanetChunkDrawn(uint64_t handle, bool drawn) override;
         void setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) override;
         PlanetRenderStats GetPlanetRenderStats() const override { return planetStats; }
+        const std::vector<PlanetChunkKey>& GetSubmittedPlanetChunkKeys() const { return planetSubmittedChunkKeys; }
         PlanetStreamingStats GetPlanetStreamingStats(PlanetId planetId) const override;
         void SetPlanetChunkResidencyCallback(PlanetChunkResidencyCallback callback) override;
         void SetPlanetChunkCollisionSinkFactory(PlanetCollisionSinkFactory factory) override;
@@ -695,6 +699,7 @@ namespace Crescendo {
             uint64_t bytes = 0;
             std::vector<Vertex> localVertices;
             std::vector<uint32_t> indices;
+            bool drawn = true;
         };
         struct PlanetFrameOverride {
             PlanetReferenceFrame frame;
@@ -720,9 +725,9 @@ namespace Crescendo {
         PlanetCollisionSinkFactory planetCollisionSinkFactory;
         std::vector<PlanetChunkRetirement> planetChunkRetirements;
         uint64_t planetChunkNextHandle = 1;
-        static constexpr size_t PlanetBatchMaxVertices = 262144;
-        static constexpr size_t PlanetBatchMaxIndices = 786432;
         PlanetRenderStats planetStats{};
+        std::vector<PlanetChunkKey> planetRecordedChunkKeys;
+        std::vector<PlanetChunkKey> planetSubmittedChunkKeys;
         std::map<std::string, GroveSpeciesGPU> groveSpeciesCache;
         Grove::CullState groveCullState;
         const Scene* groveCullScene = nullptr;

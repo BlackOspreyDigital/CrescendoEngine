@@ -1893,7 +1893,6 @@ namespace {
                             if (ImGui::SliderInt("Resident MiB", &maxResidentMiB, 1, 512))
                                 planet->streaming.maxResidentBytes = static_cast<uint64_t>(maxResidentMiB) * 1024ULL * 1024ULL;
                             ImGui::SliderInt("Uploads Per Frame", &planet->streaming.maxUploadsPerUpdate, 1, 32);
-                            ImGui::Checkbox("Retain Parent Chunks", &planet->streaming.parentRetention);
                             ImGui::SliderFloat("Teleport Distance", &planet->streaming.teleportDistance, 0.0f, 1.0f, "%.2f",
                                                ImGuiSliderFlags_AlwaysClamp);
                             if (planet->streamingSelection.maxLevel < planet->streamingSelection.minLevel)

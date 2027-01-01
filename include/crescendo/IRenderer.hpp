@@ -91,6 +91,7 @@ namespace Crescendo {
             return 0;
         }
         virtual void releasePlanetChunkMesh(uint64_t handle) { (void)handle; }
+        virtual void setPlanetChunkDrawn(uint64_t, bool) {}
         // Optional planet frame for rendering streamed chunk handles. Scene
         // planets with VoxelPlanetComponent are synchronized automatically;
         // this hook supports standalone/project chunk streaming.

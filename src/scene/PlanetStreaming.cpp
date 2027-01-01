@@ -91,6 +91,10 @@ namespace Crescendo {
         if (renderer_ && handle != 0) renderer_->releasePlanetChunkMesh(handle);
     }
 
+    void RendererPlanetChunkSink::SetChunkDrawn(uint64_t handle, bool drawn) {
+        renderer_->setPlanetChunkDrawn(handle, drawn);
+    }
+
     struct PlanetChunkStreamer::Impl {
         struct Job {
             PlanetDefinition definition;
@@ -125,6 +129,7 @@ namespace Crescendo {
             uint64_t bytes = 0;
             uint32_t triangles = 0;
             int level = 0;
+            bool drawn = false;
         };
 
         struct Retire {
@@ -233,6 +238,7 @@ namespace Crescendo {
         void RetireResidentLocked(const Resident& resident) {
             if (resident.handle == 0 && resident.collisionHandle == 0) return;
             if (!sink_ && !collisionSink_) return;
+            if (resident.drawn) sink_->SetChunkDrawn(resident.handle, false);
             retire_.push_back({resident.handle, resident.collisionHandle,
                 frame_ + static_cast<uint64_t>(settings_.retirementDelayFrames)});
             ++deferredRetirements_;
@@ -288,6 +294,7 @@ namespace Crescendo {
             target_.clear();
             targetSet_.clear();
             lastSelected_.clear();
+            emptyTargets_.clear();
             hasLastCamera_ = false;
         }
 
@@ -400,17 +407,108 @@ namespace Crescendo {
             return targetSet_.find(key) != targetSet_.end();
         }
 
-        bool IsRetainedParent(const PlanetChunkKey& key) const {
-            if (!settings_.parentRetention) return false;
-            bool hasTargetDescendant = false;
-            for (const PlanetChunkKey& target : target_) {
-                if (target.level <= key.level || !AncestorOf(key, target)) continue;
-                hasTargetDescendant = true;
-                const auto resident = resident_.find(target);
-                if (resident == resident_.end() || resident->second.revision != revision_) return true;
+        bool ReplacesDrawnCoverage(const PlanetChunkKey& key) const {
+            for (const auto& [other, resident] : resident_) {
+                if (resident.drawn && (AncestorOf(key, other) || AncestorOf(other, key))) return true;
             }
-            (void)hasTargetDescendant;
             return false;
+        }
+
+        bool CanStageUncovered(uint64_t bytes) const {
+            return resident_.size() < static_cast<size_t>(settings_.maxResidentChunks) &&
+                bytes <= settings_.maxResidentBytes &&
+                residentBytes_ <= settings_.maxResidentBytes - bytes;
+        }
+
+        void SwitchDrawnCoverageLocked() {
+            // Both the current draw set and the target are antichains. A handoff
+            // group is rooted at an outgoing coarse key (refine), an incoming
+            // coarse key (coarsen), or an isolated newly covered/unselected key.
+            struct Handoff {
+                std::vector<Resident*> outgoing;
+                std::vector<Resident*> incoming;
+                uint64_t oldBytes = 0;
+                uint64_t newBytes = 0;
+                bool ready = true;
+            };
+            std::map<PlanetChunkKey, Handoff, KeyLess> changes;
+            int64_t drawnCount = 0;
+            uint64_t drawnBytes = 0;
+            for (auto& [key, resident] : resident_) {
+                if (!resident.drawn) continue;
+                ++drawnCount;
+                drawnBytes += resident.bytes;
+                if (IsTarget(key)) continue;
+                auto root = key;
+                while (hierarchy_.HasParent(root) && !IsTarget(root)) root = hierarchy_.Parent(root);
+                auto& change = changes[IsTarget(root) ? root : key];
+                change.outgoing.push_back(&resident);
+                change.oldBytes += resident.bytes;
+            }
+            for (const PlanetChunkKey& key : target_) {
+                const auto incoming = resident_.find(key);
+                if (incoming != resident_.end() && incoming->second.drawn) continue;
+                auto root = key;
+                while (hierarchy_.HasParent(root)) {
+                    root = hierarchy_.Parent(root);
+                    const auto old = resident_.find(root);
+                    if (old != resident_.end() && old->second.drawn) break;
+                }
+                const auto old = resident_.find(root);
+                auto& change = changes[old != resident_.end() && old->second.drawn ? root : key];
+                if (incoming != resident_.end()) {
+                    change.incoming.push_back(&incoming->second);
+                    change.newBytes += incoming->second.bytes;
+                } else if (emptyTargets_.count(key) == 0) {
+                    change.ready = false;
+                }
+            }
+
+            const auto countDelta = [](const Handoff& change) {
+                return static_cast<int64_t>(change.incoming.size()) - static_cast<int64_t>(change.outgoing.size());
+            };
+            const auto apply = [&](const Handoff& change) {
+                for (Resident* resident : change.outgoing) {
+                    sink_->SetChunkDrawn(resident->handle, false);
+                    resident->drawn = false;
+                }
+                for (Resident* resident : change.incoming) {
+                    sink_->SetChunkDrawn(resident->handle, true);
+                    resident->drawn = true;
+                }
+            };
+            const auto fits = [&](int64_t count, uint64_t bytes) {
+                return count <= std::max<int64_t>(drawnCount, settings_.maxResidentChunks) &&
+                    bytes <= std::max(drawnBytes, settings_.maxResidentBytes);
+            };
+
+            // Commit net savings together, even if no individual swap fits
+            // (e.g. one saves bytes while another saves chunk slots).
+            int64_t readyCount = drawnCount;
+            uint64_t readyBytes = drawnBytes;
+            for (const auto& [key, change] : changes) {
+                if (!change.ready) continue;
+                readyCount += countDelta(change);
+                readyBytes = readyBytes - change.oldBytes + change.newBytes;
+            }
+            if (fits(readyCount, readyBytes)) {
+                for (const auto& [key, change] : changes)
+                    if (change.ready) apply(change);
+                return;
+            }
+
+            for (bool growing : {false, true}) {
+                for (const auto& [key, change] : changes) {
+                    if (!change.ready ||
+                        (countDelta(change) > 0 || change.newBytes > change.oldBytes) != growing) continue;
+                    const int64_t count = drawnCount + countDelta(change);
+                    const uint64_t bytes = drawnBytes - change.oldBytes + change.newBytes;
+                    if (!fits(count, bytes)) continue;
+                    apply(change);
+                    drawnCount = count;
+                    drawnBytes = bytes;
+                }
+            }
         }
 
         void EvictResidentLocked(const PlanetChunkKey& key) {
@@ -421,35 +519,6 @@ namespace Crescendo {
             residentBytes_ -= std::min(residentBytes_, it->second.bytes);
             resident_.erase(it);
             ++evictedChunks_;
-        }
-
-        void EvictForBudgetLocked(const glm::dvec3& camera) {
-            const auto overBudget = [&]() {
-                return static_cast<int>(resident_.size()) > settings_.maxResidentChunks ||
-                    residentBytes_ > settings_.maxResidentBytes;
-            };
-            if (!overBudget()) return;
-            std::vector<std::pair<int, PlanetChunkKey>> candidates;
-            candidates.reserve(resident_.size());
-            for (const auto& [key, resident] : resident_) {
-                (void)resident;
-                int priority = 0; // higher evicted first
-                if (!IsTarget(key)) priority = 2;
-                else if (IsRetainedParent(key)) priority = 1;
-                candidates.push_back({priority, key});
-            }
-            std::sort(candidates.begin(), candidates.end(), [&](const auto& a, const auto& b) {
-                if (a.first != b.first) return a.first > b.first;
-                const double da = DistanceToCamera(a.second, camera);
-                const double db = DistanceToCamera(b.second, camera);
-                if (da != db) return da > db;
-                return KeyLess{}(a.second, b.second);
-            });
-            for (const auto& [priority, key] : candidates) {
-                (void)priority;
-                if (!overBudget()) break;
-                EvictResidentLocked(key);
-            }
         }
 
         bool EnqueueJobLocked(const PlanetChunkKey& key, const glm::dvec3& camera) {
@@ -499,6 +568,7 @@ namespace Crescendo {
 
             PlanetChunkSelectionSettings selection = selectionSettings_;
             selection.cameraLocalPosition = cameraLocalPosition;
+            selection.maxChunks = std::min(selection.maxChunks, settings_.maxResidentChunks);
             std::vector<PlanetChunkKey> newTarget;
             {
                 std::lock_guard<std::mutex> lock(mutex_);
@@ -509,6 +579,16 @@ namespace Crescendo {
                 targetSet_.clear();
                 for (const PlanetChunkKey& key : target_) targetSet_.insert(key);
                 CancelQueuedJobsOutsideTargetLocked();
+                ready_.erase(std::remove_if(ready_.begin(), ready_.end(), [&](const Ready& entry) {
+                    if (IsTarget(entry.key) && entry.revision == revision_) return false;
+                    readyBytes_ -= entry.bytes;
+                    ++discardedStaleResults_;
+                    return true;
+                }), ready_.end());
+                for (auto it = emptyTargets_.begin(); it != emptyTargets_.end();) {
+                    if (IsTarget(*it)) ++it;
+                    else it = emptyTargets_.erase(it);
+                }
             }
 
             std::vector<Completed> completed;
@@ -533,8 +613,12 @@ namespace Crescendo {
                     ++cancelledJobs_;
                     continue;
                 }
-                if (!item.mesh.hasGeometry || !IsTarget(item.key)) {
+                if (!IsTarget(item.key)) {
                     ++discardedStaleResults_;
+                    continue;
+                }
+                if (!item.mesh.hasGeometry) {
+                    if (item.mesh.nonFiniteNormals == 0) emptyTargets_.insert(item.key);
                     continue;
                 }
                 const auto existing = resident_.find(item.key);
@@ -543,8 +627,8 @@ namespace Crescendo {
                     continue;
                 }
                 const uint64_t bytes = MeshBytes(item.mesh.vertices, item.mesh.indices);
-                if (bytes > settings_.maxReadyBytes ||
-                    readyBytes_ + bytes > settings_.maxReadyBytes) {
+                if (bytes > settings_.maxResidentBytes || readyBytes_ > settings_.maxReadyBytes ||
+                    bytes > settings_.maxReadyBytes - readyBytes_) {
                     ++discardedBudgetResults_;
                     continue;
                 }
@@ -572,10 +656,10 @@ namespace Crescendo {
                        (uploads == 0 || updateBytes_ + ready_.front().bytes <= settings_.maxUploadBytesPerUpdate)) {
                     Ready entry = std::move(ready_.front());
                     ready_.erase(ready_.begin());
-                    readyBytes_ -= std::min(readyBytes_, entry.bytes);
-                    if (uploads > 0 && updateBytes_ + entry.bytes > settings_.maxUploadBytesPerUpdate) {
-                        ready_.insert(ready_.begin(), std::move(entry));
-                        break;
+                    readyBytes_ -= entry.bytes;
+                    if (!CanStageUncovered(entry.bytes) && !ReplacesDrawnCoverage(entry.key)) {
+                        ++discardedBudgetResults_;
+                        continue;
                     }
                     uint64_t collisionHandle = 0;
                     if (collisionSink_) {
@@ -590,6 +674,7 @@ namespace Crescendo {
                         ++discardedBudgetResults_;
                         continue;
                     }
+                    sink_->SetChunkDrawn(handle, false);
                     const auto existing = resident_.find(entry.key);
                     if (existing != resident_.end()) {
                         PushResidencyEventLocked(PlanetChunkResidencyChange::Evicted, entry.key,
@@ -621,15 +706,13 @@ namespace Crescendo {
 
             {
                 std::lock_guard<std::mutex> lock(mutex_);
-                // Release chunks no longer in the target, unless they are
-                // retained parents while child chunks are still being uploaded.
+                // The renderer consumes the new draw set only after this update returns.
+                SwitchDrawnCoverageLocked();
                 std::vector<PlanetChunkKey> staleResidents;
                 for (const auto& [key, resident] : resident_) {
-                    (void)resident;
-                    if (!IsTarget(key) && !IsRetainedParent(key)) staleResidents.push_back(key);
+                    if (!IsTarget(key) && !resident.drawn) staleResidents.push_back(key);
                 }
                 for (const PlanetChunkKey& key : staleResidents) EvictResidentLocked(key);
-                EvictForBudgetLocked(cameraLocalPosition);
 
                 // Schedule bounded work for missing target chunks, nearest first.
                 struct Wanted {
@@ -638,8 +721,9 @@ namespace Crescendo {
                 };
                 std::vector<Wanted> wanted;
                 for (const PlanetChunkKey& key : target_) {
-                    if (resident_.count(key) != 0) continue;
+                    if (resident_.count(key) != 0 || emptyTargets_.count(key) != 0) continue;
                     if (scheduled_.count(key) != 0) continue;
+                    if (!CanStageUncovered(0) && !ReplacesDrawnCoverage(key)) continue;
                     bool inReady = false;
                     for (const Ready& ready : ready_)
                         inReady = inReady || ready.key == key;
@@ -720,6 +804,7 @@ namespace Crescendo {
         std::vector<Retire> retire_;
         std::vector<PlanetChunkKey> target_;
         std::set<PlanetChunkKey, KeyLess> targetSet_;
+        std::set<PlanetChunkKey, KeyLess> emptyTargets_;
         std::vector<PlanetChunkKey> lastSelected_;
         std::vector<std::thread> workers_;
         int activeJobs_ = 0;

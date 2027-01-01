@@ -1,0 +1,3 @@
+[Project]
+name = "GroveWorld Coarse Terrain Regression"
+startup_scene = "scenes/main.json"

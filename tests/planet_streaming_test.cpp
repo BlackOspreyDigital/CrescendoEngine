@@ -317,7 +317,7 @@ void CheckStaleInvalidationAndShutdown() {
     Require(!shutdownStreamer.Update(camera), "Shutdown streamer accepted a new update");
 }
 
-void CheckResidentBudgetEviction() {
+void CheckInitialResidentBudget() {
     const PlanetDefinition definition = TestDefinition();
     const PlanetChunkHierarchySettings hierarchySettings = TestHierarchySettings();
     const glm::dvec3 camera(1250.0, 0.0, 0.0);
@@ -327,16 +327,14 @@ void CheckResidentBudgetEviction() {
     FakePlanetChunkSink sink;
     PlanetChunkStreamer streamer(definition, hierarchySettings, TestSelection(camera),
         streaming, &sink);
-    for (int i = 0; i < 200; ++i) {
-        streamer.Update(camera);
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        if (streamer.Stats().uploadedChunks >= 8) break;
-    }
+    Require(Pump(streamer, camera, [&] {
+        return streamer.Stats().residentChunks == 4 && !streamer.Pending();
+    }), "initial admission did not settle at the residency cap");
+    for (int i = 0; i < 10; ++i) streamer.Update(camera);
     const PlanetStreamingStats stats = streamer.Stats();
-    Require(stats.uploadedChunks >= 4, "resident budget test did not generate enough chunks");
-    Require(stats.residentChunks <= 4, "resident chunk budget was exceeded");
+    Require(stats.residentChunks == 4 && stats.uploadedChunks == 4 && !streamer.Pending(),
+        "steady budget pressure replaced already admitted chunks or kept regenerating them");
     Require(stats.residentBytes <= streaming.maxResidentBytes, "resident byte budget was exceeded");
-    Require(stats.evictedChunks > 0, "resident budget pressure produced no eviction");
     streamer.Shutdown();
     Require(sink.ActiveHandles() == 0, "budget eviction shutdown leaked sink handles");
     Require(sink.DoubleReleases() == 0, "budget eviction double-released handles");
@@ -500,7 +498,7 @@ int main() {
         CheckAsyncParityAndDeterminism();
         CheckBoundedQueueAndUploadPacing();
         CheckStaleInvalidationAndShutdown();
-        CheckResidentBudgetEviction();
+        CheckInitialResidentBudget();
         CheckEvictionAndParentRetention();
         CheckTeleportAndTraversalStability();
         CheckResidencyNotifications();

@@ -27,6 +27,7 @@
 #include <iostream>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -257,6 +258,108 @@ int RunOutlineChild(Engine& engine, RenderingServer& renderer, OutlinePresentati
     return 0;
 }
 
+int RunHandoffChild(Engine& engine, RenderingServer& renderer) {
+    CBaseEntity* planet = nullptr;
+    Voxel::VoxelPlanetComponent* component = nullptr;
+    for (auto* entity : engine.scene.entities) {
+        if (auto* candidate = entity->GetComponent<Voxel::VoxelPlanetComponent>()) {
+            planet = entity;
+            component = candidate;
+            break;
+        }
+    }
+    if (!component) return 95;
+
+    const auto id = component->settings.id;
+    const auto face = PlanetCubeFace::PositiveX;
+    const PlanetChunkHierarchy hierarchy(component->settings, component->streamingHierarchy);
+    const auto root = hierarchy.RootKey(face);
+    const auto children = hierarchy.Children(root);
+    constexpr unsigned coarse = 1;
+    constexpr unsigned fine = 0x1e;
+    auto& selection = component->streamingSelection;
+    auto& streaming = component->streaming;
+    selection.maxLevel = 0;
+    selection.maxChunks = 9;  // Six roots, or five roots and the four +X children.
+    streaming.maxResidentChunks = selection.maxChunks;
+    streaming.maxUploadsPerUpdate = 1;
+    streaming.retirementDelayFrames = 3;
+    streaming.generateCollision = false;
+
+    Camera& camera = *renderer.GetMainCamera();
+    camera.Position = planet->origin + glm::dvec3(3.0 * component->settings.radius, 0, 0);
+    camera.LookAt(planet->origin);
+    const auto submitted = [&] {
+        unsigned mask = 0;
+        for (const auto& key : renderer.GetSubmittedPlanetChunkKeys()) {
+            if (key.planetId != id || key.face != face) continue;
+            const auto child = std::find(children.begin(), children.end(), key);
+            if (key != root && child == children.end())
+                throw std::runtime_error("unexpected +X LOD in the submitted cover");
+            const unsigned bit = key == root ? coarse : 2u << (child - children.begin());
+            if (mask & bit) throw std::runtime_error("duplicate submitted +X chunk");
+            mask |= bit;
+        }
+        return mask;
+    };
+    const auto pump = [&](const char* phase, unsigned before, unsigned after, const auto& done) {
+        for (int attempt = 0; attempt < 120; ++attempt) {
+            engine.Render();
+            const unsigned mask = submitted();
+            if (mask != before && mask != after)
+                throw std::runtime_error(std::string(phase) + ": submitted +X has a hole or overlap (mask " +
+                    std::to_string(mask) + ')');
+            if (done(mask, renderer.GetPlanetStreamingStats(id))) return;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        throw std::runtime_error(std::string(phase) + ": timed out waiting for handoff");
+    };
+    const auto ready = [](unsigned, const PlanetStreamingStats& stats) { return stats.readyChunks > 0; };
+    const auto drained = [](unsigned, const PlanetStreamingStats& stats) {
+        return stats.pendingJobs == 0 && stats.readyChunks == 0;
+    };
+    try {
+        pump("coarse warmup", 0, coarse, [](unsigned mask, const PlanetStreamingStats& stats) {
+            return mask == coarse && stats.residentChunks == 6;
+        });
+
+        selection.maxLevel = 1;
+        streaming.maxUploadsPerUpdate = 0;
+        pump("delayed refinement", coarse, coarse, ready);
+        streaming.maxUploadsPerUpdate = 1;
+        pump("partially uploaded refinement", coarse, coarse, [](unsigned, const PlanetStreamingStats& stats) {
+            return stats.residentChunks > 6;
+        });
+        selection.maxLevel = 0;
+        pump("refinement reversal", coarse, coarse, [&](unsigned mask, const PlanetStreamingStats& stats) {
+            return drained(mask, stats) && stats.residentChunks == 6;
+        });
+
+        selection.maxLevel = 1;
+        pump("refinement", coarse, fine, [](unsigned mask, const PlanetStreamingStats& stats) {
+            return mask == fine && stats.residentChunks == 9;
+        });
+
+        selection.maxLevel = 0;
+        streaming.maxUploadsPerUpdate = 0;
+        pump("delayed coarsening at full residency", fine, fine, ready);
+        selection.maxLevel = 1;
+        pump("coarsening reversal", fine, fine, drained);
+        selection.maxLevel = 0;
+        streaming.maxUploadsPerUpdate = 1;
+        pump("coarsening at full residency", fine, coarse, [](unsigned mask, const PlanetStreamingStats& stats) {
+            return mask == coarse && stats.residentChunks == 6;
+        });
+        if (renderer.GetPlanetRenderStats().residentChunks <= 6)
+            throw std::runtime_error("coarsening did not exercise deferred retirement");
+    } catch (const std::exception& error) {
+        std::cerr << "[planet-handoff] " << error.what() << '\n';
+        return 96;
+    }
+    std::cout << "[planet-handoff] submitted complete +X cover across refinement, coarsening, delays and reversals\n";
+    return 0;
+}
+
 int RunChild(const std::string& fixture, int width, int height, int msaa, const std::string& cameraName) {
     const fs::path cachePath = fs::temp_directory_path() /
         ("crescendo-planet-preview-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -274,7 +377,7 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
     auto outline = cameraName == "outline" ? std::make_unique<OutlinePresentation>() : nullptr;
     auto* outlineView = outline.get();
     std::unique_ptr<NativePresentation> presentation = std::move(outline);
-    if (!presentation) presentation = std::make_unique<EditorUI>();
+    if (!presentation) presentation = std::make_unique<EditorUI>(cameraName == "handoff");
 
     Engine engine(nullptr, nullptr);
     if (!engine.Initialize("Planet Preview", width, height, fixture,
@@ -290,8 +393,10 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
         : (msaa == 2 ? VK_SAMPLE_COUNT_2_BIT : VK_SAMPLE_COUNT_1_BIT));
     renderer->SetVSyncEnabled(false);
     renderer->SetSimulationTimeOverride(0.0f);
-    if (!engine.OpenProject((fs::path(fixture) / "scene.json").string(), fixture))
+    const bool handoff = cameraName == "handoff";
+    if (!engine.OpenProject((fs::path(fixture) / (handoff ? "scenes/main.json" : "scene.json")).string(), fixture))
         return 79;
+    if (handoff) return RunHandoffChild(engine, *renderer);
 
     CBaseEntity* planet = engine.scene.CreateEntity("prop_dynamic");
     planet->targetName = "Voxel Planet Preview";

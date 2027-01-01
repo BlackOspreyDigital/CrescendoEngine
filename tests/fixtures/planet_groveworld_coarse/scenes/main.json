@@ -1,0 +1,144 @@
+{
+  "SceneName": "Main",
+  "Environment": {
+    "Fog": {
+      "Enabled": false,
+      "Color": [0.5, 0.6, 0.7],
+      "Density": 0.02,
+      "Falloff": 0.0,
+      "MaxOpacity": 0.0,
+      "StartDistance": 0.0,
+      "Height": 0.0
+    },
+    "Clouds": {
+      "Enabled": false,
+      "ScrollSpeed": 16.0,
+      "Type": 0,
+      "Coverage": 1.0,
+      "Opacity": 1.0,
+      "Size": 1.0,
+      "HeightOffset": 0.0,
+      "WindHeading": 0.0,
+      "RainIntensity": 1.0
+    },
+    "TimeOfDay": {
+      "Enabled": false,
+      "Hours": 12.0
+    }
+  },
+  "Entities": [
+    {
+      "TargetName": "Procedural Sky",
+      "ClassName": "env_sky",
+      "Transform": {
+        "Position": [0.0, 0.0, 0.0],
+        "Rotation": [0.0, 0.0, 0.0],
+        "Scale": [1.0, 1.0, 1.0]
+      }
+    },
+    {
+      "TargetName": "Sun",
+      "ClassName": "light_directional",
+      "Transform": {
+        "Position": [0.0, 0.0, 12.0],
+        "Rotation": [-45.0, 35.0, 0.0],
+        "Scale": [1.0, 1.0, 1.0]
+      },
+      "Material": {
+        "Albedo": [1.0, 0.95, 0.82],
+        "Emission": 1.0
+      }
+    },
+    {
+      "TargetName": "SpawnPoint",
+      "ClassName": "prop_dynamic",
+      "Transform": {
+        "Position": [0.0, 0.0, 0.0],
+        "Rotation": [0.0, 0.0, 0.0],
+        "Scale": [1.0, 1.0, 1.0]
+      }
+    },
+    {
+      "TargetName": "Starter Voxel Planet",
+      "ClassName": "prop_dynamic",
+      "Transform": {
+        "Position": [18000.0, 18000.0, 0.0],
+        "Rotation": [0.0, 0.0, 0.0],
+        "Scale": [1.0, 1.0, 1.0]
+      },
+      "Planet": {
+        "SchemaVersion": 9,
+        "Id": 1001,
+        "Seed": 1337,
+        "Revision": 0,
+        "Radius": 25000.0,
+        "Amplitude": 1500.0,
+        "Frequency": 0.00005,
+        "Octaves": 4,
+        "MaxLOD": 5,
+        "SplitThreshold": 1.25,
+        "CaveAmplitude": 0.0,
+        "CaveFrequency": 0.0005,
+        "CaveOctaves": 2,
+        "BiomeAsset": "project://assets/biomes/starter_biome.json",
+        "Biome": {
+          "RockSlopeStart": 0.28,
+          "RockSlopeEnd": 0.64,
+          "RockNoiseInfluence": 0.32,
+          "RockHighlandReduction": 0.55,
+          "HighlandAltitudeStart": 0.5,
+          "HighlandAltitudeEnd": 0.82,
+          "HighlandNoiseInfluence": 0.18
+        },
+        "Streaming": {
+          "Enabled": true,
+          "GenerateCollision": true,
+          "WorkerThreads": 2,
+          "MaxPendingJobs": 8,
+          "CellsPerChunk": 6,
+          "MaxResidentChunks": 48,
+          "MaxResidentBytes": 67108864,
+          "MaxReadyBytes": 33554432,
+          "MaxUploadsPerUpdate": 4,
+          "MaxUploadBytesPerUpdate": 4194304,
+          "ParentRetention": true,
+          "RetirementDelayFrames": 1,
+          "TeleportDistance": 0.25,
+          "HierarchyCellsPerChunk": 6,
+          "HierarchyMaxLevel": 4,
+          "RadialBandCount": 1,
+          "SelectionMinLevel": 0,
+          "SelectionMaxLevel": 3,
+          "MaxChunks": 32,
+          "SplitThreshold": 0.16,
+          "Hysteresis": 0.1,
+          "SelectionLodBias": 0.0,
+          "TargetPixelSize": 96.0,
+          "ViewportHeight": 1080.0,
+          "VerticalFovDegrees": 60.0,
+          "MaxViewDistance": 0.0
+        },
+        "Scatter": {
+          "Layers": []
+        },
+        "PreviewResolution": 64,
+        "AtmosphereCeiling": 1.02,
+        "AtmosphereFloor": 0.0,
+        "AtmosphereIntensity": 8.0,
+        "Rayleigh": [0.015, 0.035, 0.075],
+        "Mie": 0.003,
+        "SurfaceLowlandColor": [0.22, 0.36, 0.18],
+        "SurfaceRockColor": [0.24, 0.22, 0.19],
+        "SurfaceHighlandColor": [0.76, 0.8, 0.84],
+        "SurfaceDetailStrength": 0.65,
+        "AtmosphereRimStrength": 1.15,
+        "SurfaceRoughness": 0.92,
+        "ReferenceFrame": {
+          "Origin": [18000.0, 18000.0, 0.0],
+          "Rotation": [0.0, 0.0, 0.0],
+          "Scale": [1.0, 1.0, 1.0]
+        }
+      }
+    }
+  ]
+}
