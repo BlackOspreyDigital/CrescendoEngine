@@ -317,6 +317,39 @@ void CheckRegionCapacityBudgets() {
             "disabled per-region budgets changed legacy selection");
 }
 
+void CheckResolvedSelectionOverrides() {
+    Grove::Vegetation vegetation;
+    std::string error;
+    Require(vegetation.AddSpecies("budget_tree", BudgetSpecies(), &error), error);
+    for (const char* id : {"deferred", "moved"}) {
+        Grove::Placement placement;
+        placement.id = id;
+        placement.species = "budget_tree";
+        placement.position = {id[0] == 'd' ? 0.0 : 10.0, 0.0, 0.0};
+        Require(vegetation.AddPlacement(placement, &error), error);
+    }
+    Grove::SelectionView view;
+    view.frustum.planes = {
+        glm::dvec4(1.0, 0.0, 0.0, 1000.0), glm::dvec4(-1.0, 0.0, 0.0, 1000.0),
+        glm::dvec4(0.0, 1.0, 0.0, 1000.0), glm::dvec4(0.0, -1.0, 0.0, 1000.0),
+        glm::dvec4(0.0, 0.0, 1.0, 1000.0), glm::dvec4(0.0, 0.0, -1.0, 1000.0)
+    };
+    Grove::CullSettings cull;
+    cull.castShadows = false;
+    cull.maxDistance = 25.0;
+    cull.lodDistances = {10.0, 20.0};
+    std::vector<Grove::PlacementRenderOverride> overrides = {
+        {{0.0, 0.0, 0.0}, {{-1.0, -1.0, 0.0}, {1.0, 1.0, 4.0}}, false},
+        {{40.0, 0.0, 0.0}, {{39.0, -1.0, 0.0}, {41.0, 1.0, 4.0}}, true}
+    };
+    const Grove::Selection far = vegetation.Select(view, cull, nullptr, overrides);
+    Require(far.visible.empty(), "override position or deferred root was ignored during selection");
+    cull.maxDistance = 100.0;
+    const Grove::Selection moved = vegetation.Select(view, cull, nullptr, overrides);
+    Require(moved.visible.size() == 1 && moved.visible.front().placement == 1,
+        "resolved placement selection did not expose the supported root");
+}
+
 void CheckRegionBudgetSerialization() {
     std::string error;
     const nlohmann::json scene = {
@@ -1101,6 +1134,7 @@ int main() {
         CheckCellIdentityAndGeneration();
         CheckSeededPresetsAcrossCellBoundaries();
         CheckRegionCapacityBudgets();
+        CheckResolvedSelectionOverrides();
         CheckRegionBudgetSerialization();
         CheckPlanetGroveStreaming();
         CheckPlanetGroveAsyncStreaming();

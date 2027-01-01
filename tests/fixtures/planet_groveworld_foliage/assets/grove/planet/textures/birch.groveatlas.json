@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "id": "preset_birch_foliage",
+  "name": "birch foliage cards",
+  "texture": "project://assets/grove/planet/textures/birch_foliage.png",
+  "alpha_cutoff": 0.44999998807907104,
+  "double_sided": true,
+  "padding_pixels": 4,
+  "uv_inset": 0.012,
+  "regions": [
+    {
+      "id": "birch_a",
+      "uv": [
+        0.0,
+        0.0,
+        0.5,
+        0.5
+      ],
+      "pivot": [
+        0.5,
+        1.0
+      ],
+      "width": 1.0,
+      "height": 1.0,
+      "weight": 1.0,
+      "allow_rotation": true,
+      "allow_mirror": true,
+      "enabled": true
+    },
+    {
+      "id": "birch_b",
+      "uv": [
+        0.5,
+        0.0,
+        1.0,
+        0.5
+      ],
+      "pivot": [
+        0.5,
+        1.0
+      ],
+      "width": 1.0,
+      "height": 1.0,
+      "weight": 0.8,
+      "allow_rotation": true,
+      "allow_mirror": true,
+      "enabled": true
+    },
+    {
+      "id": "birch_c",
+      "uv": [
+        0.0,
+        0.5,
+        0.5,
+        1.0
+      ],
+      "pivot": [
+        0.5,
+        1.0
+      ],
+      "width": 1.0,
+      "height": 1.0,
+      "weight": 1.2,
+      "allow_rotation": true,
+      "allow_mirror": true,
+      "enabled": true
+    },
+    {
+      "id": "birch_d",
+      "uv": [
+        0.5,
+        0.5,
+        1.0,
+        1.0
+      ],
+      "pivot": [
+        0.5,
+        1.0
+      ],
+      "width": 1.0,
+      "height": 1.0,
+      "weight": 0.9,
+      "allow_rotation": true,
+      "allow_mirror": true,
+      "enabled": true
+    }
+  ]
+}

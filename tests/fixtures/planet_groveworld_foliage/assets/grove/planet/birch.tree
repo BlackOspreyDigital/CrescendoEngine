@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "procedural_birch",
+  "seed": 16179172192108656487,
+  "variants": 3,
+  "root": "tree",
+  "parts": [
+    {
+      "id": "tree",
+      "lods": [
+        "assets/grove/planet/baked/birch/procedural_birch_v0_lod0.glb",
+        "assets/grove/planet/baked/birch/procedural_birch_v0_lod1.glb",
+        "assets/grove/planet/baked/birch/procedural_birch_v0_lod2.glb"
+      ],
+      "variant_lods": [
+        [
+          "assets/grove/planet/baked/birch/procedural_birch_v0_lod0.glb",
+          "assets/grove/planet/baked/birch/procedural_birch_v0_lod1.glb",
+          "assets/grove/planet/baked/birch/procedural_birch_v0_lod2.glb"
+        ],
+        [
+          "assets/grove/planet/baked/birch/procedural_birch_v1_lod0.glb",
+          "assets/grove/planet/baked/birch/procedural_birch_v1_lod1.glb",
+          "assets/grove/planet/baked/birch/procedural_birch_v1_lod2.glb"
+        ],
+        [
+          "assets/grove/planet/baked/birch/procedural_birch_v2_lod0.glb",
+          "assets/grove/planet/baked/birch/procedural_birch_v2_lod1.glb",
+          "assets/grove/planet/baked/birch/procedural_birch_v2_lod2.glb"
+        ]
+      ]
+    }
+  ],
+  "wind_stiffness": 0.8500000238418579,
+  "collision": {
+    "radius": 0.15,
+    "height": 9.5
+  }
+}

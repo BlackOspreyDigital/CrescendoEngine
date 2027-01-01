@@ -393,7 +393,7 @@ int RunHandoffChild(Engine& engine, RenderingServer& renderer) {
 
 int RunGroveWorldScatter(Engine& engine, RenderingServer& renderer) {
     for (auto* entity : engine.scene.entities) {
-        const auto* planet = entity->GetComponent<Voxel::VoxelPlanetComponent>();
+        auto* planet = entity->GetComponent<Voxel::VoxelPlanetComponent>();
         if (!planet || planet->planetScatterLayers.empty()) continue;
         const auto& layer = planet->planetScatterLayers.front();
         const auto frame = planet->ReferenceFrame();
@@ -408,22 +408,122 @@ int RunGroveWorldScatter(Engine& engine, RenderingServer& renderer) {
         camera.WorldUp = surface.up;
         camera.Position = surface.position + up * 100.0 - ahead * 120.0;
         camera.LookAt(surface.position + ahead * 200.0);
-        for (int attempt = 0; attempt < 100; ++attempt) {
-            engine.Update();
-            engine.Render();
-            const auto stats = renderer.GetGroveStats();
-            if (layer.providerPlacements > layer.streaming.maxResidentInstances) return 98;
-            if (layer.providerPlacements > 0 && stats.speciesCount >= 2 && stats.gpuResident &&
-                stats.gpuDrivenSelection && stats.residentInstances > 0 && stats.gpuCullDraws > 0) {
-                std::cout << "[groveworld-scatter] placements=" << layer.providerPlacements
-                          << " species=" << stats.speciesCount << " gpuResident=" << stats.residentInstances
-                          << " indirectDraws=" << stats.gpuCullDraws << '\n';
-                return 0;
+        const auto settle = [&]() {
+            int quiet = 0;
+            for (int attempt = 0; attempt < 320 && quiet < 6; ++attempt) {
+                engine.Update();
+                engine.Render();
+                const auto stats = renderer.GetGroveStats();
+                const auto streaming = renderer.GetPlanetStreamingStats(planet->settings.id);
+                if (layer.providerPlacements > layer.streaming.maxResidentInstances) return false;
+                const bool ready = streaming.pendingJobs == 0 && streaming.readyChunks == 0 &&
+                    planet->planetScatterStats.pendingJobs == 0 &&
+                    layer.providerPlacements > 0 && stats.speciesCount >= 2 && stats.gpuResident &&
+                    stats.gpuDrivenSelection && stats.residentInstances > 0 && stats.gpuCullDraws > 0 &&
+                    stats.planetTerrainProjected > 0 && stats.planetTerrainDeferred == 0;
+                quiet = ready ? quiet + 1 : 0;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            return quiet >= 6;
+        };
+        const auto validateRoots = [&](const char* phase) -> bool {
+            const auto stats = renderer.GetGroveStats();
+            if (stats.planetTerrainProjected == 0 || stats.planetTerrainDeferred != 0) {
+                std::cerr << "[groveworld-scatter] " << phase
+                          << " has missing terrain support (" << stats.planetTerrainProjected << " projected, "
+                          << stats.planetTerrainDeferred << " deferred)\n";
+                return false;
+            }
+            const auto& canonical = engine.scene.vegetation.Placements();
+            const auto& resolved = renderer.GetGroveRenderPlacements();
+            const auto& overrides = renderer.GetGroveRenderOverrides();
+            if (resolved.size() != canonical.size() || overrides.size() != canonical.size()) {
+                std::cerr << "[groveworld-scatter] " << phase << " root cache size mismatch\n";
+                return false;
+            }
+            std::vector<PlanetChunkKey> resident;
+            uint64_t revision = 0;
+            if (!renderer.GetPlanetChunkResidencySnapshot(planet->settings.id, resident, revision)) return false;
+            PlanetChunkHierarchy hierarchy(planet->settings, planet->streamingHierarchy);
+            std::vector<uint8_t> masks;
+            if (!hierarchy.TransitionMasks(resident, masks)) return false;
+            PlanetDensityField field(planet->settings);
+            struct Patch {
+                Voxel::ChunkMesh mesh;
+            };
+            std::vector<Patch> patches;
+            patches.reserve(resident.size());
+            for (std::size_t i = 0; i < resident.size(); ++i) {
+                patches.push_back({Voxel::PlanetMeshExtractor::ExtractChunk(
+                    field, hierarchy, resident[i], planet->streaming.cellsPerChunk, masks[i])});
+            }
+            int checked = 0;
+            int misses = 0;
+            double maxMove = 0.0;
+            double maxError = 0.0;
+            for (std::size_t i = 0; i < canonical.size(); ++i) {
+                if (canonical[i].planetId != planet->settings.id) continue;
+                if (!overrides[i].drawable) continue;
+                ++checked;
+                maxMove = std::max(maxMove, glm::distance(canonical[i].position, resolved[i].position));
+                const glm::dvec3 local = frame.ToLocal(resolved[i].position);
+                const double radius = glm::length(local);
+                if (!(radius > 1e-9)) {
+                    ++misses;
+                    continue;
+                }
+                const glm::dvec3 direction = local / radius;
+                double bestT = -1.0;
+                for (const auto& patch : patches) {
+                    for (std::size_t k = 0; k + 2 < patch.mesh.indices.size(); k += 3) {
+                        const auto at = [&](std::size_t j) {
+                            return glm::dvec3(patch.mesh.vertices[patch.mesh.indices[k + j]].pos);
+                        };
+                        const glm::dvec3 a = at(0);
+                        const glm::dvec3 e1 = at(1) - a;
+                        const glm::dvec3 e2 = at(2) - a;
+                        const glm::dvec3 p = glm::cross(direction, e2);
+                        const double det = glm::dot(e1, p);
+                        if (std::abs(det) < 1e-12) continue;
+                        const glm::dvec3 tvec = -a;
+                        const double u = glm::dot(tvec, p) / det;
+                        if (u < -1e-7 || u > 1.0000001) continue;
+                        const glm::dvec3 q = glm::cross(tvec, e1);
+                        const double w = glm::dot(direction, q) / det;
+                        if (w < -1e-7 || u + w > 1.0000001) continue;
+                        const double t = glm::dot(e2, q) / det;
+                        if (t > bestT) bestT = t;
+                    }
+                }
+                if (bestT > 0.0) maxError = std::max(maxError, std::abs(radius - bestT));
+                else ++misses;
+            }
+            if (checked == 0 || misses != 0 || maxMove < 1.0 || maxError > 0.05) {
+                std::cerr << "[groveworld-scatter] " << phase << " roots checked=" << checked
+                          << " misses=" << misses << " maxMove=" << maxMove
+                          << " maxRadialError=" << maxError << '\n';
+                return false;
+            }
+            std::cout << "[groveworld-scatter] " << phase << " roots=" << checked
+                      << " maxCorrection=" << maxMove << " maxRadialError=" << maxError
+                      << " indirectDraws=" << stats.gpuCullDraws << '\n';
+            return true;
+        };
+
+        if (!settle() || !validateRoots("loaded")) {
+            std::cerr << "[groveworld-scatter] missing streamed preset draws: " << layer.error << '\n';
+            return 99;
         }
-        std::cerr << "[groveworld-scatter] missing streamed preset draws: " << layer.error << '\n';
-        return 99;
+        const int originalMaxLevel = planet->streamingSelection.maxLevel;
+        if (originalMaxLevel > 0) {
+            planet->streamingSelection.maxLevel = 0;
+            if (!settle() || !validateRoots("coarsened")) return 99;
+        }
+        if (originalMaxLevel > 0) {
+            planet->streamingSelection.maxLevel = originalMaxLevel;
+            if (!settle() || !validateRoots("restored")) return 99;
+        }
+        return 0;
     }
     std::cerr << "[groveworld-scatter] project has no configured planetary scatter layer\n";
     return 99;

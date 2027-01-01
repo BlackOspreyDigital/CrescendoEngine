@@ -409,6 +409,8 @@ namespace Crescendo {
     public:
         const BillboardStats& GetBillboardStats() const { return billboardStats; }
         Grove::RenderStats GetGroveStats() const override;
+        const std::vector<Grove::Placement>& GetGroveRenderPlacements() const { return groveTerrainPlacements.placements; }
+        const std::vector<Grove::PlacementRenderOverride>& GetGroveRenderOverrides() const { return groveTerrainPlacements.overrides; }
         RenderingServer();
         explicit RenderingServer(std::unique_ptr<NativePresentation> presentation);
         ~RenderingServer();
@@ -735,6 +737,17 @@ namespace Crescendo {
         GroveResidentStorage groveResident;
         const Scene* groveResidentScene = nullptr;
         uint64_t groveResidentRevision = 0;
+        struct GroveTerrainPlacementCache {
+            const Scene* scene = nullptr;
+            uint64_t vegetationRevision = UINT64_MAX;
+            uint64_t terrainSignature = UINT64_MAX;
+            std::vector<Grove::Placement> placements;
+            std::vector<Grove::PlacementRenderOverride> overrides;
+            std::vector<uint8_t> drawable;
+            uint32_t projected = 0;
+            uint32_t deferred = 0;
+        };
+        GroveTerrainPlacementCache groveTerrainPlacements;
         VkQueryPool groveTimestampPool = VK_NULL_HANDLE;
         bool groveTimestampSupported = false;
         bool depthMinResolveSupported = false;

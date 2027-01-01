@@ -439,6 +439,14 @@ if (CRESCENDO_BUILD_GPU_TESTS)
         SKIP_RETURN_CODE 77
         TIMEOUT 60)
 
+    add_test(NAME crescendo_planet_grove_root_test COMMAND crescendo_planet_preview_test
+        --child "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/planet_groveworld_foliage" 800 450 1 grove-scatter)
+    set_tests_properties(crescendo_planet_grove_root_test PROPERTIES
+        LABELS "gpu;integration"
+        ENVIRONMENT "CRESCENDO_ENGINE_ROOT=$<TARGET_FILE_DIR:crescendo_planet_preview_test>"
+        SKIP_RETURN_CODE 77
+        TIMEOUT 90)
+
     add_executable(crescendo_grove_benchmark grove_benchmark.cpp)
     target_link_libraries(crescendo_grove_benchmark PRIVATE Crescendo::SpectraHost)
     target_include_directories(crescendo_grove_benchmark PRIVATE

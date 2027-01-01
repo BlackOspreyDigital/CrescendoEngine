@@ -752,9 +752,21 @@ bool Vegetation::PrepareSelectionData(std::string* error) const {
 }
 
 Selection Vegetation::Select(const SelectionView& view, const CullSettings& config, CullState* state) const {
+    return SelectResolved(view, config, state, nullptr);
+}
+
+Selection Vegetation::Select(const SelectionView& view, const CullSettings& config, CullState* state,
+                             const std::vector<PlacementRenderOverride>& overrides) const {
+    return SelectResolved(view, config, state, &overrides);
+}
+
+Selection Vegetation::SelectResolved(const SelectionView& view, const CullSettings& config, CullState* state,
+                                     const std::vector<PlacementRenderOverride>* overrides) const {
     Selection result;
     result.stats.placements = static_cast<uint32_t>(placements_.size());
     if (!settings.enabled) return result;
+    const bool useOverrides = overrides != nullptr;
+    if (useOverrides && overrides->size() != placements_.size()) return result;
     result.stats.cellsTotal = static_cast<uint32_t>(cells_.size());
     if ((!cellsValid_ || placementBoundsWind_ != settings.wind) && !placements_.empty()) {
         auto* self = const_cast<Vegetation*>(this);
@@ -815,7 +827,26 @@ Selection Vegetation::Select(const SelectionView& view, const CullSettings& conf
         return boundary < config.lodDistances.size() ? config.lodDistances[boundary] : config.lodDistances.back();
     };
 
-    for (const auto& cell : cells_) {
+    // Renderer-resolved roots can move away from canonical spatial cells. Restore
+    // correctness with a single broad-phase cell; the per-placement tests below
+    // still perform exact frustum/distance/LOD selection using resolved bounds.
+    std::vector<Cell> overrideCells;
+    if (useOverrides) {
+        Cell all;
+        all.min = glm::dvec3(std::numeric_limits<double>::infinity());
+        all.max = -all.min;
+        for (uint32_t index = 0; index < placements_.size(); ++index) {
+            if (!(*overrides)[index].drawable) continue;
+            const WorldBounds& bounds = (*overrides)[index].bounds;
+            all.min = glm::min(all.min, bounds.min);
+            all.max = glm::max(all.max, bounds.max);
+            all.placements.push_back(index);
+        }
+        if (!all.placements.empty()) overrideCells.push_back(std::move(all));
+    }
+    const auto& iterationCells = useOverrides ? overrideCells : cells_;
+
+    for (const auto& cell : iterationCells) {
         const WorldBounds cellBounds{cell.min, cell.max};
         const double cellDistance = DistanceToAabb(view.cameraPosition, cellBounds);
         const bool cellInVisibleDistance = cellDistance <= maxDistance;
@@ -844,14 +875,16 @@ Selection Vegetation::Select(const SelectionView& view, const CullSettings& conf
         ++result.stats.cellsTested;
         for (const uint32_t index : cell.placements) {
             if (index >= placements_.size()) continue;
+            if (useOverrides && !(*overrides)[index].drawable) continue;
             ++result.stats.candidates;
             const auto& placement = placements_[index];
             const uint32_t speciesIndex = placementSpeciesCache_[index];
             if (speciesIndex >= species_.size()) continue;
             const Species* species = &species_[speciesIndex];
             if (placement.variant >= species->prepared.variants.size()) continue;
-            const auto& bounds = placementBounds_[index];
-            const double distance = glm::length(placement.position - view.cameraPosition);
+            const WorldBounds& bounds = useOverrides ? (*overrides)[index].bounds : placementBounds_[index];
+            const glm::dvec3 position = useOverrides ? (*overrides)[index].position : placement.position;
+            const double distance = glm::length(position - view.cameraPosition);
 
             bool inVisible = false;
             if (distance > maxDistance) {

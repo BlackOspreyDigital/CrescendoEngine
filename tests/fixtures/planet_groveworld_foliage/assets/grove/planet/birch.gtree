@@ -1,0 +1,1333 @@
+{
+  "schema_version": 1,
+  "generator_version": 1,
+  "id": "procedural_birch",
+  "name": "birch",
+  "seed": 16179172192108656487,
+  "variants": 3,
+  "wind_stiffness": 0.8500000238418579,
+  "cast_shadows": true,
+  "materials": [
+    {
+      "id": "bark",
+      "base_color": [
+        0.8600000143051147,
+        0.8399999737739563,
+        0.7799999713897705,
+        1.0
+      ],
+      "base_color_texture": "project://assets/grove/planet/textures/birch_bark.png",
+      "roughness": 0.8999999761581421,
+      "metallic": 0.0,
+      "double_sided": false,
+      "alpha_masked": false,
+      "alpha_cutoff": 0.5
+    },
+    {
+      "id": "foliage",
+      "base_color": [
+        0.3799999952316284,
+        0.5699999928474426,
+        0.2199999988079071,
+        1.0
+      ],
+      "base_color_texture": "project://assets/grove/planet/textures/birch_foliage.png",
+      "roughness": 0.8500000238418579,
+      "metallic": 0.0,
+      "double_sided": true,
+      "alpha_masked": true,
+      "alpha_cutoff": 0.44999998807907104
+    }
+  ],
+  "groups": [
+    {
+      "id": "tree",
+      "kind": "tree",
+      "parent": "",
+      "enabled": true,
+      "seed": 0,
+      "length": [
+        1.0,
+        1.0
+      ],
+      "base_radius": 0.08,
+      "tip_radius": 0.01,
+      "taper": 1.0,
+      "radial_resolution": 6,
+      "longitudinal_resolution": 3,
+      "curvature": 0.0,
+      "directional_noise": 0.0,
+      "gravity": 0.0,
+      "count": [
+        1.0,
+        1.0
+      ],
+      "attach_start": 0.0,
+      "attach_end": 1.0,
+      "growth_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "branch_angle": [
+        45.0,
+        75.0
+      ],
+      "azimuth": [
+        0.0,
+        360.0
+      ],
+      "scale_variation": [
+        1.0,
+        1.0
+      ],
+      "orientation_variation": 0.0,
+      "foliage_density": 1.0,
+      "card_width": 1.0,
+      "card_height": 1.0,
+      "foliage_atlas": "",
+      "card_mode": "single_quad",
+      "bend_amount": 0.25,
+      "fold_angle": 45.0,
+      "card_segments": 2,
+      "preserve_aspect": false,
+      "random_rotation": true,
+      "horizontal_mirror": false,
+      "surface_alignment": 1.0,
+      "card_orientation": 0.0,
+      "attachment_pivot": [
+        0.5,
+        1.0
+      ],
+      "override_atlas_pivot": false,
+      "arrangement": "random",
+      "tip_clustering": 0.0,
+      "radial_spread": 0.0,
+      "spacing_jitter": 0.0,
+      "upward_bias": 0.0,
+      "branch_distribution": "random",
+      "branches_per_whorl": 3,
+      "whorl_count": 0,
+      "vertical_spacing": 0.0,
+      "angular_offset": 0.0,
+      "azimuth_variation": 0.0,
+      "growth_direction": 0.0,
+      "length_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "thickness_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "angle_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "max_fork_depth": 2,
+      "fork_probability": 0.0,
+      "fork_angle": 35.0,
+      "child_radius_ratio": 0.65,
+      "child_length_ratio": 0.65,
+      "terminal_twig_formation": false,
+      "terminal_twig_count": 2,
+      "outer_canopy_bias": 0.0,
+      "branch_tip_coverage": 0.0,
+      "interior_density": 1.0,
+      "foliage_clustering": 0.0,
+      "cluster_radius": 0.0,
+      "cluster_orientation": 0.0,
+      "card_scale_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_variation": 0.0,
+      "minimum_spacing": 0.0,
+      "clump_shape": "cluster",
+      "clump_radius": 0.35,
+      "ground_embedding": 0.0,
+      "base_spread": 0.55,
+      "lean_direction": 0.0,
+      "height_variation": 0.25,
+      "radial_arrangement": 0.7,
+      "blade_width": [
+        0.045,
+        0.08
+      ],
+      "blade_height": [
+        0.35,
+        0.75
+      ],
+      "textured_cards": false,
+      "wind_flexibility": 0.85,
+      "wind_start": 0.0,
+      "wind_end": 1.0,
+      "material": "bark",
+      "mesh_assets": [],
+      "pivot": "base",
+      "attachment_offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "attachment_rotation": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": "trunk",
+      "kind": "trunk",
+      "parent": "tree",
+      "enabled": true,
+      "seed": 0,
+      "length": [
+        9.5,
+        9.5
+      ],
+      "base_radius": 0.14,
+      "tip_radius": 0.022,
+      "taper": 0.85,
+      "radial_resolution": 7,
+      "longitudinal_resolution": 5,
+      "curvature": 0.14,
+      "directional_noise": 0.16,
+      "gravity": 0.0,
+      "count": [
+        1.0,
+        1.0
+      ],
+      "attach_start": 0.0,
+      "attach_end": 1.0,
+      "growth_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "branch_angle": [
+        45.0,
+        75.0
+      ],
+      "azimuth": [
+        0.0,
+        360.0
+      ],
+      "scale_variation": [
+        0.98,
+        1.02
+      ],
+      "orientation_variation": 0.0,
+      "foliage_density": 1.0,
+      "card_width": 1.0,
+      "card_height": 1.0,
+      "foliage_atlas": "",
+      "card_mode": "single_quad",
+      "bend_amount": 0.25,
+      "fold_angle": 45.0,
+      "card_segments": 2,
+      "preserve_aspect": false,
+      "random_rotation": true,
+      "horizontal_mirror": false,
+      "surface_alignment": 1.0,
+      "card_orientation": 0.0,
+      "attachment_pivot": [
+        0.5,
+        1.0
+      ],
+      "override_atlas_pivot": false,
+      "arrangement": "random",
+      "tip_clustering": 0.0,
+      "radial_spread": 0.0,
+      "spacing_jitter": 0.0,
+      "upward_bias": 0.0,
+      "branch_distribution": "random",
+      "branches_per_whorl": 3,
+      "whorl_count": 0,
+      "vertical_spacing": 0.0,
+      "angular_offset": 0.0,
+      "azimuth_variation": 0.0,
+      "growth_direction": 0.0,
+      "length_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "thickness_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "angle_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "max_fork_depth": 2,
+      "fork_probability": 0.0,
+      "fork_angle": 35.0,
+      "child_radius_ratio": 0.65,
+      "child_length_ratio": 0.65,
+      "terminal_twig_formation": false,
+      "terminal_twig_count": 2,
+      "outer_canopy_bias": 0.0,
+      "branch_tip_coverage": 0.0,
+      "interior_density": 1.0,
+      "foliage_clustering": 0.0,
+      "cluster_radius": 0.0,
+      "cluster_orientation": 0.0,
+      "card_scale_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_variation": 0.0,
+      "minimum_spacing": 0.0,
+      "clump_shape": "cluster",
+      "clump_radius": 0.35,
+      "ground_embedding": 0.0,
+      "base_spread": 0.55,
+      "lean_direction": 0.0,
+      "height_variation": 0.25,
+      "radial_arrangement": 0.7,
+      "blade_width": [
+        0.045,
+        0.08
+      ],
+      "blade_height": [
+        0.35,
+        0.75
+      ],
+      "textured_cards": false,
+      "wind_flexibility": 0.85,
+      "wind_start": 0.02,
+      "wind_end": 0.22,
+      "material": "bark",
+      "mesh_assets": [],
+      "pivot": "base",
+      "attachment_offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "attachment_rotation": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": "roots",
+      "kind": "root",
+      "parent": "tree",
+      "enabled": true,
+      "seed": 0,
+      "length": [
+        0.55,
+        1.1
+      ],
+      "base_radius": 0.055,
+      "tip_radius": 0.014,
+      "taper": 0.7,
+      "radial_resolution": 4,
+      "longitudinal_resolution": 2,
+      "curvature": 0.25,
+      "directional_noise": 0.25,
+      "gravity": 0.35,
+      "count": [
+        3.0,
+        4.0
+      ],
+      "attach_start": 0.0,
+      "attach_end": 1.0,
+      "growth_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "branch_angle": [
+        45.0,
+        75.0
+      ],
+      "azimuth": [
+        0.0,
+        360.0
+      ],
+      "scale_variation": [
+        0.75,
+        1.25
+      ],
+      "orientation_variation": 0.0,
+      "foliage_density": 1.0,
+      "card_width": 1.0,
+      "card_height": 1.0,
+      "foliage_atlas": "",
+      "card_mode": "single_quad",
+      "bend_amount": 0.25,
+      "fold_angle": 45.0,
+      "card_segments": 2,
+      "preserve_aspect": false,
+      "random_rotation": true,
+      "horizontal_mirror": false,
+      "surface_alignment": 1.0,
+      "card_orientation": 0.0,
+      "attachment_pivot": [
+        0.5,
+        1.0
+      ],
+      "override_atlas_pivot": false,
+      "arrangement": "random",
+      "tip_clustering": 0.0,
+      "radial_spread": 0.0,
+      "spacing_jitter": 0.0,
+      "upward_bias": 0.0,
+      "branch_distribution": "random",
+      "branches_per_whorl": 3,
+      "whorl_count": 0,
+      "vertical_spacing": 0.0,
+      "angular_offset": 0.0,
+      "azimuth_variation": 0.0,
+      "growth_direction": 0.0,
+      "length_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "thickness_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "angle_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "max_fork_depth": 2,
+      "fork_probability": 0.0,
+      "fork_angle": 35.0,
+      "child_radius_ratio": 0.65,
+      "child_length_ratio": 0.65,
+      "terminal_twig_formation": false,
+      "terminal_twig_count": 2,
+      "outer_canopy_bias": 0.0,
+      "branch_tip_coverage": 0.0,
+      "interior_density": 1.0,
+      "foliage_clustering": 0.0,
+      "cluster_radius": 0.0,
+      "cluster_orientation": 0.0,
+      "card_scale_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_variation": 0.0,
+      "minimum_spacing": 0.0,
+      "clump_shape": "cluster",
+      "clump_radius": 0.35,
+      "ground_embedding": 0.0,
+      "base_spread": 0.55,
+      "lean_direction": 0.0,
+      "height_variation": 0.25,
+      "radial_arrangement": 0.7,
+      "blade_width": [
+        0.045,
+        0.08
+      ],
+      "blade_height": [
+        0.35,
+        0.75
+      ],
+      "textured_cards": false,
+      "wind_flexibility": 0.85,
+      "wind_start": 0.02,
+      "wind_end": 0.18,
+      "material": "bark",
+      "mesh_assets": [],
+      "pivot": "base",
+      "attachment_offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "attachment_rotation": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": "branches",
+      "kind": "branch",
+      "parent": "trunk",
+      "enabled": true,
+      "seed": 0,
+      "length": [
+        1.3,
+        2.4
+      ],
+      "base_radius": 0.025,
+      "tip_radius": 0.006,
+      "taper": 0.8,
+      "radial_resolution": 4,
+      "longitudinal_resolution": 2,
+      "curvature": 0.16,
+      "directional_noise": 0.12,
+      "gravity": 0.14,
+      "count": [
+        9.0,
+        11.0
+      ],
+      "attach_start": 0.34,
+      "attach_end": 0.92,
+      "growth_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.9
+        ]
+      ],
+      "branch_angle": [
+        34.0,
+        58.0
+      ],
+      "azimuth": [
+        0.0,
+        360.0
+      ],
+      "scale_variation": [
+        0.78,
+        1.22
+      ],
+      "orientation_variation": 18.0,
+      "foliage_density": 1.0,
+      "card_width": 1.0,
+      "card_height": 1.0,
+      "foliage_atlas": "",
+      "card_mode": "single_quad",
+      "bend_amount": 0.25,
+      "fold_angle": 45.0,
+      "card_segments": 2,
+      "preserve_aspect": false,
+      "random_rotation": true,
+      "horizontal_mirror": false,
+      "surface_alignment": 1.0,
+      "card_orientation": 0.0,
+      "attachment_pivot": [
+        0.5,
+        1.0
+      ],
+      "override_atlas_pivot": false,
+      "arrangement": "random",
+      "tip_clustering": 0.0,
+      "radial_spread": 0.0,
+      "spacing_jitter": 0.0,
+      "upward_bias": 0.0,
+      "branch_distribution": "alternating",
+      "branches_per_whorl": 3,
+      "whorl_count": 0,
+      "vertical_spacing": 0.0,
+      "angular_offset": 55.0,
+      "azimuth_variation": 18.0,
+      "growth_direction": 0.25,
+      "length_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.72
+        ]
+      ],
+      "thickness_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.68
+        ]
+      ],
+      "angle_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.92
+        ]
+      ],
+      "density_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "max_fork_depth": 1,
+      "fork_probability": 0.1,
+      "fork_angle": 34.0,
+      "child_radius_ratio": 0.6,
+      "child_length_ratio": 0.6,
+      "terminal_twig_formation": false,
+      "terminal_twig_count": 2,
+      "outer_canopy_bias": 0.0,
+      "branch_tip_coverage": 0.0,
+      "interior_density": 1.0,
+      "foliage_clustering": 0.0,
+      "cluster_radius": 0.0,
+      "cluster_orientation": 0.0,
+      "card_scale_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_variation": 0.0,
+      "minimum_spacing": 0.0,
+      "clump_shape": "cluster",
+      "clump_radius": 0.35,
+      "ground_embedding": 0.0,
+      "base_spread": 0.55,
+      "lean_direction": 0.0,
+      "height_variation": 0.25,
+      "radial_arrangement": 0.7,
+      "blade_width": [
+        0.045,
+        0.08
+      ],
+      "blade_height": [
+        0.35,
+        0.75
+      ],
+      "textured_cards": false,
+      "wind_flexibility": 0.85,
+      "wind_start": 0.3,
+      "wind_end": 0.6,
+      "material": "bark",
+      "mesh_assets": [],
+      "pivot": "base",
+      "attachment_offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "attachment_rotation": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": "twigs",
+      "kind": "twig",
+      "parent": "branches",
+      "enabled": true,
+      "seed": 0,
+      "length": [
+        0.45,
+        0.9
+      ],
+      "base_radius": 0.01,
+      "tip_radius": 0.0025,
+      "taper": 0.8,
+      "radial_resolution": 3,
+      "longitudinal_resolution": 1,
+      "curvature": 0.1,
+      "directional_noise": 0.12,
+      "gravity": 0.1,
+      "count": [
+        2.0,
+        3.0
+      ],
+      "attach_start": 0.25,
+      "attach_end": 1.0,
+      "growth_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.9
+        ]
+      ],
+      "branch_angle": [
+        30.0,
+        56.0
+      ],
+      "azimuth": [
+        0.0,
+        360.0
+      ],
+      "scale_variation": [
+        0.78,
+        1.22
+      ],
+      "orientation_variation": 18.0,
+      "foliage_density": 1.0,
+      "card_width": 1.0,
+      "card_height": 1.0,
+      "foliage_atlas": "",
+      "card_mode": "single_quad",
+      "bend_amount": 0.25,
+      "fold_angle": 45.0,
+      "card_segments": 2,
+      "preserve_aspect": false,
+      "random_rotation": true,
+      "horizontal_mirror": false,
+      "surface_alignment": 1.0,
+      "card_orientation": 0.0,
+      "attachment_pivot": [
+        0.5,
+        1.0
+      ],
+      "override_atlas_pivot": false,
+      "arrangement": "random",
+      "tip_clustering": 0.0,
+      "radial_spread": 0.0,
+      "spacing_jitter": 0.0,
+      "upward_bias": 0.0,
+      "branch_distribution": "opposite",
+      "branches_per_whorl": 3,
+      "whorl_count": 0,
+      "vertical_spacing": 0.0,
+      "angular_offset": 40.0,
+      "azimuth_variation": 12.0,
+      "growth_direction": 0.0,
+      "length_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "thickness_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "angle_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "max_fork_depth": 2,
+      "fork_probability": 0.0,
+      "fork_angle": 35.0,
+      "child_radius_ratio": 0.65,
+      "child_length_ratio": 0.65,
+      "terminal_twig_formation": true,
+      "terminal_twig_count": 1,
+      "outer_canopy_bias": 0.0,
+      "branch_tip_coverage": 0.0,
+      "interior_density": 1.0,
+      "foliage_clustering": 0.0,
+      "cluster_radius": 0.0,
+      "cluster_orientation": 0.0,
+      "card_scale_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_variation": 0.0,
+      "minimum_spacing": 0.0,
+      "clump_shape": "cluster",
+      "clump_radius": 0.35,
+      "ground_embedding": 0.0,
+      "base_spread": 0.55,
+      "lean_direction": 0.0,
+      "height_variation": 0.25,
+      "radial_arrangement": 0.7,
+      "blade_width": [
+        0.045,
+        0.08
+      ],
+      "blade_height": [
+        0.35,
+        0.75
+      ],
+      "textured_cards": false,
+      "wind_flexibility": 0.85,
+      "wind_start": 0.42,
+      "wind_end": 0.72,
+      "material": "bark",
+      "mesh_assets": [],
+      "pivot": "base",
+      "attachment_offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "attachment_rotation": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": "leaves",
+      "kind": "foliage",
+      "parent": "twigs",
+      "enabled": true,
+      "seed": 0,
+      "length": [
+        1.0,
+        1.0
+      ],
+      "base_radius": 0.08,
+      "tip_radius": 0.01,
+      "taper": 1.0,
+      "radial_resolution": 6,
+      "longitudinal_resolution": 3,
+      "curvature": 0.0,
+      "directional_noise": 0.0,
+      "gravity": 0.18,
+      "count": [
+        4.0,
+        4.0
+      ],
+      "attach_start": 0.25,
+      "attach_end": 1.0,
+      "growth_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.8
+        ]
+      ],
+      "branch_angle": [
+        45.0,
+        75.0
+      ],
+      "azimuth": [
+        0.0,
+        360.0
+      ],
+      "scale_variation": [
+        0.75,
+        1.25
+      ],
+      "orientation_variation": 35.0,
+      "foliage_density": 1.0,
+      "card_width": 0.92,
+      "card_height": 0.92,
+      "foliage_atlas": "project://assets/grove/planet/textures/birch.groveatlas.json",
+      "card_mode": "bent_card",
+      "bend_amount": 0.22,
+      "fold_angle": 45.0,
+      "card_segments": 2,
+      "preserve_aspect": true,
+      "random_rotation": true,
+      "horizontal_mirror": true,
+      "surface_alignment": 0.85,
+      "card_orientation": 0.0,
+      "attachment_pivot": [
+        0.5,
+        1.0
+      ],
+      "override_atlas_pivot": false,
+      "arrangement": "alternating",
+      "tip_clustering": 0.3,
+      "radial_spread": 0.14,
+      "spacing_jitter": 0.45,
+      "upward_bias": 0.28,
+      "branch_distribution": "random",
+      "branches_per_whorl": 3,
+      "whorl_count": 0,
+      "vertical_spacing": 0.0,
+      "angular_offset": 0.0,
+      "azimuth_variation": 0.0,
+      "growth_direction": 0.0,
+      "length_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "thickness_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "angle_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "max_fork_depth": 2,
+      "fork_probability": 0.0,
+      "fork_angle": 35.0,
+      "child_radius_ratio": 0.65,
+      "child_length_ratio": 0.65,
+      "terminal_twig_formation": false,
+      "terminal_twig_count": 2,
+      "outer_canopy_bias": 0.35,
+      "branch_tip_coverage": 0.4,
+      "interior_density": 0.65,
+      "foliage_clustering": 0.4,
+      "cluster_radius": 0.22,
+      "cluster_orientation": 0.25,
+      "card_scale_curve": [
+        [
+          0.0,
+          0.82
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_variation": 0.2,
+      "minimum_spacing": 0.05,
+      "clump_shape": "cluster",
+      "clump_radius": 0.35,
+      "ground_embedding": 0.0,
+      "base_spread": 0.55,
+      "lean_direction": 0.0,
+      "height_variation": 0.25,
+      "radial_arrangement": 0.7,
+      "blade_width": [
+        0.045,
+        0.08
+      ],
+      "blade_height": [
+        0.35,
+        0.75
+      ],
+      "textured_cards": false,
+      "wind_flexibility": 0.85,
+      "wind_start": 0.62,
+      "wind_end": 1.0,
+      "material": "foliage",
+      "mesh_assets": [],
+      "pivot": "base",
+      "attachment_offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "attachment_rotation": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": "crown",
+      "kind": "foliage",
+      "parent": "trunk",
+      "enabled": true,
+      "seed": 0,
+      "length": [
+        1.0,
+        1.0
+      ],
+      "base_radius": 0.08,
+      "tip_radius": 0.01,
+      "taper": 1.0,
+      "radial_resolution": 6,
+      "longitudinal_resolution": 3,
+      "curvature": 0.0,
+      "directional_noise": 0.0,
+      "gravity": 0.16,
+      "count": [
+        4.0,
+        5.0
+      ],
+      "attach_start": 0.62,
+      "attach_end": 1.0,
+      "growth_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          0.8
+        ]
+      ],
+      "branch_angle": [
+        45.0,
+        75.0
+      ],
+      "azimuth": [
+        0.0,
+        360.0
+      ],
+      "scale_variation": [
+        0.75,
+        1.25
+      ],
+      "orientation_variation": 35.0,
+      "foliage_density": 1.0,
+      "card_width": 0.94,
+      "card_height": 0.94,
+      "foliage_atlas": "project://assets/grove/planet/textures/birch.groveatlas.json",
+      "card_mode": "bent_card",
+      "bend_amount": 0.25,
+      "fold_angle": 45.0,
+      "card_segments": 2,
+      "preserve_aspect": true,
+      "random_rotation": true,
+      "horizontal_mirror": true,
+      "surface_alignment": 0.85,
+      "card_orientation": 0.0,
+      "attachment_pivot": [
+        0.5,
+        1.0
+      ],
+      "override_atlas_pivot": false,
+      "arrangement": "random",
+      "tip_clustering": 0.45,
+      "radial_spread": 0.16,
+      "spacing_jitter": 0.35,
+      "upward_bias": 0.3,
+      "branch_distribution": "random",
+      "branches_per_whorl": 3,
+      "whorl_count": 0,
+      "vertical_spacing": 0.0,
+      "angular_offset": 0.0,
+      "azimuth_variation": 0.0,
+      "growth_direction": 0.0,
+      "length_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "thickness_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "angle_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_curve": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "max_fork_depth": 2,
+      "fork_probability": 0.0,
+      "fork_angle": 35.0,
+      "child_radius_ratio": 0.65,
+      "child_length_ratio": 0.65,
+      "terminal_twig_formation": false,
+      "terminal_twig_count": 2,
+      "outer_canopy_bias": 0.3,
+      "branch_tip_coverage": 0.5,
+      "interior_density": 0.7,
+      "foliage_clustering": 0.0,
+      "cluster_radius": 0.0,
+      "cluster_orientation": 0.0,
+      "card_scale_curve": [
+        [
+          0.0,
+          0.85
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "density_variation": 0.0,
+      "minimum_spacing": 0.0,
+      "clump_shape": "cluster",
+      "clump_radius": 0.35,
+      "ground_embedding": 0.0,
+      "base_spread": 0.55,
+      "lean_direction": 0.0,
+      "height_variation": 0.25,
+      "radial_arrangement": 0.7,
+      "blade_width": [
+        0.045,
+        0.08
+      ],
+      "blade_height": [
+        0.35,
+        0.75
+      ],
+      "textured_cards": false,
+      "wind_flexibility": 0.85,
+      "wind_start": 0.62,
+      "wind_end": 1.0,
+      "material": "foliage",
+      "mesh_assets": [],
+      "pivot": "base",
+      "attachment_offset": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "attachment_rotation": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "lod": {
+    "count": 3,
+    "branch_retain": [
+      1.0,
+      0.72,
+      0.5
+    ],
+    "twig_retain": [
+      1.0,
+      0.62,
+      0.38
+    ],
+    "foliage_retain": [
+      1.0,
+      0.68,
+      0.45
+    ],
+    "min_radial": [
+      4,
+      3,
+      3
+    ],
+    "min_longitudinal": [
+      2,
+      1,
+      1
+    ]
+  },
+  "budget": {
+    "max_triangles": 1800,
+    "max_vertices": 3600,
+    "max_groups": 48,
+    "max_instances": 4096,
+    "max_depth": 8
+  },
+  "collision": {
+    "radius": 0.15,
+    "height": 9.5
+  },
+  "canopy": {
+    "shape": "ellipsoidal",
+    "start_height": 2.8,
+    "height": 6.5,
+    "radius": 2.3,
+    "lower_clearance": 0.35,
+    "density": 0.85,
+    "irregularity": 0.28,
+    "branch_extension": 0.55,
+    "outer_variation": 0.35,
+    "asymmetry": [
+      0.08,
+      -0.04
+    ],
+    "silhouette": [
+      [
+        0.0,
+        1.0
+      ],
+      [
+        1.0,
+        0.05
+      ]
+    ]
+  }
+}

@@ -307,9 +307,19 @@ struct WorldBounds {
     glm::dvec3 max{0.0};
 };
 
+// Renderer-owned root correction for a placement whose canonical position may be
+// displaced from the currently submitted terrain (for example, coarse planet chunks).
+struct PlacementRenderOverride {
+    glm::dvec3 position{0.0};
+    WorldBounds bounds;
+    bool drawable = true;
+};
+
 struct RenderStats {
     bool enabled = false;
     uint32_t speciesCount = 0;
+    uint32_t planetTerrainProjected = 0;
+    uint32_t planetTerrainDeferred = 0;
     uint32_t materialCount = 0;
     CullStats culling;
     uint32_t visibleInstances = 0;
@@ -468,6 +478,8 @@ public:
 
     Selection Select(const SelectionView& view, CullState* state = nullptr) const;
     Selection Select(const SelectionView& view, const CullSettings& config, CullState* state = nullptr) const;
+    Selection Select(const SelectionView& view, const CullSettings& config, CullState* state,
+                     const std::vector<PlacementRenderOverride>& overrides) const;
     // Ensures placement bounds (including wind margin and updated cells) are current
     // for renderers that perform selection on the GPU without calling Select().
     bool PrepareSelectionData(std::string* error = nullptr) const;
@@ -503,6 +515,8 @@ private:
     bool ValidateManualPlacement(const Placement& placement, std::string_view ignoreId,
                                  std::string* error) const;
     void MarkScatterDirtyNear(glm::dvec2 point, double radius);
+    Selection SelectResolved(const SelectionView& view, const CullSettings& config, CullState* state,
+                             const std::vector<PlacementRenderOverride>* overrides) const;
     bool RebuildScatterInternal(const Scene& scene, bool rebuildAll, ScatterStats* outStats,
                                 std::string* error, const ScatterCandidateMap* precomputed);
     void StopAsyncStreaming();

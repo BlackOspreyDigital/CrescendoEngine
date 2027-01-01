@@ -95,6 +95,7 @@ public:
     void SetBudget(uint32_t maxInstances, uint64_t maxBytes);
     void BeginFrame(uint32_t frameIndex, uint64_t completedSubmitSerial, uint64_t currentSubmitSerial);
     void SyncPlacements(const std::vector<Grove::Placement>& placements);
+    void RetirePlacement(uint32_t placementIndex, const std::string& key);
     void InvalidateAll();
     bool Acquire(uint32_t frameIndex, uint32_t placementIndex, const Grove::Placement& placement,
                  float windStiffness, uint32_t& outSlot);

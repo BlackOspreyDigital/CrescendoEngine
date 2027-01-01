@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "id": "procedural_pine",
+  "seed": 2409213407592880556,
+  "variants": 3,
+  "root": "tree",
+  "parts": [
+    {
+      "id": "tree",
+      "lods": [
+        "assets/grove/planet/baked/pine/procedural_pine_v0_lod0.glb",
+        "assets/grove/planet/baked/pine/procedural_pine_v0_lod1.glb",
+        "assets/grove/planet/baked/pine/procedural_pine_v0_lod2.glb"
+      ],
+      "variant_lods": [
+        [
+          "assets/grove/planet/baked/pine/procedural_pine_v0_lod0.glb",
+          "assets/grove/planet/baked/pine/procedural_pine_v0_lod1.glb",
+          "assets/grove/planet/baked/pine/procedural_pine_v0_lod2.glb"
+        ],
+        [
+          "assets/grove/planet/baked/pine/procedural_pine_v1_lod0.glb",
+          "assets/grove/planet/baked/pine/procedural_pine_v1_lod1.glb",
+          "assets/grove/planet/baked/pine/procedural_pine_v1_lod2.glb"
+        ],
+        [
+          "assets/grove/planet/baked/pine/procedural_pine_v2_lod0.glb",
+          "assets/grove/planet/baked/pine/procedural_pine_v2_lod1.glb",
+          "assets/grove/planet/baked/pine/procedural_pine_v2_lod2.glb"
+        ]
+      ]
+    }
+  ],
+  "wind_stiffness": 1.25,
+  "collision": {
+    "radius": 0.28,
+    "height": 12.0
+  }
+}

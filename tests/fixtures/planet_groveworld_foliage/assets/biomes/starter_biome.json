@@ -1,0 +1,21 @@
+{
+  "SchemaVersion": 1,
+  "Id": "starter_biome",
+  "Biome": {
+    "RockSlopeStart": 0.28,
+    "RockSlopeEnd": 0.64,
+    "RockNoiseInfluence": 0.32,
+    "RockHighlandReduction": 0.55,
+    "HighlandAltitudeStart": 0.5,
+    "HighlandAltitudeEnd": 0.82,
+    "HighlandNoiseInfluence": 0.18
+  },
+  "Surface": {
+    "LowlandColor": [0.22, 0.36, 0.18],
+    "RockColor": [0.24, 0.22, 0.19],
+    "HighlandColor": [0.76, 0.8, 0.84],
+    "DetailStrength": 0.65,
+    "AtmosphereRimStrength": 1.15,
+    "Roughness": 0.92
+  }
+}

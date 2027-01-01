@@ -5943,6 +5943,169 @@ namespace Crescendo {
             planetStagedChunks.push_back(staged);
         }
 
+        // Resolve Grove roots onto the active stitched terrain. Canonical
+        // placements remain untouched; this cache changes only when the
+        // submitted terrain cover or the vegetation placement set changes.
+        {
+            const auto& groveVegetation = scene->vegetation;
+            const auto& canonicalPlacements = groveVegetation.Placements();
+            const bool groveActive = groveVegetation.settings.enabled &&
+                !groveVegetation.SpeciesList().empty() && !canonicalPlacements.empty();
+            if (!groveActive) {
+                groveTerrainPlacements = {};
+                groveTerrainPlacements.scene = scene;
+                groveTerrainPlacements.vegetationRevision = groveVegetation.Revision();
+                groveTerrainPlacements.terrainSignature = UINT64_MAX;
+            } else {
+                std::string prepareError;
+                const bool prepared = groveVegetation.PrepareSelectionData(&prepareError);
+                const auto& canonicalBounds = groveVegetation.PlacementBounds();
+                const bool boundsValid = prepared && canonicalBounds.size() == canonicalPlacements.size();
+
+                uint64_t terrainSignature = 14695981039346656037ULL;
+                const auto mixBytes = [&](const void* data, std::size_t size) {
+                    const auto* bytes = static_cast<const unsigned char*>(data);
+                    for (std::size_t i = 0; i < size; ++i) {
+                        terrainSignature ^= bytes[i];
+                        terrainSignature *= 1099511628211ULL;
+                    }
+                };
+                const auto mixValue = [&](const auto& value) { mixBytes(&value, sizeof(value)); };
+                const auto mixVec3 = [&](const glm::dvec3& value) {
+                    mixValue(value.x);
+                    mixValue(value.y);
+                    mixValue(value.z);
+                };
+                for (const auto& [id, info] : planetFrames) {
+                    mixValue(id);
+                    mixVec3(info.frame.origin);
+                    mixVec3(info.frame.scale);
+                    mixValue(info.frame.orientation.x);
+                    mixValue(info.frame.orientation.y);
+                    mixValue(info.frame.orientation.z);
+                    mixValue(info.frame.orientation.w);
+                }
+                for (const auto& [handle, entry] : planetChunkResources) {
+                    if (!entry.drawn || planetFrames.find(entry.key.planetId) == planetFrames.end()) continue;
+                    mixValue(entry.key.planetId);
+                    mixValue(static_cast<int>(entry.key.face));
+                    mixValue(entry.key.level);
+                    mixValue(entry.key.x);
+                    mixValue(entry.key.y);
+                    mixValue(entry.key.radialBand);
+                    mixValue(entry.revision);
+                    mixValue(entry.handle);
+                    (void)handle;
+                }
+                mixValue(static_cast<uint8_t>(boundsValid ? 1 : 0));
+
+                const uint64_t vegetationRevision = groveVegetation.Revision();
+                const bool rebuild = groveTerrainPlacements.scene != scene ||
+                    groveTerrainPlacements.vegetationRevision != vegetationRevision ||
+                    groveTerrainPlacements.terrainSignature != terrainSignature ||
+                    groveTerrainPlacements.placements.size() != canonicalPlacements.size() ||
+                    groveTerrainPlacements.overrides.size() != canonicalPlacements.size();
+                if (rebuild) {
+                    groveTerrainPlacements = {};
+                    groveTerrainPlacements.scene = scene;
+                    groveTerrainPlacements.vegetationRevision = vegetationRevision;
+                    groveTerrainPlacements.terrainSignature = terrainSignature;
+                    groveTerrainPlacements.placements = canonicalPlacements;
+                    groveTerrainPlacements.drawable.assign(canonicalPlacements.size(), boundsValid ? 1u : 0u);
+                    if (boundsValid) {
+                        std::map<PlanetId, std::vector<const PlanetChunkRenderEntry*>> activeChunks;
+                        for (const auto& [handle, entry] : planetChunkResources) {
+                            (void)handle;
+                            if (!entry.drawn || planetFrames.find(entry.key.planetId) == planetFrames.end()) continue;
+                            activeChunks[entry.key.planetId].push_back(&entry);
+                        }
+                        for (std::size_t i = 0; i < canonicalPlacements.size(); ++i) {
+                            const auto& placement = canonicalPlacements[i];
+                            if (placement.planetId == 0) continue;
+                            const auto frameIt = planetFrames.find(placement.planetId);
+                            const auto chunksIt = activeChunks.find(placement.planetId);
+                            bool supported = false;
+                            if (frameIt != planetFrames.end() && chunksIt != activeChunks.end()) {
+                                const PlanetReferenceFrame& frame = frameIt->second.frame;
+                                const glm::dvec3 local = frame.ToLocal(placement.position);
+                                const double localLength = glm::length(local);
+                                if (std::isfinite(localLength) && localLength > 1e-9) {
+                                    const glm::dvec3 direction = local / localLength;
+                                    double bestT = -1.0;
+                                    constexpr double baryTolerance = 1e-7;
+                                    for (const PlanetChunkRenderEntry* entry : chunksIt->second) {
+                                        const glm::dvec3 center = entry->localCenter;
+                                        const double radius = static_cast<double>(entry->localRadius) + 1e-3;
+                                        const double centerProjection = glm::dot(center, direction);
+                                        if (centerProjection + radius < 0.0) continue;
+                                        const double perpendicularSq = glm::dot(center, center) -
+                                            centerProjection * centerProjection;
+                                        if (perpendicularSq > radius * radius) continue;
+                                        const glm::vec3 chunkOrigin(entry->localCenter);
+                                        const auto& vertices = entry->localVertices;
+                                        const auto& indices = entry->indices;
+                                        for (std::size_t k = 0; k + 2 < indices.size(); k += 3) {
+                                            if (indices[k] >= vertices.size() ||
+                                                indices[k + 1] >= vertices.size() ||
+                                                indices[k + 2] >= vertices.size()) continue;
+                                            const glm::dvec3 a(vertices[indices[k]].pos + chunkOrigin);
+                                            const glm::dvec3 b(vertices[indices[k + 1]].pos + chunkOrigin);
+                                            const glm::dvec3 c(vertices[indices[k + 2]].pos + chunkOrigin);
+                                            const glm::dvec3 e1 = b - a;
+                                            const glm::dvec3 e2 = c - a;
+                                            const glm::dvec3 p = glm::cross(direction, e2);
+                                            const double det = glm::dot(e1, p);
+                                            if (std::abs(det) < 1e-12) continue;
+                                            const double invDet = 1.0 / det;
+                                            const glm::dvec3 tvec = -a;
+                                            const double u = glm::dot(tvec, p) * invDet;
+                                            if (u < -baryTolerance || u > 1.0 + baryTolerance) continue;
+                                            const glm::dvec3 q = glm::cross(tvec, e1);
+                                            const double v = glm::dot(direction, q) * invDet;
+                                            if (v < -baryTolerance || u + v > 1.0 + baryTolerance) continue;
+                                            const double t = glm::dot(e2, q) * invDet;
+                                            if (t > 0.0 && t > bestT) bestT = t;
+                                        }
+                                    }
+                                    if (bestT > 0.0) {
+                                        groveTerrainPlacements.placements[i].position =
+                                            frame.ToWorld(direction * bestT);
+                                        supported = true;
+                                    }
+                                }
+                            }
+                            if (supported) {
+                                ++groveTerrainPlacements.projected;
+                            } else {
+                                groveTerrainPlacements.drawable[i] = 0;
+                                ++groveTerrainPlacements.deferred;
+                            }
+                        }
+                    } else {
+                        groveTerrainPlacements.deferred = static_cast<uint32_t>(canonicalPlacements.size());
+                    }
+                    groveTerrainPlacements.overrides.resize(canonicalPlacements.size());
+                }
+
+                for (std::size_t i = 0; i < canonicalPlacements.size(); ++i) {
+                    auto& override = groveTerrainPlacements.overrides[i];
+                    override.position = groveTerrainPlacements.placements[i].position;
+                    override.drawable = groveTerrainPlacements.drawable[i] != 0;
+                    if (boundsValid) {
+                        const glm::dvec3 delta = override.position - canonicalPlacements[i].position;
+                        override.bounds.min = canonicalBounds[i].min + delta;
+                        override.bounds.max = canonicalBounds[i].max + delta;
+                    } else {
+                        override.bounds = {};
+                    }
+                    if (!override.drawable && groveResident.Ready())
+                        groveResident.RetirePlacement(static_cast<uint32_t>(i), canonicalPlacements[i].id);
+                }
+                groveStats.planetTerrainProjected = groveTerrainPlacements.projected;
+                groveStats.planetTerrainDeferred = groveTerrainPlacements.deferred;
+            }
+        }
+
         // ---------------------------------------------------------
         // RENDER COMMANDS
         // ---------------------------------------------------------
@@ -6396,15 +6559,16 @@ namespace Crescendo {
                     materialUse += static_cast<int>(gpu->materials.size());
                 }
                 if (materialUse > static_cast<int>(MAX_ENTITIES)) eligible = false;
-                const auto& placements = vegetation.Placements();
-                const auto& bounds = vegetation.PlacementBounds();
-                if (eligible && bounds.size() != placements.size()) eligible = false;
+                const auto& placements = groveTerrainPlacements.placements;
+                const auto& renderOverrides = groveTerrainPlacements.overrides;
+                if (eligible && renderOverrides.size() != placements.size()) eligible = false;
                 const uint32_t residentRegionLimit =
                     vegetation.settings.gpuResident.maxResidentInstancesPerRegion;
                 std::vector<bool> regionRejected(placements.size(), false);
                 if (eligible && !placements.empty() && residentRegionLimit > 0) {
                     std::map<uint64_t, std::vector<std::pair<double, uint32_t>>> byRegion;
                     for (std::size_t i = 0; i < placements.size(); ++i) {
+                        if (!renderOverrides[i].drawable) continue;
                         const auto& placement = placements[i];
                         if (placement.regionId == 0) continue;
                         const std::size_t speciesIndex = vegetation.FindSpeciesIndex(placement.species);
@@ -6412,7 +6576,7 @@ namespace Crescendo {
                         const auto* gpu = groveSpeciesGPU[speciesIndex];
                         if (!gpu || placement.variant >= gpu->variants.size()) continue;
                         if (gpu->variants[placement.variant].lods.empty()) continue;
-                        const glm::dvec3 center = (bounds[i].min + bounds[i].max) * 0.5;
+                        const glm::dvec3 center = (renderOverrides[i].bounds.min + renderOverrides[i].bounds.max) * 0.5;
                         byRegion[placement.regionId].push_back(
                             {glm::length(center - cameraWorldPos), static_cast<uint32_t>(i)});
                     }
@@ -6431,7 +6595,7 @@ namespace Crescendo {
                 }
                 if (eligible && !placements.empty()) {
                     for (std::size_t i = 0; i < placements.size(); ++i) {
-                        if (regionRejected[i]) continue;
+                        if (regionRejected[i] || !renderOverrides[i].drawable) continue;
                         const auto& placement = placements[i];
                         const std::size_t speciesIndex = vegetation.FindSpeciesIndex(placement.species);
                         if (speciesIndex >= speciesList.size()) continue;
@@ -6443,7 +6607,7 @@ namespace Crescendo {
                         info.placementIndex = static_cast<uint32_t>(i);
                         info.species = static_cast<uint32_t>(speciesIndex);
                         info.variant = placement.variant;
-                        info.metadata.bounds = bounds[i];
+                        info.metadata.bounds = renderOverrides[i].bounds;
                         info.metadata.species = info.species;
                         info.metadata.variant = info.variant;
                         info.metadata.lodCount = lodCount;
@@ -6515,7 +6679,12 @@ namespace Crescendo {
 
             Grove::Selection selection;
             if (!gpuDrivenActive) {
-                selection = vegetation.Select(view, cull, &groveCullState);
+                if (groveTerrainPlacements.overrides.size() == vegetation.Placements().size()) {
+                    selection = vegetation.Select(view, cull, &groveCullState,
+                        groveTerrainPlacements.overrides);
+                } else {
+                    selection = vegetation.Select(view, cull, &groveCullState);
+                }
             }
             groveStats.lastSelectionMs =
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - groveSelectionStart).count();
@@ -6527,7 +6696,7 @@ namespace Crescendo {
                 static_cast<uint32_t>(gpuDrivenPlacements.size()) : 0;
             groveStats.gpuDrivenBatches = gpuDrivenActive ? gpuDrivenBatchCount : 0;
             if (gpuDrivenActive) {
-                groveStats.culling.placements = static_cast<uint32_t>(vegetation.Placements().size());
+                groveStats.culling.placements = static_cast<uint32_t>(groveTerrainPlacements.placements.size());
                 groveStats.culling.candidates = static_cast<uint32_t>(gpuDrivenPlacements.size());
                 groveStats.culling.regionBudgetDroppedResident = gpuDrivenRegionBudgetDrops;
             } else {
@@ -6691,7 +6860,7 @@ namespace Crescendo {
                     frameResources.groveShadowInstanceBuffersMapped[currentFrame]);
                 uint32_t visibleOutputCursor = 0;
                 uint32_t shadowOutputCursor = 0;
-                const auto& placements = vegetation.Placements();
+                const auto& placements = groveTerrainPlacements.placements;
                 const auto placementPhase = [](const Grove::Placement& placement) {
                     uint32_t hash = 2166136261u;
                     for (const unsigned char ch : placement.id) {
@@ -6821,6 +6990,7 @@ namespace Crescendo {
                 auto* impostorGPU = static_cast<GroveImpostorGPUInstance*>(
                     frameResources.groveImpostorInstanceBuffersMapped[currentFrame]);
                 uint32_t impostorCursor = 0;
+                const auto& resolvedPlacements = groveTerrainPlacements.placements;
                 for (std::size_t i = 0; i < impostorPlacements.size(); ++i) {
                     if (impostorPlacements[i].empty() || impostorMaterialBase[i] == std::numeric_limits<uint32_t>::max()) continue;
                     auto* gpu = groveSpeciesGPU[i];
@@ -6828,8 +6998,8 @@ namespace Crescendo {
                     const auto& metadata = *gpu->impostor;
                     const uint32_t first = impostorCursor;
                     for (const uint32_t index : impostorPlacements[i]) {
-                        if (index >= vegetation.Placements().size() || impostorCursor >= MAX_GROVE_INSTANCES) continue;
-                        const auto& placement = vegetation.Placements()[index];
+                        if (index >= resolvedPlacements.size() || impostorCursor >= MAX_GROVE_INSTANCES) continue;
+                        const auto& placement = resolvedPlacements[index];
                         const glm::dmat4 local = Grove::PlacementModelMatrix(placement, cameraWorldPos);
                         impostorGPU[impostorCursor++] = {
                             glm::mat4(local),

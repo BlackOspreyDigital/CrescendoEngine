@@ -330,6 +330,16 @@ void GroveResidentStorage::SyncPlacements(const std::vector<Grove::Placement>& p
     for (uint32_t slot : toRetire) RetireSlot(slot);
 }
 
+void GroveResidentStorage::RetirePlacement(uint32_t placementIndex, const std::string& key) {
+    if (placementIndex < placementSlots_.size()) {
+        const uint32_t slot = placementSlots_[placementIndex];
+        if (slot != UINT32_MAX) RetireSlot(slot);
+        placementSlots_[placementIndex] = UINT32_MAX;
+    }
+    const auto found = keyToSlot_.find(key);
+    if (found != keyToSlot_.end()) RetireSlot(found->second);
+}
+
 uint64_t GroveResidentStorage::SignatureOf(const Grove::Placement& placement, float windStiffness) {
     uint64_t hash = 14695981039346656037ULL;
     HashBytes(hash, &placement.position, sizeof(placement.position));
