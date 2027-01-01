@@ -450,8 +450,8 @@ namespace Crescendo {
                 const bool hasMaterial = material != item.end() && material->is_object();
                 if (!hasMaterial || !material->contains("Albedo"))
                     ent->albedoColor = m_Scene->environment.skyColor;
-                const auto volume = hasMaterial ? material->find("Volume") : item.end();
-                if (!hasMaterial || volume == material->end() || !volume->is_object() ||
+                const auto volume = item.find("Volume");
+                if (volume == item.end() || !volume->is_object() ||
                     !volume->contains("AttColor"))
                     ent->attenuationColor = m_Scene->environment.groundColor;
             }

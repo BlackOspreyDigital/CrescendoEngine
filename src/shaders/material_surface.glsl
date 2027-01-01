@@ -8,6 +8,9 @@
 #else
 #include "cloud_lighting.glsl"
 #endif
+#ifndef MATERIAL_STUDIO
+#include "planet_atmosphere.glsl"
+#endif
 
 #ifdef MATERIAL_OPAQUE_SCENE
 const bool translucent = false;
@@ -441,16 +444,41 @@ float analyticPlanetShadow(vec3 fragWorldPos, vec3 planetCenter, float planetRad
 layout(binding = 7) uniform samplerCube reflectionCubemap;
 
 vec3 sampleProceduralEnvironment(vec3 direction, vec3 position, float roughness, float skyBlur, vec3 up) {
-    vec3 sky = mix(global.groundColor.rgb, global.skyColor.rgb, smoothstep(-0.2, 0.4, dot(direction, up)));
+    vec3 sky = proceduralSkyBaseColor(direction, up);
     float sunDot = max(dot(direction, normalize(-global.sunDirection.xyz)), 0.0);
     sky += global.sunColor.rgb * global.sunDirection.w * pow(sunDot, 256.0);
-    vec3 mean = (global.skyColor.rgb + global.groundColor.rgb) * 0.5;
+    vec3 mean = 0.5 * (proceduralSkyBaseColor(up, up) + proceduralSkyBaseColor(-up, up));
     sky = mix(sky, mean, skyBlur);
 #ifdef MATERIAL_AUXILIARY
+    sky = applyPlanetAtmosphereToSky(sky, position, direction, up);
     return sky;
 #else
-    return cloudReflection(sky, position, direction, roughness, sunDot);
+    sky = cloudReflection(sky, position, direction, roughness, sunDot);
+    return applyPlanetAtmosphereToSky(sky, position, direction, up);
 #endif
+}
+
+vec3 samplePlanetAtmosphereAmbient(vec3 origin, vec3 normal, vec3 up) {
+    vec3 reference = abs(normal.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    vec3 tangent = normalize(cross(reference, normal));
+    vec3 bitangent = cross(normal, tangent);
+    const int sampleCount = 6;
+    const float goldenAngle = 2.399963229728653;
+    vec3 sum = vec3(0.0);
+    for (int i = 0; i < sampleCount; ++i) {
+        // Cosine-weighted hemisphere quadrature: the average sky radiance is
+        // the diffuse irradiance already divided by PI.
+        float u = (float(i) + 0.5) / float(sampleCount);
+        float radius = sqrt(u);
+        float angle = float(i) * goldenAngle;
+        vec3 direction = normalize(
+            tangent * (radius * cos(angle)) +
+            bitangent * (radius * sin(angle)) +
+            normal * sqrt(max(1.0 - u, 0.0)));
+        vec3 radiance = proceduralSkyBaseColor(direction, up);
+        sum += applyPlanetAtmosphereToSky(radiance, origin, direction, up);
+    }
+    return sum / float(sampleCount);
 }
 #endif
 
@@ -952,6 +980,9 @@ void main() {
     vec4 localAmbient = vec4(mix(studioGround, studioSky, skyWeight), 1.0);
 #else
     vec3 skyAmbient = mix(global.groundColor.rgb, global.skyColor.rgb, skyWeight);
+    if (planetLighting && int(global.params.y) == 1 && planetAtmosphereActive()) {
+        skyAmbient = samplePlanetAtmosphereAmbient(fragPos, s.N, lightingUp);
+    }
     LocalAmbient probe = sampleLocalAmbient(fragPos, skyAmbient);
     vec4 localAmbient = probe.value;
 #endif
@@ -966,9 +997,8 @@ void main() {
 #ifdef MATERIAL_OPAQUE_SCENE
     uint debugView = global.lightingDiagnostics.x;
     vec3 rectangleDebug = vec3(0.0);
-    float planetAmbientVisibility = planetVisibility;
 #endif
-    vec3 diffuseAmbient = evaluateDiffuseAmbient(localAmbient.rgb, s, ao, ambient) * planetVisibility;
+    vec3 diffuseAmbient = evaluateDiffuseAmbient(localAmbient.rgb, s, ao, ambient);
     vec3 R = reflect(-s.V, s.N);
 #ifdef MATERIAL_STUDIO
     const vec3 key = normalize(vec3(-0.65, -0.7, 1.0));
@@ -1107,7 +1137,7 @@ void main() {
             case DEBUG_GLOBAL_DIFFUSE: {
                 vec3 globalIrradiance = (1.0 - probe.weight) * skyAmbient;
                 vec3 irradiance = debugView == DEBUG_PROBE_DIFFUSE ? localAmbient.rgb - globalIrradiance : globalIrradiance;
-                color = evaluateDiffuseAmbient(irradiance, s, ao, ambient) * planetAmbientVisibility * (1.0 - coatF);
+                color = evaluateDiffuseAmbient(irradiance, s, ao, ambient) * (1.0 - coatF);
                 break;
             }
             case DEBUG_PROBE_SPECULAR_ADDED:
