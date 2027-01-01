@@ -68,6 +68,8 @@ namespace Crescendo::Voxel {
         uint64_t biomeAssetHash = 0;
         // Asset identifier parsed from or created for the bound asset (runtime-only).
         std::string biomeAssetId;
+        // Runtime-only direction sampled by the inspector biome preview.
+        glm::vec3 biomePreviewDirection{0.3f, -0.5f, 0.8f};
 
         // Planet-owned surface chunk streaming settings and runtime selection state.
         // cameraLocalPosition is filled by the renderer each frame and is not serialized.

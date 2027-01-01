@@ -4,6 +4,7 @@
 #include <crescendo/Camera.hpp>
 #include <crescendo/PhysicsServer.hpp>
 #include <crescendo/PlanetCamera.hpp>
+#include <crescendo/PlanetBiome.hpp>
 #include <crescendo/components/PointLightComponent.hpp>
 #include <crescendo/components/TransformComponent.hpp>
 #include "modules/voxel/VoxelPlanetComponent.hpp"
@@ -300,6 +301,31 @@ namespace {
             biome.highlandAltitudeEnd = std::max(biome.highlandAltitudeEnd,
                                                  biome.highlandAltitudeStart + 0.01f);
             biome.highlandAltitudeEnd = std::min(2.0f, biome.highlandAltitudeEnd);
+        }
+        ImGui::SeparatorText("Biome Sample Preview");
+        if (ImGui::DragFloat3("Preview Direction", &planet.biomePreviewDirection.x, 0.05f,
+                              -1.0f, 1.0f, "%.2f")) {
+            if (glm::length(planet.biomePreviewDirection) <= 1e-6f)
+                planet.biomePreviewDirection = {0.0f, 0.0f, 1.0f};
+            planet.biomePreviewDirection = glm::normalize(planet.biomePreviewDirection);
+        }
+        const PlanetReferenceFrame previewFrame = planet.ReferenceFrame();
+        glm::dvec3 previewDirection = glm::dvec3(planet.biomePreviewDirection);
+        if (glm::length(previewDirection) <= 1e-6)
+            previewDirection = {0.0, 0.0, 1.0};
+        previewDirection = glm::normalize(previewDirection);
+        const PlanetBiomeSample preview = SamplePlanetBiome(
+            planet.settings, previewFrame,
+            previewFrame.ToWorld(previewDirection * std::max<double>(planet.settings.radius, 1.0)));
+        if (preview.valid) {
+            const char* dominant = preview.dominant == PlanetBiomeKind::Rock ? "Rock" :
+                (preview.dominant == PlanetBiomeKind::Highland ? "Highland" : "Lowland");
+            ImGui::TextDisabled("Weights: lowland %.2f | rock %.2f | highland %.2f",
+                preview.lowlandWeight, preview.rockWeight, preview.highlandWeight);
+            ImGui::TextDisabled("Climate: temperature %.2f | moisture %.2f | dominant %s",
+                preview.temperature, preview.moisture, dominant);
+        } else {
+            ImGui::TextDisabled("Biome preview sample is invalid.");
         }
         // Keep this final widget order stable for headless inspector interaction tests.
         ImGui::SliderFloat("Highland Noise Influence", &biome.highlandNoiseInfluence, 0.0f, 1.0f,

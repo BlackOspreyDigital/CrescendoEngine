@@ -508,6 +508,13 @@ int main(int argc, char* argv[]) {
     if (!installedBiomeSampler.Sample(installedPlanetQuery, installedBiomeSample) ||
         !installedBiomeSample.valid || installedBiomeSample.layerCount != 3 ||
         std::abs(installedBiomeSample.TotalWeight() - 1.0f) > 1e-4f) return 20;
+    const auto installedBiomeClimateProbe = Crescendo::SamplePlanetBiome(
+        installedPlanetProbe, {}, installedPlanetQuery.position);
+    if (!installedBiomeClimateProbe.valid ||
+        installedBiomeClimateProbe.temperature < 0.0f ||
+        installedBiomeClimateProbe.temperature > 1.0f ||
+        installedBiomeClimateProbe.moisture < 0.0f ||
+        installedBiomeClimateProbe.moisture > 1.0f) return 34;
     Crescendo::PlanetChunkKey installedGroveCell;
     if (!Crescendo::PlanetGroveCellForWorld(installedPlanetProbe, {}, 256.0,
             {50000.0, 0.0, 0.0}, installedGroveCell) ||

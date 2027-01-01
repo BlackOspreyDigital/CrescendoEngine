@@ -54,6 +54,20 @@ void CheckBiomeWeightsAndDeterminism() {
             "planet biome altitude is outside range");
     Require(biome.slope >= 0.0f && biome.slope <= 1.0f,
             "planet biome slope is outside range");
+    Require(std::isfinite(biome.temperature) && biome.temperature >= 0.0f &&
+            biome.temperature <= 1.0f,
+            "planet biome temperature is outside normalized range");
+    Require(std::isfinite(biome.moisture) && biome.moisture >= 0.0f &&
+            biome.moisture <= 1.0f,
+            "planet biome moisture is outside normalized range");
+    const glm::dvec3 equatorPoint = frame.ToWorld(
+        glm::normalize(glm::dvec3(1.0, 0.0, 0.0)) * static_cast<double>(definition.radius));
+    const glm::dvec3 polePoint = frame.ToWorld(
+        glm::normalize(glm::dvec3(0.0, 0.0, 1.0)) * static_cast<double>(definition.radius));
+    const PlanetBiomeSample equator = SamplePlanetBiome(definition, frame, equatorPoint);
+    const PlanetBiomeSample pole = SamplePlanetBiome(definition, frame, polePoint);
+    Require(equator.valid && pole.valid && equator.temperature > pole.temperature + 0.2f,
+            "planet biome temperature gradient does not follow latitude");
     Require(glm::length(biome.normal) > 0.99f && glm::length(biome.normal) < 1.01f,
             "planet biome normal is not normalized");
     Require(glm::length(biome.up) > 0.99f && glm::length(biome.up) < 1.01f,
@@ -70,6 +84,8 @@ void CheckBiomeWeightsAndDeterminism() {
     Require(repeat.valid && repeat.lowlandWeight == biome.lowlandWeight &&
             repeat.rockWeight == biome.rockWeight &&
             repeat.highlandWeight == biome.highlandWeight &&
+            repeat.temperature == biome.temperature &&
+            repeat.moisture == biome.moisture &&
             repeat.dominant == biome.dominant, "planet biome sampling is not deterministic");
 
     SurfaceQuery query;

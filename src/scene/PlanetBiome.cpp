@@ -291,6 +291,11 @@ namespace Crescendo {
             out.lowlandWeight = 1.0f;
         }
 
+        const float latitude = 1.0f - std::clamp(
+            static_cast<float>(std::abs(localDirection.z)), 0.0f, 1.0f);
+        const float altitudeClimate = std::clamp(altitude, 0.0f, 1.0f);
+        const float moistureNoise = (broad - 0.5f) * 0.25f + (mid - 0.5f) * 0.15f;
+
         out.valid = true;
         out.position = worldSurface;
         out.normal = glm::vec3(worldNormal);
@@ -298,6 +303,10 @@ namespace Crescendo {
         out.revision = revision != 0 ? revision : PlanetSurfaceRevision(definition, frame);
         out.altitude = altitude;
         out.slope = slope;
+        out.temperature = std::clamp(0.12f + 0.78f * latitude - altitudeClimate * 0.42f,
+            0.0f, 1.0f);
+        out.moisture = std::clamp(0.18f + 0.48f * out.lowlandWeight + 0.14f * latitude -
+            0.22f * out.rockWeight + moistureNoise, 0.0f, 1.0f);
         if (out.rockWeight >= out.lowlandWeight && out.rockWeight >= out.highlandWeight)
             out.dominant = PlanetBiomeKind::Rock;
         else if (out.highlandWeight >= out.lowlandWeight)

@@ -65,6 +65,9 @@ namespace Crescendo {
         float highlandWeight = 0.0f;
         float altitude = 0.0f; // normalized terrain altitude
         float slope = 0.0f;    // 0 flat .. 1 steep, radial-frame slope
+        // Deterministic normalized climate drivers in [0, 1].
+        float temperature = 0.0f;
+        float moisture = 0.0f;
         PlanetBiomeKind dominant = PlanetBiomeKind::Lowland;
     };
 
