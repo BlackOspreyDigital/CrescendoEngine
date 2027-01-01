@@ -30,7 +30,8 @@ namespace Crescendo {
 
     struct PlanetScatterRuntime {
         PlanetGroveScatterCoordinator coordinator;
-        std::map<PlanetId, std::string> signatures;
+        std::map<PlanetId, std::string> baseSignatures;
+        std::map<PlanetId, std::map<std::string, std::string>> layerSignatures;
         std::map<PlanetId, std::map<std::string, std::string>> errors;
     };
 
@@ -112,16 +113,35 @@ namespace Crescendo {
             }
         }
 
+        std::string PlanetScatterBaseSignature(const Voxel::VoxelPlanetComponent& planet,
+                                               CBaseEntity& entity) {
+            Voxel::VoxelPlanetComponent base;
+            base.settings = planet.settings;
+            return PlanetSceneSerializer::Serialize(
+                base, entity.origin, entity.angles, entity.scale).dump();
+        }
+
+        std::string PlanetScatterLayerSignature(const Voxel::VoxelPlanetComponent& planet,
+                                                const Voxel::PlanetGroveScatterLayer& layer,
+                                                CBaseEntity& entity) {
+            Voxel::VoxelPlanetComponent single;
+            single.settings = planet.settings;
+            single.planetScatterLayers.push_back(layer);
+            return PlanetSceneSerializer::Serialize(
+                single, entity.origin, entity.angles, entity.scale).dump();
+        }
+
         void UpdatePlanetScatterRuntime(Scene& scene, const glm::dvec3& cameraPosition,
                                         std::unique_ptr<PlanetScatterRuntime>& runtime,
                                         IRenderer* renderer) {
             if (!scene.vegetation.settings.enabled) {
                 if (runtime) {
-                    for (const auto& entry : runtime->signatures) {
+                    for (const auto& entry : runtime->baseSignatures) {
                         std::string error;
                         runtime->coordinator.RemovePlanet(entry.first, &scene.vegetation, &error);
                     }
-                    runtime->signatures.clear();
+                    runtime->baseSignatures.clear();
+                    runtime->layerSignatures.clear();
                     runtime->errors.clear();
                 }
                 RefreshPlanetScatterDiagnostics(scene, runtime.get());
@@ -137,26 +157,49 @@ namespace Crescendo {
                 if (!planet) continue;
                 const bool hasEnabledLayer = std::any_of(planet->planetScatterLayers.begin(),
                     planet->planetScatterLayers.end(),
-                    [](const Voxel::PlanetGroveScatterLayer& layer) {
-                        return layer.enabled && !layer.recipe.empty();
-                    });
+                    [](const Voxel::PlanetGroveScatterLayer& layer) { return layer.enabled; });
                 if (!hasEnabledLayer) continue;
                 const PlanetId planetId = planet->settings.id;
                 active.insert(planetId);
-                const std::string signature = PlanetSceneSerializer::Serialize(
-                    *planet, entity->origin, entity->angles, entity->scale).dump();
-                const auto cached = state.signatures.find(planetId);
-                if (cached != state.signatures.end() && cached->second == signature) continue;
-                std::string removeError;
-                if (state.coordinator.HasPlanet(planetId))
-                    state.coordinator.RemovePlanet(planetId, &scene.vegetation, &removeError);
-                state.errors.erase(planetId);
+                const std::string baseSignature =
+                    PlanetScatterBaseSignature(*planet, *entity);
+                bool baseChanged = false;
+                const auto baseCached = state.baseSignatures.find(planetId);
+                if (baseCached == state.baseSignatures.end() ||
+                    baseCached->second != baseSignature) {
+                    baseChanged = true;
+                    std::string removeError;
+                    if (state.coordinator.HasPlanet(planetId))
+                        state.coordinator.RemovePlanet(planetId, &scene.vegetation, &removeError);
+                    state.baseSignatures[planetId] = baseSignature;
+                    state.layerSignatures[planetId].clear();
+                    state.errors.erase(planetId);
+                }
+                auto& trackedLayers = state.layerSignatures[planetId];
+                auto& planetErrors = state.errors[planetId];
+                planetErrors.clear();
                 const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(*entity);
+                std::set<std::string> desiredRecipes;
+                for (const auto& layer : planet->planetScatterLayers) {
+                    if (layer.enabled && !layer.recipe.empty())
+                        desiredRecipes.insert(layer.recipe);
+                }
+                for (auto it = trackedLayers.begin(); it != trackedLayers.end();) {
+                    if (desiredRecipes.find(it->first) == desiredRecipes.end()) {
+                        if (state.coordinator.HasPlanetLayer(planetId, it->first))
+                            state.coordinator.RemovePlanetLayer(
+                                planetId, it->first, &scene.vegetation);
+                        it = trackedLayers.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                bool layersChanged = baseChanged;
                 bool terrainGated = false;
                 for (const auto& layer : planet->planetScatterLayers) {
                     if (!layer.enabled) continue;
                     if (layer.recipe.empty()) {
-                        state.errors[planetId][""] = "scatter recipe must not be empty";
+                        planetErrors[""] = "scatter recipe must not be empty";
                         continue;
                     }
                     const auto recipeIt = std::find_if(recipes.begin(), recipes.end(),
@@ -164,42 +207,55 @@ namespace Crescendo {
                             return recipe.id == layer.recipe;
                         });
                     if (recipeIt == recipes.end()) {
-                        state.errors[planetId][layer.recipe] =
-                            "scatter recipe not found: " + layer.recipe;
+                        planetErrors[layer.recipe] = "scatter recipe not found: " + layer.recipe;
+                        const auto trackedIt = trackedLayers.find(layer.recipe);
+                        if (trackedIt != trackedLayers.end()) {
+                            if (state.coordinator.HasPlanetLayer(planetId, layer.recipe))
+                                state.coordinator.RemovePlanetLayer(
+                                    planetId, layer.recipe, &scene.vegetation);
+                            trackedLayers.erase(trackedIt);
+                        }
                         continue;
                     }
-                    std::string error;
-                    if (!state.coordinator.AddPlanetLayer(planet->settings, frame, *recipeIt, 1,
-                                                          layer.streaming, &error)) {
-                        if (!error.empty())
-                            std::cerr << "[PlanetGrove] Planet " << planetId << " recipe '"
-                                      << layer.recipe << "' scatter setup failed: " << error << '\n';
-                        state.errors[planetId][layer.recipe] = error;
-                        continue;
+                    const std::string layerSignature =
+                        PlanetScatterLayerSignature(*planet, layer, *entity);
+                    const auto trackedIt = trackedLayers.find(layer.recipe);
+                    const bool layerChanged = trackedIt == trackedLayers.end() ||
+                        trackedIt->second != layerSignature;
+                    if (layerChanged) {
+                        std::string error;
+                        if (!state.coordinator.AddPlanetLayer(planet->settings, frame, *recipeIt, 1,
+                                                              layer.streaming, &error)) {
+                            if (!error.empty())
+                                std::cerr << "[PlanetGrove] Planet " << planetId << " recipe '"
+                                          << layer.recipe << "' scatter setup failed: " << error << '\n';
+                            planetErrors[layer.recipe] = error;
+                            continue;
+                        }
+                        trackedLayers[layer.recipe] = layerSignature;
+                        layersChanged = true;
                     }
                     terrainGated = terrainGated || layer.streaming.requireResidentTerrain;
                 }
-                state.signatures[planetId] = signature;
-                if (renderer && terrainGated && state.coordinator.HasPlanet(planetId)) {
+                if (planetErrors.empty()) state.errors.erase(planetId);
+                if (renderer && layersChanged && terrainGated &&
+                    state.coordinator.HasPlanet(planetId)) {
                     std::vector<PlanetChunkKey> terrainKeys;
                     uint64_t terrainRevision = 0;
                     if (renderer->GetPlanetChunkResidencySnapshot(planetId, terrainKeys, terrainRevision))
                         state.coordinator.ReplaceTerrainResidency(planetId, terrainKeys, terrainRevision);
                 }
             }
-            for (auto it = state.signatures.begin(); it != state.signatures.end();) {
+            for (auto it = state.baseSignatures.begin(); it != state.baseSignatures.end();) {
                 if (active.find(it->first) == active.end()) {
                     std::string error;
                     state.coordinator.RemovePlanet(it->first, &scene.vegetation, &error);
+                    state.layerSignatures.erase(it->first);
                     state.errors.erase(it->first);
-                    it = state.signatures.erase(it);
+                    it = state.baseSignatures.erase(it);
                 } else {
                     ++it;
                 }
-            }
-            for (auto it = state.errors.begin(); it != state.errors.end();) {
-                if (active.find(it->first) == active.end()) it = state.errors.erase(it);
-                else ++it;
             }
             if (state.coordinator.PlanetLayerCount() != 0) {
                 std::string error;

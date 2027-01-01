@@ -951,6 +951,25 @@ void CheckPlanetGroveCoordinator() {
             layeredCoordinator.PlanetCount() == 0 &&
             vegetation.ProviderPlacementCount(understoryProvider) == 0,
             "coordinator removed planet still owned a layer provider");
+
+    PlanetGroveScatterCoordinator replaceCoordinator;
+    Require(replaceCoordinator.AddPlanetLayer(planetA, frame, recipe, 1, settings, &error) &&
+            replaceCoordinator.AddPlanetLayer(planetA, frame, shrubRecipe, 1, settings, &error),
+            "replace coordinator could not add layers: " + error);
+    const PlanetGroveScatterStreamer* preservedOak =
+        replaceCoordinator.FindPlanetLayer(planetA.id, recipe.id);
+    const PlanetGroveScatterStreamer* replacedShrub =
+        replaceCoordinator.FindPlanetLayer(planetA.id, shrubRecipe.id);
+    Grove::ScatterRecipe revisedShrub = shrubRecipe;
+    revisedShrub.seed += 99;
+    Require(preservedOak && replacedShrub &&
+            replaceCoordinator.AddPlanetLayer(planetA, frame, revisedShrub, 1, settings, &error),
+            "coordinator could not replace one scatter layer: " + error);
+    Require(replaceCoordinator.FindPlanetLayer(planetA.id, recipe.id) == preservedOak &&
+            replaceCoordinator.FindPlanetLayer(planetA.id, shrubRecipe.id) != replacedShrub &&
+            replaceCoordinator.PlanetLayerCount() == 2,
+            "replacing one scatter layer churned a sibling layer");
+    replaceCoordinator.Shutdown();
 }
 
 } // namespace

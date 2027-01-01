@@ -1629,6 +1629,13 @@ int main() {
                    scatterPlanet->planetScatterLayers[0].providerPlacements > 0 &&
                    scatterPlanet->planetScatterLayers[1].providerPlacements > 0,
                    "Engine orchestrates multiple scatter recipe layers per planet");
+            scatterPlanet->planetScatterLayers[1].streaming.maxResidentCells = 3;
+            engine.Update();
+            expect(engine.scene.vegetation.ProviderPlacementCount(providerId) > 0 &&
+                   engine.scene.vegetation.ProviderPlacementCount(understoryProvider) > 0 &&
+                   scatterPlanet->planetScatterLayers[0].active &&
+                   scatterPlanet->planetScatterLayers[1].active,
+                   "Engine incrementally reconciles edited scatter layer settings");
             scatterPlanet->planetScatterLayers.pop_back();
             engine.Update();
             expect(engine.scene.vegetation.ProviderPlacementCount(understoryProvider) == 0 &&
