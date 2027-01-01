@@ -1493,12 +1493,14 @@ int main() {
         auto* scatterPlanet = scatterEntity->AddComponent<Voxel::VoxelPlanetComponent>();
         scatterPlanet->settings.radius = 25000.0f;
         scatterPlanet->settings.seed = 12345;
-        scatterPlanet->planetScatterEnabled = true;
-        scatterPlanet->planetScatterRecipe = "engine_planet_scatter";
-        scatterPlanet->planetScatterStreaming.loadRadius = 420.0;
-        scatterPlanet->planetScatterStreaming.unloadRadius = 520.0;
-        scatterPlanet->planetScatterStreaming.maxResidentCells = 4;
-        scatterPlanet->planetScatterStreaming.maxResidentInstances = 256;
+        Voxel::PlanetGroveScatterLayer scatterLayer;
+        scatterLayer.enabled = true;
+        scatterLayer.recipe = "engine_planet_scatter";
+        scatterLayer.streaming.loadRadius = 420.0;
+        scatterLayer.streaming.unloadRadius = 520.0;
+        scatterLayer.streaming.maxResidentCells = 4;
+        scatterLayer.streaming.maxResidentInstances = 256;
+        scatterPlanet->planetScatterLayers.push_back(scatterLayer);
         const glm::dvec3 cameraPos = renderer->GetMainCamera()->GetPositionDouble();
         scatterEntity->origin = cameraPos - glm::dvec3(
             static_cast<double>(scatterPlanet->settings.radius) + 200.0, 0.0, 0.0);
@@ -1556,7 +1558,7 @@ int main() {
             expect(engine.scene.vegetation.Revision() == vegetationRevision,
                    "Engine planet scatter sync is stable across unchanged frames");
 
-            scatterPlanet->planetScatterStreaming.requireResidentTerrain = true;
+            scatterPlanet->planetScatterLayers[0].streaming.requireResidentTerrain = true;
             engine.Update();
             expect(engine.scene.vegetation.ProviderPlacementCount(providerId) == 0 &&
                    scatterPlanet->planetScatterActive &&
@@ -1592,14 +1594,46 @@ int main() {
             expect(releasedCollisionStats.collisionChunks == 0,
                    "Engine releases planet chunk colliders when collision is disabled");
 
-            scatterPlanet->planetScatterRecipe = "missing_engine_recipe";
+            scatterPlanet->planetScatterLayers[0].recipe = "missing_engine_recipe";
             engine.Update();
             expect(!scatterPlanet->planetScatterActive &&
                    scatterPlanet->planetScatterError.find("missing_engine_recipe") != std::string::npos &&
                    engine.scene.vegetation.ProviderPlacementCount(providerId) == 0,
                    "Engine reports missing planet scatter recipes in diagnostics");
-            scatterPlanet->planetScatterRecipe = recipe.id;
+            scatterPlanet->planetScatterLayers[0].recipe = recipe.id;
+            scatterPlanet->planetScatterLayers[0].streaming.requireResidentTerrain = false;
             engine.Update();
+
+            Grove::ScatterRecipe understoryRecipe = recipe;
+            understoryRecipe.id = "engine_planet_understory";
+            understoryRecipe.seed = 777;
+            understoryRecipe.densityPerHectare = 20.0;
+            expect(engine.scene.vegetation.AddScatterRecipe(understoryRecipe, &scatterError),
+                   "Engine multi-layer scatter test added understory recipe: " + scatterError);
+            Voxel::PlanetGroveScatterLayer understoryLayer;
+            understoryLayer.enabled = true;
+            understoryLayer.recipe = understoryRecipe.id;
+            understoryLayer.streaming.loadRadius = 420.0;
+            understoryLayer.streaming.unloadRadius = 520.0;
+            understoryLayer.streaming.maxResidentCells = 4;
+            understoryLayer.streaming.maxResidentInstances = 256;
+            scatterPlanet->planetScatterLayers.push_back(understoryLayer);
+            engine.Update();
+            const std::string understoryProvider =
+                PlanetGroveProviderId(scatterPlanet->settings.id, understoryRecipe.id);
+            expect(engine.scene.vegetation.ProviderPlacementCount(providerId) > 0 &&
+                   engine.scene.vegetation.ProviderPlacementCount(understoryProvider) > 0 &&
+                   scatterPlanet->planetScatterLayers.size() == 2 &&
+                   scatterPlanet->planetScatterLayers[0].active &&
+                   scatterPlanet->planetScatterLayers[1].active &&
+                   scatterPlanet->planetScatterLayers[0].providerPlacements > 0 &&
+                   scatterPlanet->planetScatterLayers[1].providerPlacements > 0,
+                   "Engine orchestrates multiple scatter recipe layers per planet");
+            scatterPlanet->planetScatterLayers.pop_back();
+            engine.Update();
+            expect(engine.scene.vegetation.ProviderPlacementCount(understoryProvider) == 0 &&
+                   engine.scene.vegetation.ProviderPlacementCount(providerId) > 0,
+                   "Engine removes stale scatter layer providers after layer removal");
 
             engine.scene.DeleteEntity(scatterEntity->index);
             engine.scene.RefreshCaches();

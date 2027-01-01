@@ -7,6 +7,7 @@
 #include <glm/glm.hpp>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace Crescendo::Voxel {
     inline constexpr uint32_t PlanetComponentSchemaVersion = PlanetSchemaVersion;
@@ -25,6 +26,18 @@ namespace Crescendo::Voxel {
         uint32_t skippedDegenerateTriangles = 0;
         uint32_t normalFallbacks = 0;
         uint32_t nonFiniteNormals = 0;
+    };
+
+    struct PlanetGroveScatterLayer {
+        bool enabled = true;
+        std::string recipe;
+        PlanetGroveScatterStreamingSettings streaming;
+        // Runtime-only per-layer Engine diagnostics. Not serialized.
+        bool active = false;
+        std::string providerId;
+        uint32_t providerPlacements = 0;
+        PlanetGroveScatterStreamingStats stats;
+        std::string error;
     };
 
     class VoxelPlanetComponent : public Component {
@@ -62,13 +75,11 @@ namespace Crescendo::Voxel {
         PlanetChunkSelectionSettings streamingSelection;
         PlanetStreamingSettings streaming;
 
-        // Optional planet-owned Grove scatter orchestration. The recipe id is
-        // resolved against Scene::vegetation.scatterRecipes() at runtime.
-        bool planetScatterEnabled = false;
-        std::string planetScatterRecipe;
-        PlanetGroveScatterStreamingSettings planetScatterStreaming;
+        // Optional planet-owned Grove scatter orchestration layers. Each recipe
+        // id is resolved against Scene::vegetation.scatterRecipes() at runtime.
+        std::vector<PlanetGroveScatterLayer> planetScatterLayers;
 
-        // Runtime-only Engine scatter diagnostics. Not serialized.
+        // Runtime-only Engine scatter diagnostics aggregated across layers.
         bool planetScatterActive = false;
         std::string planetScatterProviderId;
         uint32_t planetScatterProviderPlacements = 0;

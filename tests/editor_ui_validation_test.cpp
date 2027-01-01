@@ -166,23 +166,36 @@ void test_inspector_interaction() {
     planet.biomeAssetPath = "project://assets/biomes/test.json";
     planet.biomeAssetId = "test_biome";
     planet.biomeAssetHash = 123;
-    planet.planetScatterEnabled = true;
-    planet.planetScatterRecipe = "planet_oak_scatter";
     Grove::ScatterRecipe planetScatterRecipe;
     planetScatterRecipe.id = "planet_oak_scatter";
     planetScatterRecipe.species = "oak";
-    const std::vector<Grove::ScatterRecipe> planetScatterRecipes{planetScatterRecipe};
-    planet.planetScatterStreaming.async = true;
-    planet.planetScatterStreaming.requireResidentTerrain = true;
+    Grove::ScatterRecipe pineScatterRecipe;
+    pineScatterRecipe.id = "planet_pine_scatter";
+    pineScatterRecipe.species = "pine";
+    const std::vector<Grove::ScatterRecipe> planetScatterRecipes{
+        planetScatterRecipe, pineScatterRecipe};
+    Voxel::PlanetGroveScatterLayer oakLayer;
+    oakLayer.enabled = true;
+    oakLayer.recipe = "planet_oak_scatter";
+    oakLayer.streaming.async = true;
+    oakLayer.streaming.requireResidentTerrain = true;
+    oakLayer.active = true;
+    oakLayer.providerId = "pg_test";
+    oakLayer.providerPlacements = 128;
+    oakLayer.stats.async = true;
+    oakLayer.stats.residentCells = 4;
+    oakLayer.stats.loadedCells = 4;
+    oakLayer.stats.placements = 128;
+    oakLayer.stats.terrainGating = true;
+    oakLayer.stats.terrainResidentChunks = 6;
+    Voxel::PlanetGroveScatterLayer pineLayer;
+    pineLayer.enabled = false;
+    pineLayer.recipe = "planet_pine_scatter";
+    planet.planetScatterLayers = {oakLayer, pineLayer};
     planet.planetScatterActive = true;
     planet.planetScatterProviderId = "pg_test";
     planet.planetScatterProviderPlacements = 128;
-    planet.planetScatterStats.async = true;
-    planet.planetScatterStats.residentCells = 4;
-    planet.planetScatterStats.loadedCells = 4;
-    planet.planetScatterStats.placements = 128;
-    planet.planetScatterStats.terrainGating = true;
-    planet.planetScatterStats.terrainResidentChunks = 6;
+    planet.planetScatterStats = oakLayer.stats;
     const float originalBiomeNoise = planet.settings.biome.highlandNoiseInfluence;
     auto render_planet_inspector = [&](ImVec2 mouse, bool mouse_down,
                                        ImVec2* out_min, ImVec2* out_max) {
@@ -190,7 +203,7 @@ void test_inspector_interaction() {
         io.MouseDown[0] = mouse_down;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(420.0f, 1400.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(420.0f, 2200.0f), ImGuiCond_Always);
         ImGui::Begin("PlanetInspectorValidation", nullptr,
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse);
         DrawPlanetBiomeAssetInspector(planet);

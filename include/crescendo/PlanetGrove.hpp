@@ -179,8 +179,19 @@ namespace Crescendo {
                        std::size_t variantCount,
                        const PlanetGroveScatterStreamingSettings& settings = {},
                        std::string* error = nullptr);
+        // Adds or replaces one recipe layer on a planet. Multiple recipe layers
+        // may coexist per planet, each owning its deterministic provider id.
+        bool AddPlanetLayer(const PlanetDefinition& definition,
+                            const PlanetReferenceFrame& frame,
+                            const Grove::ScatterRecipe& recipe,
+                            std::size_t variantCount,
+                            const PlanetGroveScatterStreamingSettings& settings = {},
+                            std::string* error = nullptr);
         bool RemovePlanet(PlanetId planetId, Grove::Vegetation* vegetation = nullptr,
                           std::string* error = nullptr);
+        bool RemovePlanetLayer(PlanetId planetId, std::string_view recipeId,
+                               Grove::Vegetation* vegetation = nullptr,
+                               std::string* error = nullptr);
         bool Update(glm::dvec3 cameraWorldPosition, std::string* error = nullptr);
         void ApplyTerrainResidencyEvent(const PlanetChunkResidencyEvent& event);
         void ReplaceTerrainResidency(PlanetId planetId,
@@ -193,17 +204,30 @@ namespace Crescendo {
         bool Pending() const;
         std::size_t PlanetCount() const { return planets_.size(); }
         bool HasPlanet(PlanetId planetId) const;
+        bool HasPlanetLayer(PlanetId planetId, std::string_view recipeId) const;
+        std::size_t PlanetLayerCount() const;
         const PlanetGroveScatterStreamer* FindPlanet(PlanetId planetId) const;
+        const PlanetGroveScatterStreamer* FindPlanetLayer(PlanetId planetId,
+                                                          std::string_view recipeId) const;
         std::string ProviderIdForPlanet(PlanetId planetId) const;
 
     private:
-        struct Entry {
+        struct LayerEntry {
             std::string providerId;
             std::unique_ptr<PlanetGroveScatterStreamer> streamer;
             mutable uint64_t syncedSignature = 0;
             mutable bool synced = false;
         };
-        std::map<PlanetId, Entry> planets_;
+        struct PlanetEntry {
+            std::map<std::string, LayerEntry> layers;
+        };
+        bool InsertPlanetLayer(const PlanetDefinition& definition,
+                               const PlanetReferenceFrame& frame,
+                               const Grove::ScatterRecipe& recipe,
+                               std::size_t variantCount,
+                               const PlanetGroveScatterStreamingSettings& settings,
+                               std::string* error);
+        std::map<PlanetId, PlanetEntry> planets_;
     };
 
 } // namespace Crescendo

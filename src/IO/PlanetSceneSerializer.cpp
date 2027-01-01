@@ -211,44 +211,61 @@ namespace Crescendo::PlanetSceneSerializer {
                     parsed.streamingSelection.maxViewDistance = value;
             }
 
+            const auto readScatterLayer = [&](const Json& object,
+                                               Voxel::PlanetGroveScatterLayer& layer,
+                                               const std::string& path) {
+                if (!object.is_object()) return Fail(&error, path + " must be an object");
+                if (!ReadBool(object, "Enabled", layer.enabled, false, error, path)) return false;
+                if (const auto recipe = object.find("Recipe"); recipe != object.end()) {
+                    if (!recipe->is_string())
+                        return Fail(&error, path + ".Recipe must be a string");
+                    layer.recipe = recipe->get<std::string>();
+                }
+                if (!ReadNumber(object, "LoadRadius", value, false, error, path)) return false;
+                if (object.contains("LoadRadius")) layer.streaming.loadRadius = value;
+                if (!ReadNumber(object, "UnloadRadius", value, false, error, path)) return false;
+                if (object.contains("UnloadRadius")) layer.streaming.unloadRadius = value;
+                int integerValue = 0;
+                if (!ReadInt(object, "MaxResidentCells", integerValue, false, error, path)) return false;
+                if (object.contains("MaxResidentCells"))
+                    layer.streaming.maxResidentCells = integerValue > 0 ?
+                        static_cast<uint32_t>(integerValue) : 1u;
+                if (!ReadInt(object, "MaxResidentInstances", integerValue, false, error, path)) return false;
+                if (object.contains("MaxResidentInstances"))
+                    layer.streaming.maxResidentInstances = integerValue > 0 ?
+                        static_cast<uint32_t>(integerValue) : 1u;
+                if (!ReadBool(object, "Async", layer.streaming.async, false, error, path)) return false;
+                if (!ReadInt(object, "WorkerThreads", integerValue, false, error, path)) return false;
+                if (object.contains("WorkerThreads"))
+                    layer.streaming.workerThreads = std::clamp(integerValue, 1, 4);
+                if (!ReadInt(object, "MaxPendingJobs", integerValue, false, error, path)) return false;
+                if (object.contains("MaxPendingJobs"))
+                    layer.streaming.maxPendingJobs = std::clamp(integerValue, 1, 64);
+                if (!ReadBool(object, "RequireResidentTerrain", layer.streaming.requireResidentTerrain,
+                              false, error, path)) return false;
+                layer.streaming.loadRadius = std::max(0.0, layer.streaming.loadRadius);
+                layer.streaming.unloadRadius = std::max(layer.streaming.loadRadius,
+                    layer.streaming.unloadRadius);
+                return true;
+            };
             if (const auto scatter = data.find("Scatter"); scatter != data.end()) {
                 if (!scatter->is_object()) return Fail(&error, "Planet.Scatter must be an object");
-                if (!ReadBool(*scatter, "Enabled", parsed.planetScatterEnabled, false, error, "Planet.Scatter"))
-                    return false;
-                if (const auto recipe = scatter->find("Recipe"); recipe != scatter->end()) {
-                    if (!recipe->is_string())
-                        return Fail(&error, "Planet.Scatter.Recipe must be a string");
-                    parsed.planetScatterRecipe = recipe->get<std::string>();
+                if (const auto layers = scatter->find("Layers"); layers != scatter->end()) {
+                    if (!layers->is_array())
+                        return Fail(&error, "Planet.Scatter.Layers must be an array");
+                    for (std::size_t i = 0; i < layers->size(); ++i) {
+                        Voxel::PlanetGroveScatterLayer layer;
+                        if (!readScatterLayer(layers->at(i), layer,
+                                "Planet.Scatter.Layers[" + std::to_string(i) + "]"))
+                            return false;
+                        parsed.planetScatterLayers.push_back(std::move(layer));
+                    }
+                } else {
+                    Voxel::PlanetGroveScatterLayer layer;
+                    if (!readScatterLayer(*scatter, layer, "Planet.Scatter")) return false;
+                    if (layer.enabled || !layer.recipe.empty())
+                        parsed.planetScatterLayers.push_back(std::move(layer));
                 }
-                if (!ReadNumber(*scatter, "LoadRadius", value, false, error, "Planet.Scatter")) return false;
-                if (scatter->contains("LoadRadius"))
-                    parsed.planetScatterStreaming.loadRadius = value;
-                if (!ReadNumber(*scatter, "UnloadRadius", value, false, error, "Planet.Scatter")) return false;
-                if (scatter->contains("UnloadRadius"))
-                    parsed.planetScatterStreaming.unloadRadius = value;
-                int integerValue = 0;
-                if (!ReadInt(*scatter, "MaxResidentCells", integerValue, false, error, "Planet.Scatter")) return false;
-                if (scatter->contains("MaxResidentCells"))
-                    parsed.planetScatterStreaming.maxResidentCells = integerValue > 0 ?
-                        static_cast<uint32_t>(integerValue) : 1u;
-                if (!ReadInt(*scatter, "MaxResidentInstances", integerValue, false, error, "Planet.Scatter")) return false;
-                if (scatter->contains("MaxResidentInstances"))
-                    parsed.planetScatterStreaming.maxResidentInstances = integerValue > 0 ?
-                        static_cast<uint32_t>(integerValue) : 1u;
-                if (!ReadBool(*scatter, "Async", parsed.planetScatterStreaming.async, false, error, "Planet.Scatter"))
-                    return false;
-                if (!ReadInt(*scatter, "WorkerThreads", integerValue, false, error, "Planet.Scatter")) return false;
-                if (scatter->contains("WorkerThreads"))
-                    parsed.planetScatterStreaming.workerThreads = std::clamp(integerValue, 1, 4);
-                if (!ReadInt(*scatter, "MaxPendingJobs", integerValue, false, error, "Planet.Scatter")) return false;
-                if (scatter->contains("MaxPendingJobs"))
-                    parsed.planetScatterStreaming.maxPendingJobs = std::clamp(integerValue, 1, 64);
-                if (!ReadBool(*scatter, "RequireResidentTerrain",
-                              parsed.planetScatterStreaming.requireResidentTerrain,
-                              false, error, "Planet.Scatter")) return false;
-                auto& scatterSettings = parsed.planetScatterStreaming;
-                scatterSettings.loadRadius = std::max(0.0, scatterSettings.loadRadius);
-                scatterSettings.unloadRadius = std::max(scatterSettings.loadRadius, scatterSettings.unloadRadius);
             }
 
             if (!ReadNumber(data, "AtmosphereCeiling", value, false, error, "Planet")) return false;
@@ -330,9 +347,7 @@ namespace Crescendo::PlanetSceneSerializer {
             out.streamingHierarchy = parsed.streamingHierarchy;
             out.streamingSelection = parsed.streamingSelection;
             out.streaming = parsed.streaming;
-            out.planetScatterEnabled = parsed.planetScatterEnabled;
-            out.planetScatterRecipe = parsed.planetScatterRecipe;
-            out.planetScatterStreaming = parsed.planetScatterStreaming;
+            out.planetScatterLayers = std::move(parsed.planetScatterLayers);
             error.clear();
             return true;
         }
@@ -393,18 +408,22 @@ namespace Crescendo::PlanetSceneSerializer {
             {"VerticalFovDegrees", component.streamingSelection.verticalFovDegrees},
             {"MaxViewDistance", component.streamingSelection.maxViewDistance}
         };
-        out["Scatter"] = {
-            {"Enabled", component.planetScatterEnabled},
-            {"Recipe", component.planetScatterRecipe},
-            {"LoadRadius", component.planetScatterStreaming.loadRadius},
-            {"UnloadRadius", component.planetScatterStreaming.unloadRadius},
-            {"MaxResidentCells", component.planetScatterStreaming.maxResidentCells},
-            {"MaxResidentInstances", component.planetScatterStreaming.maxResidentInstances},
-            {"Async", component.planetScatterStreaming.async},
-            {"WorkerThreads", component.planetScatterStreaming.workerThreads},
-            {"MaxPendingJobs", component.planetScatterStreaming.maxPendingJobs},
-            {"RequireResidentTerrain", component.planetScatterStreaming.requireResidentTerrain}
-        };
+        nlohmann::json scatterLayers = nlohmann::json::array();
+        for (const auto& layer : component.planetScatterLayers) {
+            scatterLayers.push_back({
+                {"Enabled", layer.enabled},
+                {"Recipe", layer.recipe},
+                {"LoadRadius", layer.streaming.loadRadius},
+                {"UnloadRadius", layer.streaming.unloadRadius},
+                {"MaxResidentCells", layer.streaming.maxResidentCells},
+                {"MaxResidentInstances", layer.streaming.maxResidentInstances},
+                {"Async", layer.streaming.async},
+                {"WorkerThreads", layer.streaming.workerThreads},
+                {"MaxPendingJobs", layer.streaming.maxPendingJobs},
+                {"RequireResidentTerrain", layer.streaming.requireResidentTerrain}
+            });
+        }
+        out["Scatter"] = {{"Layers", std::move(scatterLayers)}};
         out["PreviewResolution"] = component.previewResolution;
         out["AtmosphereCeiling"] = component.atmosphereCeiling;
         out["AtmosphereFloor"] = component.atmosphereFloor;

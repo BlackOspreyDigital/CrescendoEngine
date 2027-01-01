@@ -212,16 +212,26 @@ void CheckSerializationRoundTrip() {
     planet->streamingSelection.viewportHeight = 1080.0f;
     planet->streamingSelection.verticalFovDegrees = 72.0f;
     planet->streamingSelection.maxViewDistance = 250000.0;
-    planet->planetScatterEnabled = true;
-    planet->planetScatterRecipe = "planet_oak_scatter";
-    planet->planetScatterStreaming.loadRadius = 900.0;
-    planet->planetScatterStreaming.unloadRadius = 1200.0;
-    planet->planetScatterStreaming.maxResidentCells = 9;
-    planet->planetScatterStreaming.maxResidentInstances = 777;
-    planet->planetScatterStreaming.async = true;
-    planet->planetScatterStreaming.workerThreads = 2;
-    planet->planetScatterStreaming.maxPendingJobs = 5;
-    planet->planetScatterStreaming.requireResidentTerrain = true;
+    Voxel::PlanetGroveScatterLayer oakLayer;
+    oakLayer.enabled = true;
+    oakLayer.recipe = "planet_oak_scatter";
+    oakLayer.streaming.loadRadius = 900.0;
+    oakLayer.streaming.unloadRadius = 1200.0;
+    oakLayer.streaming.maxResidentCells = 9;
+    oakLayer.streaming.maxResidentInstances = 777;
+    oakLayer.streaming.async = true;
+    oakLayer.streaming.workerThreads = 2;
+    oakLayer.streaming.maxPendingJobs = 5;
+    oakLayer.streaming.requireResidentTerrain = true;
+    planet->planetScatterLayers.push_back(oakLayer);
+    Voxel::PlanetGroveScatterLayer pineLayer;
+    pineLayer.enabled = false;
+    pineLayer.recipe = "planet_pine_scatter";
+    pineLayer.streaming.loadRadius = 640.0;
+    pineLayer.streaming.unloadRadius = 768.0;
+    pineLayer.streaming.maxResidentCells = 4;
+    pineLayer.streaming.maxResidentInstances = 128;
+    planet->planetScatterLayers.push_back(pineLayer);
     planet->settings.maxLOD = 4;
     planet->settings.splitThreshold = 1.5f;
     planet->settings.caveAmplitude = 900.0f;
@@ -300,6 +310,41 @@ void CheckSerializationRoundTrip() {
     legacy["Entities"][0]["Planet"].erase("SurfaceRoughness");
     Require(PlanetSceneSerializer::Validate(legacy["Entities"][0]["Planet"], &validationError),
             "schema v1 planet record became invalid after adding cave fields: " + validationError);
+    nlohmann::json legacySingleScatter = saved;
+    legacySingleScatter["Entities"][0]["Planet"]["SchemaVersion"] = 8;
+    legacySingleScatter["Entities"][0]["Planet"]["Scatter"] = {
+        {"Enabled", true},
+        {"Recipe", "legacy_oak"},
+        {"LoadRadius", 321.0},
+        {"UnloadRadius", 432.0},
+        {"MaxResidentCells", 3},
+        {"MaxResidentInstances", 64},
+        {"Async", false},
+        {"WorkerThreads", 1},
+        {"MaxPendingJobs", 4},
+        {"RequireResidentTerrain", false}
+    };
+    const fs::path legacyScatterPath = project.root / "legacy_scatter_scene.json";
+    {
+        std::ofstream output(legacyScatterPath);
+        output << legacySingleScatter.dump(2);
+    }
+    Scene legacyScatterScene;
+    FakeRenderer legacyScatterRenderer;
+    SceneSerializer legacyScatterReader(&legacyScatterScene, &legacyScatterRenderer);
+    Require(legacyScatterReader.Deserialize(legacyScatterPath.string()) &&
+            legacyScatterScene.planets.size() == 1,
+            "legacy single-scatter planet scene failed deserialization");
+    auto* legacyScatterPlanet =
+        legacyScatterScene.planets[0]->GetComponent<Voxel::VoxelPlanetComponent>();
+    Require(legacyScatterPlanet && legacyScatterPlanet->planetScatterLayers.size() == 1 &&
+            legacyScatterPlanet->planetScatterLayers[0].enabled &&
+            legacyScatterPlanet->planetScatterLayers[0].recipe == "legacy_oak" &&
+            std::abs(legacyScatterPlanet->planetScatterLayers[0].streaming.loadRadius - 321.0) < 1e-6 &&
+            std::abs(legacyScatterPlanet->planetScatterLayers[0].streaming.unloadRadius - 432.0) < 1e-6 &&
+            legacyScatterPlanet->planetScatterLayers[0].streaming.maxResidentCells == 3 &&
+            legacyScatterPlanet->planetScatterLayers[0].streaming.maxResidentInstances == 64,
+            "legacy single-scatter settings did not migrate to a scatter layer");
 
     Scene reloaded;
     FakeRenderer reloadRenderer;
@@ -335,16 +380,22 @@ void CheckSerializationRoundTrip() {
             std::abs(loadedPlanet->streamingSelection.verticalFovDegrees - 72.0f) < 1e-5f &&
             std::abs(loadedPlanet->streamingSelection.maxViewDistance - 250000.0) < 1e-6,
             "planet streaming settings did not round-trip");
-    Require(loadedPlanet->planetScatterEnabled &&
-            loadedPlanet->planetScatterRecipe == "planet_oak_scatter" &&
-            std::abs(loadedPlanet->planetScatterStreaming.loadRadius - 900.0) < 1e-6 &&
-            std::abs(loadedPlanet->planetScatterStreaming.unloadRadius - 1200.0) < 1e-6 &&
-            loadedPlanet->planetScatterStreaming.maxResidentCells == 9 &&
-            loadedPlanet->planetScatterStreaming.maxResidentInstances == 777 &&
-            loadedPlanet->planetScatterStreaming.async &&
-            loadedPlanet->planetScatterStreaming.workerThreads == 2 &&
-            loadedPlanet->planetScatterStreaming.maxPendingJobs == 5 &&
-            loadedPlanet->planetScatterStreaming.requireResidentTerrain,
+    Require(loadedPlanet->planetScatterLayers.size() == 2,
+            "planet scatter layers did not round-trip");
+    const auto& loadedOak = loadedPlanet->planetScatterLayers[0];
+    const auto& loadedPine = loadedPlanet->planetScatterLayers[1];
+    Require(loadedOak.enabled && loadedOak.recipe == "planet_oak_scatter" &&
+            std::abs(loadedOak.streaming.loadRadius - 900.0) < 1e-6 &&
+            std::abs(loadedOak.streaming.unloadRadius - 1200.0) < 1e-6 &&
+            loadedOak.streaming.maxResidentCells == 9 &&
+            loadedOak.streaming.maxResidentInstances == 777 &&
+            loadedOak.streaming.async &&
+            loadedOak.streaming.workerThreads == 2 &&
+            loadedOak.streaming.maxPendingJobs == 5 &&
+            loadedOak.streaming.requireResidentTerrain &&
+            !loadedPine.enabled && loadedPine.recipe == "planet_pine_scatter" &&
+            loadedPine.streaming.maxResidentCells == 4 &&
+            loadedPine.streaming.maxResidentInstances == 128,
             "planet scatter settings did not round-trip");
     Require(loadedPlanet->settings.biome.rockSlopeStart == 0.18f &&
             loadedPlanet->settings.biome.rockSlopeEnd == 0.52f &&
@@ -500,18 +551,22 @@ void CheckBiomeAssetBinding() {
             "save did not preserve the authored biome asset id");
 
     Voxel::VoxelPlanetComponent invalidScatter;
-    invalidScatter.planetScatterEnabled = true;
+    invalidScatter.planetScatterLayers.push_back(Voxel::PlanetGroveScatterLayer{});
     Require(!invalidScatter.Validate(&error),
-            "enabled scatter with an empty recipe passed validation");
-    invalidScatter.planetScatterRecipe = "recipe";
-    invalidScatter.planetScatterStreaming.unloadRadius =
-        invalidScatter.planetScatterStreaming.loadRadius * 0.5;
+            "enabled scatter layer with an empty recipe passed validation");
+    invalidScatter.planetScatterLayers[0].recipe = "recipe";
+    invalidScatter.planetScatterLayers[0].streaming.unloadRadius =
+        invalidScatter.planetScatterLayers[0].streaming.loadRadius * 0.5;
     Require(!invalidScatter.Validate(&error),
             "scatter unload radius below load radius passed validation");
-    invalidScatter.planetScatterStreaming.unloadRadius =
-        invalidScatter.planetScatterStreaming.loadRadius + 1.0;
+    invalidScatter.planetScatterLayers[0].streaming.unloadRadius =
+        invalidScatter.planetScatterLayers[0].streaming.loadRadius + 1.0;
     Require(invalidScatter.Validate(&error),
             "valid scatter settings failed validation: " + error);
+    Voxel::PlanetGroveScatterLayer duplicate = invalidScatter.planetScatterLayers[0];
+    invalidScatter.planetScatterLayers.push_back(duplicate);
+    Require(!invalidScatter.Validate(&error),
+            "duplicate enabled scatter recipe passed validation");
 }
 
 } // namespace

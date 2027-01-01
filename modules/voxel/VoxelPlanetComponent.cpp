@@ -165,19 +165,25 @@ namespace Crescendo::Voxel {
             streaming.maxUploadBytesPerUpdate == 0 || streaming.retirementDelayFrames < 0 ||
             !Finite(streaming.teleportDistance) || streaming.teleportDistance < 0.0f)
             return Fail(error, "Streaming budget settings are out of range");
-        if (planetScatterEnabled) {
-            if (planetScatterRecipe.empty())
-                return Fail(error, "Planet scatter recipe must not be empty when scatter is enabled");
-            if (!std::isfinite(planetScatterStreaming.loadRadius) ||
-                !std::isfinite(planetScatterStreaming.unloadRadius) ||
-                planetScatterStreaming.loadRadius < 0.0 ||
-                planetScatterStreaming.unloadRadius < planetScatterStreaming.loadRadius ||
-                planetScatterStreaming.maxResidentCells == 0 ||
-                planetScatterStreaming.maxResidentInstances == 0 ||
-                planetScatterStreaming.workerThreads < 1 ||
-                planetScatterStreaming.workerThreads > 4 ||
-                planetScatterStreaming.maxPendingJobs < 1 ||
-                planetScatterStreaming.maxPendingJobs > 64)
+        for (std::size_t i = 0; i < planetScatterLayers.size(); ++i) {
+            const auto& layer = planetScatterLayers[i];
+            if (!layer.enabled) continue;
+            if (layer.recipe.empty())
+                return Fail(error, "Planet scatter recipe must not be empty when a layer is enabled");
+            for (std::size_t j = 0; j < i; ++j) {
+                if (planetScatterLayers[j].enabled && planetScatterLayers[j].recipe == layer.recipe)
+                    return Fail(error, "Planet scatter layers must not repeat a recipe id");
+            }
+            if (!std::isfinite(layer.streaming.loadRadius) ||
+                !std::isfinite(layer.streaming.unloadRadius) ||
+                layer.streaming.loadRadius < 0.0 ||
+                layer.streaming.unloadRadius < layer.streaming.loadRadius ||
+                layer.streaming.maxResidentCells == 0 ||
+                layer.streaming.maxResidentInstances == 0 ||
+                layer.streaming.workerThreads < 1 ||
+                layer.streaming.workerThreads > 4 ||
+                layer.streaming.maxPendingJobs < 1 ||
+                layer.streaming.maxPendingJobs > 64)
                 return Fail(error, "Planet scatter streaming settings are out of range");
         }
         if (error) error->clear();

@@ -510,7 +510,9 @@ int main(int argc, char* argv[]) {
         {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f});
     if (glm::length(installedGroveWind - glm::vec3(0.0f, 1.0f, 0.0f)) > 1e-4f) return 22;
     Crescendo::PlanetGroveScatterCoordinator installedCoordinatorProbe;
-    if (installedCoordinatorProbe.PlanetCount() != 0) return 27;
+    if (installedCoordinatorProbe.PlanetCount() != 0 ||
+        installedCoordinatorProbe.PlanetLayerCount() != 0 ||
+        installedCoordinatorProbe.HasPlanetLayer(installedPlanetProbe.id, "installed_probe")) return 27;
     const std::string installedProviderProbe =
         Crescendo::PlanetGroveProviderId(installedPlanetProbe.id, "installed_probe");
     if (installedProviderProbe.empty() || installedProviderProbe.size() > 64) return 28;

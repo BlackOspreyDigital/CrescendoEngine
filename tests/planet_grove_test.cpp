@@ -899,6 +899,58 @@ void CheckPlanetGroveCoordinator() {
     asyncCoordinator.Shutdown();
     Require(!asyncCoordinator.Pending() && asyncCoordinator.PlanetCount() == 0,
             "coordinator shutdown left pending work or planets");
+
+    Grove::ScatterRecipe shrubRecipe = recipe;
+    shrubRecipe.id = "planet_shrub_scatter";
+    shrubRecipe.seed += 17;
+    shrubRecipe.densityPerHectare = 5.0;
+    const std::string understoryProvider =
+        PlanetGroveProviderId(planetA.id, shrubRecipe.id);
+    PlanetGroveScatterCoordinator layeredCoordinator;
+    Require(layeredCoordinator.AddPlanetLayer(planetA, frame, recipe, 1, settings, &error) &&
+            layeredCoordinator.AddPlanetLayer(planetA, frame, shrubRecipe, 1, settings, &error),
+            "coordinator could not add multiple layers to one planet: " + error);
+    Require(layeredCoordinator.PlanetCount() == 1 &&
+            layeredCoordinator.PlanetLayerCount() == 2 &&
+            layeredCoordinator.HasPlanet(planetA.id) &&
+            layeredCoordinator.HasPlanetLayer(planetA.id, recipe.id) &&
+            layeredCoordinator.HasPlanetLayer(planetA.id, shrubRecipe.id) &&
+            layeredCoordinator.FindPlanetLayer(planetA.id, recipe.id) &&
+            layeredCoordinator.FindPlanetLayer(planetA.id, shrubRecipe.id) &&
+            PlanetGroveProviderId(planetA.id, recipe.id) != understoryProvider,
+            "coordinator multi-layer registry state is wrong");
+    Require(layeredCoordinator.Update(cameraWorld, &error) &&
+            layeredCoordinator.SyncToVegetation(vegetation, &error),
+            "coordinator multi-layer update/sync failed: " + error);
+    const PlanetGroveScatterStreamer* oakLayerStream =
+        layeredCoordinator.FindPlanetLayer(planetA.id, recipe.id);
+    const PlanetGroveScatterStreamer* shrubLayerStream =
+        layeredCoordinator.FindPlanetLayer(planetA.id, shrubRecipe.id);
+    const size_t oakCount = vegetation.ProviderPlacementCount(providerA);
+    const size_t shrubCount = vegetation.ProviderPlacementCount(understoryProvider);
+    Require(oakLayerStream && shrubLayerStream && oakCount > 0 && shrubCount > 0 &&
+            vegetation.ProviderPlacementCount(providerA) ==
+                oakLayerStream->Placements().size() &&
+            vegetation.ProviderPlacementCount(understoryProvider) ==
+                shrubLayerStream->Placements().size(),
+            "coordinator multi-layer providers collided or were empty");
+    const uint64_t layeredRevision = vegetation.Revision();
+    Require(layeredCoordinator.SyncToVegetation(vegetation, &error) &&
+            vegetation.Revision() == layeredRevision,
+            "unchanged multi-layer sync churned vegetation revision");
+    Require(layeredCoordinator.RemovePlanetLayer(planetA.id, recipe.id, &vegetation, &error),
+            "coordinator failed to remove one planet scatter layer: " + error);
+    Require(layeredCoordinator.PlanetCount() == 1 &&
+            layeredCoordinator.PlanetLayerCount() == 1 &&
+            !layeredCoordinator.HasPlanetLayer(planetA.id, recipe.id) &&
+            layeredCoordinator.HasPlanetLayer(planetA.id, shrubRecipe.id) &&
+            vegetation.ProviderPlacementCount(providerA) == 0 &&
+            vegetation.ProviderPlacementCount(understoryProvider) == shrubCount,
+            "coordinator layer removal did not preserve sibling layer provider");
+    Require(layeredCoordinator.RemovePlanet(planetA.id, &vegetation, &error) &&
+            layeredCoordinator.PlanetCount() == 0 &&
+            vegetation.ProviderPlacementCount(understoryProvider) == 0,
+            "coordinator removed planet still owned a layer provider");
 }
 
 } // namespace
