@@ -1886,6 +1886,32 @@ namespace Crescendo {
         return it == planetChunkStreamers.end() ? PlanetStreamingStats{} : it->second.lastStats;
     }
 
+    void RenderingServer::SetPlanetChunkResidencyCallback(PlanetChunkResidencyCallback callback) {
+        planetResidencyCallback = std::move(callback);
+        for (auto& [planetId, runtime] : planetChunkStreamers) {
+            (void)planetId;
+            if (!runtime.streamer) continue;
+            if (!planetResidencyCallback) {
+                runtime.streamer->SetResidencyCallback({});
+                continue;
+            }
+            runtime.streamer->SetResidencyCallback([this](const PlanetChunkResidencyEvent& event) {
+                if (planetResidencyCallback) planetResidencyCallback(event);
+            });
+        }
+    }
+
+    bool RenderingServer::GetPlanetChunkResidencySnapshot(
+        PlanetId planetId, std::vector<PlanetChunkKey>& keys, uint64_t& streamRevision) const {
+        keys.clear();
+        streamRevision = 0;
+        const auto it = planetChunkStreamers.find(planetId);
+        if (it == planetChunkStreamers.end() || !it->second.streamer) return false;
+        keys = it->second.streamer->ResidentKeys();
+        streamRevision = it->second.streamer->Stats().revision;
+        return true;
+    }
+
     uint64_t RenderingServer::acquirePlanetChunkMesh(const PlanetChunkKey& key, uint64_t revision,
                                                      const std::vector<Vertex>& vertices,
                                                      const std::vector<uint32_t>& indices) {
@@ -5653,12 +5679,18 @@ namespace Crescendo {
                     runtime.streamer = std::make_unique<PlanetChunkStreamer>(
                         component->settings, component->streamingHierarchy,
                         component->streamingSelection, component->streaming, runtime.sink.get());
+                    if (planetResidencyCallback) {
+                        runtime.streamer->SetResidencyCallback([this](const PlanetChunkResidencyEvent& event) {
+                            if (planetResidencyCallback) planetResidencyCallback(event);
+                        });
+                    }
                     runtime.definition = component->settings;
                     runtime.hierarchy = component->streamingHierarchy;
                     runtime.workerThreads = component->streaming.workerThreads;
                 }
                 const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(*ent);
-                PlanetChunkSelectionSettings selection = component->streamingSelection;
+                PlanetChunkSelectionSettings selection = ResolvePlanetChunkSelectionPolicy(
+                    component->streamingSelection, targets.extent.height, camera.fov);
                 selection.cameraLocalPosition = frame.ToLocal(cameraWorldPos);
                 runtime.streamer->SetSelectionSettings(selection);
                 runtime.streamer->SetStreamingSettings(component->streaming);

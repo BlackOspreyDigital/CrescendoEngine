@@ -107,6 +107,14 @@ namespace Crescendo {
         bool enforceNeighborLevelDifference = true;
     };
 
+    // Applies live renderer viewport/FOV to a pixel-budget selection policy.
+    // When targetPixelSize is zero the authored selection is returned unchanged;
+    // when live dimensions are invalid the authored values remain as fallback.
+    PlanetChunkSelectionSettings ResolvePlanetChunkSelectionPolicy(
+        PlanetChunkSelectionSettings selection,
+        uint32_t viewportHeight,
+        float verticalFovDegrees);
+
     // Deterministic cube-sphere lateral quadtree plus radial shell bands.
     // Chunk keys are stable for a given planet id, face, level, grid index and
     // radial band. Face edge/pole neighbors are resolved through the cube map.

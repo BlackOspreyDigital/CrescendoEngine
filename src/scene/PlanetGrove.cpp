@@ -1153,7 +1153,8 @@ namespace Crescendo {
     void PlanetGroveScatterCoordinator::ApplyTerrainResidencyEvent(
         const PlanetChunkResidencyEvent& event) {
         const auto it = planets_.find(event.key.planetId);
-        if (it != planets_.end() && it->second.streamer)
+        if (it != planets_.end() && it->second.streamer &&
+            it->second.streamer->TerrainResidencyGatingEnabled())
             it->second.streamer->ApplyTerrainResidencyEvent(event);
     }
 

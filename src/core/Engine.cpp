@@ -30,18 +30,60 @@ namespace Crescendo {
     struct PlanetScatterRuntime {
         PlanetGroveScatterCoordinator coordinator;
         std::map<PlanetId, std::string> signatures;
+        std::map<PlanetId, std::string> errors;
     };
 
     namespace {
-        void UpdatePlanetScatterRuntime(Scene& scene, const glm::dvec3& cameraPosition,
-                                        std::unique_ptr<PlanetScatterRuntime>& runtime) {
-            if (!scene.vegetation.settings.enabled) {
-                if (!runtime) return;
-                for (const auto& entry : runtime->signatures) {
-                    std::string error;
-                    runtime->coordinator.RemovePlanet(entry.first, &scene.vegetation, &error);
+        void ClearPlanetScatterDiagnostics(Voxel::VoxelPlanetComponent& planet) {
+            planet.planetScatterActive = false;
+            planet.planetScatterProviderId.clear();
+            planet.planetScatterProviderPlacements = 0;
+            planet.planetScatterStats = {};
+            planet.planetScatterError.clear();
+        }
+
+        void RefreshPlanetScatterDiagnostics(Scene& scene, PlanetScatterRuntime* state) {
+            for (CBaseEntity* entity : scene.entities) {
+                if (!entity) continue;
+                auto* planet = entity->GetComponent<Voxel::VoxelPlanetComponent>();
+                if (!planet) continue;
+                if (!state || !planet->planetScatterEnabled ||
+                    planet->planetScatterRecipe.empty()) {
+                    ClearPlanetScatterDiagnostics(*planet);
+                    continue;
                 }
-                runtime->signatures.clear();
+                const PlanetId planetId = planet->settings.id;
+                const PlanetGroveScatterStreamer* streamer = state->coordinator.FindPlanet(planetId);
+                if (!streamer) {
+                    ClearPlanetScatterDiagnostics(*planet);
+                    const auto error = state->errors.find(planetId);
+                    if (error != state->errors.end()) planet->planetScatterError = error->second;
+                    continue;
+                }
+                planet->planetScatterActive = true;
+                planet->planetScatterProviderId = streamer->ProviderId();
+                planet->planetScatterProviderPlacements = static_cast<uint32_t>(
+                    scene.vegetation.ProviderPlacementCount(streamer->ProviderId()));
+                planet->planetScatterStats = streamer->Stats();
+                const auto error = state->errors.find(planetId);
+                planet->planetScatterError =
+                    error == state->errors.end() ? std::string{} : error->second;
+            }
+        }
+
+        void UpdatePlanetScatterRuntime(Scene& scene, const glm::dvec3& cameraPosition,
+                                        std::unique_ptr<PlanetScatterRuntime>& runtime,
+                                        IRenderer* renderer) {
+            if (!scene.vegetation.settings.enabled) {
+                if (runtime) {
+                    for (const auto& entry : runtime->signatures) {
+                        std::string error;
+                        runtime->coordinator.RemovePlanet(entry.first, &scene.vegetation, &error);
+                    }
+                    runtime->signatures.clear();
+                    runtime->errors.clear();
+                }
+                RefreshPlanetScatterDiagnostics(scene, runtime.get());
                 return;
             }
             if (!runtime) runtime = std::make_unique<PlanetScatterRuntime>();
@@ -64,6 +106,7 @@ namespace Crescendo {
                     if (state.coordinator.HasPlanet(planetId))
                         state.coordinator.RemovePlanet(planetId, &scene.vegetation, &error);
                     state.signatures.erase(planetId);
+                    state.errors[planetId] = "scatter recipe not found: " + planet->planetScatterRecipe;
                     continue;
                 }
                 const std::string signature = PlanetSceneSerializer::Serialize(
@@ -82,32 +125,45 @@ namespace Crescendo {
                         std::cerr << "[PlanetGrove] Planet " << planetId
                                   << " scatter setup failed: " << error << '\n';
                     state.signatures[planetId] = signature;
+                    state.errors[planetId] = error;
                     continue;
                 }
                 state.signatures[planetId] = signature;
+                state.errors.erase(planetId);
+                if (renderer && planet->planetScatterStreaming.requireResidentTerrain) {
+                    std::vector<PlanetChunkKey> terrainKeys;
+                    uint64_t terrainRevision = 0;
+                    if (renderer->GetPlanetChunkResidencySnapshot(planetId, terrainKeys, terrainRevision))
+                        state.coordinator.ReplaceTerrainResidency(planetId, terrainKeys, terrainRevision);
+                }
             }
             for (auto it = state.signatures.begin(); it != state.signatures.end();) {
                 if (active.find(it->first) == active.end()) {
                     std::string error;
                     state.coordinator.RemovePlanet(it->first, &scene.vegetation, &error);
+                    state.errors.erase(it->first);
                     it = state.signatures.erase(it);
                 } else {
                     ++it;
                 }
             }
-            if (state.coordinator.PlanetCount() == 0) return;
-            std::string error;
-            if (!state.coordinator.Update(cameraPosition, &error)) {
-                if (!error.empty())
-                    std::cerr << "[PlanetGrove] Multi-planet scatter update failed: "
-                              << error << '\n';
-                return;
+            for (auto it = state.errors.begin(); it != state.errors.end();) {
+                if (active.find(it->first) == active.end()) it = state.errors.erase(it);
+                else ++it;
             }
-            if (!state.coordinator.SyncToVegetation(scene.vegetation, &error)) {
-                if (!error.empty())
-                    std::cerr << "[PlanetGrove] Multi-planet scatter sync failed: "
-                              << error << '\n';
+            if (state.coordinator.PlanetCount() != 0) {
+                std::string error;
+                if (!state.coordinator.Update(cameraPosition, &error)) {
+                    if (!error.empty())
+                        std::cerr << "[PlanetGrove] Multi-planet scatter update failed: "
+                                  << error << '\n';
+                } else if (!state.coordinator.SyncToVegetation(scene.vegetation, &error)) {
+                    if (!error.empty())
+                        std::cerr << "[PlanetGrove] Multi-planet scatter sync failed: "
+                                  << error << '\n';
+                }
             }
+            RefreshPlanetScatterDiagnostics(scene, &state);
         }
     }
 
@@ -146,6 +202,10 @@ namespace Crescendo {
         renderer->SetTagEditorConfig(this->isTagEditorMode, currentProjectRoot);
         if (!renderer->initialize(&displayServer)) return false;
         if (sceneVfx) sceneVfx->SetRenderer(renderer.get());
+        renderer->SetPlanetChunkResidencyCallback([this](const PlanetChunkResidencyEvent& event) {
+            if (planetScatterRuntime)
+                planetScatterRuntime->coordinator.ApplyTerrainResidencyEvent(event);
+        });
 
         physicsServer.Initialize();
         scene.physics = &physicsServer;
@@ -177,6 +237,10 @@ namespace Crescendo {
         currentState = previousState = EngineState::Editor;
         project.reset();
         playPolicy = {};
+        if (planetScatterRuntime) {
+            planetScatterRuntime->coordinator.Shutdown();
+            planetScatterRuntime.reset();
+        }
 
         // Stop all outgoing audio before tearing down assets that may own emitters.
         audioServer.StopVehicleEngine();
@@ -365,7 +429,7 @@ namespace Crescendo {
                 }
             }
         }
-        UpdatePlanetScatterRuntime(scene, cameraPosition, planetScatterRuntime);
+        UpdatePlanetScatterRuntime(scene, cameraPosition, planetScatterRuntime, renderer.get());
         scene.SyncGroveCollision(&physicsServer);
 
         if (currentState == EngineState::Editor && playActive) {
@@ -496,6 +560,10 @@ namespace Crescendo {
         flux.Clear();
         playActive = false;
         project.reset();
+        if (planetScatterRuntime) {
+            planetScatterRuntime->coordinator.Shutdown();
+            planetScatterRuntime.reset();
+        }
         audioServer.Shutdown();
         if (renderer) renderer->WaitForGpuIdle();
         if (sceneVfx) {

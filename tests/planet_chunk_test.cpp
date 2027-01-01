@@ -2,6 +2,7 @@
 #include "modules/voxel/PlanetMeshExtractor.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -405,6 +406,44 @@ void CheckLodPolicy() {
             std::to_string(totalLevels(coarsePixels)) + " fine=" +
             std::to_string(totalLevels(finePixels)) + " angular=" +
             std::to_string(totalLevels(angularOnly)));
+
+    PlanetChunkSelectionSettings live = pixel;
+    live.targetPixelSize = 48.0f;
+    live.viewportHeight = 10.0f;
+    live.verticalFovDegrees = 10.0f;
+    const auto resolvedLive = ResolvePlanetChunkSelectionPolicy(live, 1440, 75.0f);
+    Require(resolvedLive.viewportHeight == 1440.0f &&
+            resolvedLive.verticalFovDegrees == 75.0f,
+            "live renderer viewport/FOV did not override pixel-budget policy");
+    const auto resolvedAuthored = ResolvePlanetChunkSelectionPolicy(live, 0, 0.0f);
+    Require(resolvedAuthored.viewportHeight == 10.0f &&
+            resolvedAuthored.verticalFovDegrees == 10.0f,
+            "invalid live viewport/FOV did not preserve authored fallback");
+    live.targetPixelSize = 0.0f;
+    const auto resolvedAngular = ResolvePlanetChunkSelectionPolicy(live, 1440, 75.0f);
+    Require(resolvedAngular.viewportHeight == 10.0f &&
+            resolvedAngular.verticalFovDegrees == 10.0f,
+            "non-pixel policy was mutated by live viewport/FOV");
+
+    constexpr int kBenchmarkFrames = 24;
+    const auto selectionStart = std::chrono::steady_clock::now();
+    size_t measuredChunks = 0;
+    for (int frame = 0; frame < kBenchmarkFrames; ++frame) {
+        PlanetChunkSelectionSettings moving = ResolvePlanetChunkSelectionPolicy(
+            pixel, 1080, 60.0f);
+        moving.maxChunks = 128;
+        moving.targetPixelSize = 64.0f;
+        const double angle = static_cast<double>(frame) * 0.015;
+        moving.cameraLocalPosition = glm::dvec3(
+            std::cos(angle) * 2000.0, std::sin(angle) * 2000.0, 1250.0);
+        measuredChunks += hierarchy.Select(moving).size();
+    }
+    const auto selectionMicros = std::chrono::duration_cast<std::chrono::microseconds>(
+        std::chrono::steady_clock::now() - selectionStart).count();
+    Require(measuredChunks > 0, "LOD policy benchmark selected no chunks");
+    std::cout << "[planet-lod] frames=" << kBenchmarkFrames << " chunks=" << measuredChunks
+              << " avgChunks=" << (static_cast<double>(measuredChunks) / kBenchmarkFrames)
+              << " selectionMicros=" << selectionMicros << "\n";
 
     PlanetChunkSelectionSettings range;
     range.cameraLocalPosition = {5000.0, 0.0, 0.0};

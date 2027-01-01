@@ -449,6 +449,10 @@ int main(int argc, char* argv[]) {
     installedSelectionProbe.maxViewDistance = 500000.0;
     if (installedSelectionProbe.lodBias != 0.5f ||
         installedSelectionProbe.maxViewDistance != 500000.0) return 29;
+    const auto installedResolvedSelection = Crescendo::ResolvePlanetChunkSelectionPolicy(
+        installedSelectionProbe, 1440, 75.0f);
+    if (installedResolvedSelection.viewportHeight != 1440.0f ||
+        installedResolvedSelection.verticalFovDegrees != 75.0f) return 30;
     Crescendo::PlanetStreamingSettings installedStreamingProbe;
     installedStreamingProbe.maxPendingJobs = 1;
     Crescendo::PlanetChunkStreamer installedStreamer(installedPlanetProbe, {}, {},

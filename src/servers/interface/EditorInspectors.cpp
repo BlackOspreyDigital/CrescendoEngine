@@ -62,7 +62,14 @@ namespace {
             feedback = planet.RefreshBiomeAsset(true, &error) ? "Biome asset reloaded" : error;
         }
         if (!planet.biomeAssetPath.empty()) {
-            ImGui::TextDisabled("Bound: %s", planet.biomeAssetPath.c_str());
+            ImGui::TextDisabled("Bound: %s (hash %llu)", planet.biomeAssetPath.c_str(),
+                static_cast<unsigned long long>(planet.biomeAssetHash));
+        }
+        std::string validationError;
+        if (planet.Validate(&validationError)) {
+            ImGui::TextColored(ImVec4(0.45f, 0.85f, 0.55f, 1.0f), "Planet settings valid");
+        } else {
+            ImGui::TextWrapped("Planet settings invalid: %s", validationError.c_str());
         }
         if (!feedback.empty()) ImGui::TextWrapped("%s", feedback.c_str());
     }
@@ -104,7 +111,27 @@ namespace {
             ImGui::SliderInt("Scatter Pending Jobs", &settings.maxPendingJobs, 1, 64);
         }
         ImGui::Checkbox("Scatter Require Resident Terrain", &settings.requireResidentTerrain);
-        ImGui::TextDisabled("Terrain gating consumes renderer terrain residency events when bridged.");
+        ImGui::SeparatorText("Scatter Diagnostics");
+        if (planet.planetScatterActive) {
+            const auto& stats = planet.planetScatterStats;
+            ImGui::TextDisabled("Provider: %s | %u placements",
+                planet.planetScatterProviderId.c_str(), planet.planetScatterProviderPlacements);
+            ImGui::TextDisabled("Active cells %u (loaded %u, unloaded %u) | Placements %u | Pending %u",
+                stats.residentCells, stats.loadedCells, stats.unloadedCells,
+                stats.placements, stats.pendingJobs);
+            ImGui::TextDisabled("Generated %u | Skipped %u | Discarded %llu | Cancelled %llu",
+                stats.generatedCells, stats.skippedCells,
+                static_cast<unsigned long long>(stats.discardedStaleResults),
+                static_cast<unsigned long long>(stats.cancelledJobs));
+            ImGui::TextDisabled("Terrain gating %s | Resident terrain %u | Evicted cells %llu | Ignored %llu",
+                stats.terrainGating ? "on" : "off", stats.terrainResidentChunks,
+                static_cast<unsigned long long>(stats.terrainEvictedCells),
+                static_cast<unsigned long long>(stats.terrainIgnoredEvents));
+        } else {
+            ImGui::TextDisabled("Scatter inactive");
+        }
+        if (!planet.planetScatterError.empty())
+            ImGui::TextWrapped("Scatter error: %s", planet.planetScatterError.c_str());
     }
 
     void DrawPlanetSurfaceAndBiomeInspector(Voxel::VoxelPlanetComponent& planet) {

@@ -169,6 +169,16 @@ void test_inspector_interaction() {
     planetScatterRecipe.species = "oak";
     const std::vector<Grove::ScatterRecipe> planetScatterRecipes{planetScatterRecipe};
     planet.planetScatterStreaming.async = true;
+    planet.planetScatterStreaming.requireResidentTerrain = true;
+    planet.planetScatterActive = true;
+    planet.planetScatterProviderId = "pg_test";
+    planet.planetScatterProviderPlacements = 128;
+    planet.planetScatterStats.async = true;
+    planet.planetScatterStats.residentCells = 4;
+    planet.planetScatterStats.loadedCells = 4;
+    planet.planetScatterStats.placements = 128;
+    planet.planetScatterStats.terrainGating = true;
+    planet.planetScatterStats.terrainResidentChunks = 6;
     const float originalBiomeNoise = planet.settings.biome.highlandNoiseInfluence;
     auto render_planet_inspector = [&](ImVec2 mouse, bool mouse_down,
                                        ImVec2* out_min, ImVec2* out_max) {

@@ -102,6 +102,18 @@ namespace Crescendo {
             (void)planetId;
             return {};
         }
+        // Routes planet chunk residency changes to a single consumer such as
+        // the multi-planet Grove coordinator. Existing resident chunks are not
+        // replayed; query GetPlanetChunkResidencySnapshot for initial priming.
+        virtual void SetPlanetChunkResidencyCallback(PlanetChunkResidencyCallback callback) {
+            (void)callback;
+        }
+        virtual bool GetPlanetChunkResidencySnapshot(PlanetId planetId,
+                                                     std::vector<PlanetChunkKey>& keys,
+                                                     uint64_t& streamRevision) const {
+            (void)planetId; (void)keys; (void)streamRevision;
+            return false;
+        }
         virtual int acquireTexture(const std::string& texturePath) = 0;
         virtual int acquireMaterialTexture(const std::string& texturePath, MaterialTextureRole) { return acquireTexture(texturePath); }
         virtual void loadSkybox(const std::string& path, Scene* scene) {}

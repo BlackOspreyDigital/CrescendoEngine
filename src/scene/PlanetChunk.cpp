@@ -274,6 +274,18 @@ namespace Crescendo {
         return bounds;
     }
 
+    PlanetChunkSelectionSettings ResolvePlanetChunkSelectionPolicy(
+        PlanetChunkSelectionSettings selection,
+        uint32_t viewportHeight,
+        float verticalFovDegrees) {
+        if (!std::isfinite(selection.targetPixelSize) || selection.targetPixelSize <= 0.0f)
+            return selection;
+        if (viewportHeight > 0) selection.viewportHeight = static_cast<float>(viewportHeight);
+        if (std::isfinite(verticalFovDegrees))
+            selection.verticalFovDegrees = std::clamp(verticalFovDegrees, 10.0f, 170.0f);
+        return selection;
+    }
+
     std::vector<PlanetChunkKey> PlanetChunkHierarchy::Select(
         const PlanetChunkSelectionSettings& selection,
         const std::vector<PlanetChunkKey>& previous) const {

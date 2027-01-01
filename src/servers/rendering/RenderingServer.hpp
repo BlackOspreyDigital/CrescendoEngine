@@ -476,6 +476,10 @@ namespace Crescendo {
         void setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) override;
         PlanetRenderStats GetPlanetRenderStats() const override { return planetStats; }
         PlanetStreamingStats GetPlanetStreamingStats(PlanetId planetId) const override;
+        void SetPlanetChunkResidencyCallback(PlanetChunkResidencyCallback callback) override;
+        bool GetPlanetChunkResidencySnapshot(PlanetId planetId,
+                                             std::vector<PlanetChunkKey>& keys,
+                                             uint64_t& streamRevision) const override;
         int acquireTexture(const std::string& path)override;
         int acquireMaterialTexture(const std::string& path, MaterialTextureRole role) override;
         bool materialTextureIsSrgb(int id) const;
@@ -710,6 +714,7 @@ namespace Crescendo {
         std::map<uint64_t, PlanetChunkRenderEntry> planetChunkResources;
         std::map<PlanetId, PlanetFrameOverride> planetFrameOverrides;
         std::map<PlanetId, PlanetChunkStreamRuntime> planetChunkStreamers;
+        PlanetChunkResidencyCallback planetResidencyCallback;
         std::vector<PlanetChunkRetirement> planetChunkRetirements;
         uint64_t planetChunkNextHandle = 1;
         static constexpr size_t PlanetBatchMaxVertices = 262144;

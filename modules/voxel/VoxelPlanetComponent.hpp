@@ -66,6 +66,13 @@ namespace Crescendo::Voxel {
         std::string planetScatterRecipe;
         PlanetGroveScatterStreamingSettings planetScatterStreaming;
 
+        // Runtime-only Engine scatter diagnostics. Not serialized.
+        bool planetScatterActive = false;
+        std::string planetScatterProviderId;
+        uint32_t planetScatterProviderPlacements = 0;
+        PlanetGroveScatterStreamingStats planetScatterStats;
+        std::string planetScatterError;
+
         PlanetReferenceFrame ReferenceFrame() const;
         bool Validate(std::string* error = nullptr) const;
         bool LoadBiomeAsset(const std::string& uri, std::string* error = nullptr);

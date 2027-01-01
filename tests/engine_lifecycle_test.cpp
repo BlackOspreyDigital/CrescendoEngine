@@ -1545,10 +1545,46 @@ int main() {
                 PlanetGroveProviderId(scatterPlanet->settings.id, recipe.id);
             expect(engine.scene.vegetation.ProviderPlacementCount(providerId) > 0,
                    "Engine orchestrates planet Grove scatter providers");
+            expect(scatterPlanet->planetScatterActive &&
+                   scatterPlanet->planetScatterProviderId == providerId &&
+                   scatterPlanet->planetScatterProviderPlacements > 0 &&
+                   scatterPlanet->planetScatterStats.residentCells > 0 &&
+                   scatterPlanet->planetScatterError.empty(),
+                   "Engine publishes live planet scatter diagnostics");
             const uint64_t vegetationRevision = engine.scene.vegetation.Revision();
             engine.Update();
             expect(engine.scene.vegetation.Revision() == vegetationRevision,
                    "Engine planet scatter sync is stable across unchanged frames");
+
+            scatterPlanet->planetScatterStreaming.requireResidentTerrain = true;
+            engine.Update();
+            expect(engine.scene.vegetation.ProviderPlacementCount(providerId) == 0 &&
+                   scatterPlanet->planetScatterActive &&
+                   scatterPlanet->planetScatterStats.terrainGating &&
+                   scatterPlanet->planetScatterStats.terrainResidentChunks == 0,
+                   "Engine terrain-gated planet scatter waits for resident terrain");
+            PlanetStreamingStats terrainStats;
+            for (int frame = 0; frame < 120; ++frame) {
+                engine.Render();
+                terrainStats = renderer->GetPlanetStreamingStats(scatterPlanet->settings.id);
+                if (terrainStats.residentChunks > 0) break;
+            }
+            expect(terrainStats.residentChunks > 0,
+                   "Engine renderer streams planet terrain chunks for scatter gating");
+            engine.Update();
+            expect(engine.scene.vegetation.ProviderPlacementCount(providerId) > 0 &&
+                   scatterPlanet->planetScatterStats.terrainResidentChunks > 0,
+                   "renderer terrain residency events unlock planet scatter");
+
+            scatterPlanet->planetScatterRecipe = "missing_engine_recipe";
+            engine.Update();
+            expect(!scatterPlanet->planetScatterActive &&
+                   scatterPlanet->planetScatterError.find("missing_engine_recipe") != std::string::npos &&
+                   engine.scene.vegetation.ProviderPlacementCount(providerId) == 0,
+                   "Engine reports missing planet scatter recipes in diagnostics");
+            scatterPlanet->planetScatterRecipe = recipe.id;
+            engine.Update();
+
             engine.scene.DeleteEntity(scatterEntity->index);
             engine.scene.RefreshCaches();
             engine.Update();
