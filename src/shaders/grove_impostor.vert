@@ -36,11 +36,18 @@ void main() {
     if (length(toCam) < 1e-5) toCam = vec3(0.0, 1.0, 0.0);
     toCam = normalize(toCam);
 
-    const vec3 treeX = normalize(model[0].xyz);
-    const float treeYaw = atan(treeX.y, treeX.x);
-    const float camYaw = atan(toCam.y, toCam.x);
+    const mat3 linear = mat3(model);
+    // Impostor atlases are baked in placement-local space (+Z up, local XY
+    // azimuth). Transform the camera direction into that basis so arbitrary
+    // planet surface orientation and yaw select the correct view.
+    vec3 localToCam = transpose(linear) * toCam;
+    const float localLength = length(localToCam);
+    if (localLength < 1e-5) localToCam = vec3(1.0, 0.0, 0.0);
+    else localToCam /= localLength;
     const float tau = 6.283185307179586;
-    const float relative = mod(camYaw - treeYaw + tau, tau);
+    const float camYaw = (abs(localToCam.x) + abs(localToCam.y) < 1e-5)
+        ? 0.0 : atan(localToCam.y, localToCam.x);
+    const float relative = mod(camYaw + tau, tau);
     const int viewCount = max(int(inImpostorAtlas.z), 1);
     const float viewPosition = relative / (tau / float(viewCount));
     const int viewA = int(floor(viewPosition)) % viewCount;
@@ -57,10 +64,18 @@ void main() {
         (float(viewB % columns) + (local.x * 0.5 + 0.5)) / max(inImpostorAtlas.x, 1.0),
         (float(rowB) + (0.5 - local.y * 0.5)) / max(inImpostorAtlas.y, 1.0));
 
-    vec3 right = cross(vec3(0.0, 0.0, 1.0), toCam);
-    if (length(right) < 1e-5) right = vec3(1.0, 0.0, 0.0);
-    else right = normalize(right);
-    const vec3 up = vec3(0.0, 0.0, 1.0);
+    vec3 placementUp = linear * vec3(0.0, 0.0, 1.0);
+    if (length(placementUp) < 1e-5) placementUp = vec3(0.0, 0.0, 1.0);
+    else placementUp = normalize(placementUp);
+    vec3 right = cross(placementUp, toCam);
+    if (length(right) < 1e-5) {
+        right = linear * vec3(1.0, 0.0, 0.0);
+        if (length(right) < 1e-5) right = vec3(1.0, 0.0, 0.0);
+        else right = normalize(right);
+    } else {
+        right = normalize(right);
+    }
+    const vec3 up = placementUp;
     const float scale = length(model[0].xyz);
     const float halfSize = inImpostorFrame.w * scale * 0.5;
     const vec3 worldPos = center + right * (local.x * halfSize) + up * (local.y * halfSize);
@@ -71,7 +86,7 @@ void main() {
     fragTexCoord1 = uvA;
     fragImpostorTexCoordB = uvB;
     fragImpostorBlend = blend;
-    fragNormal = normalize(vec3(0.0, 0.0, 1.0) + toCam * 0.5);
+    fragNormal = normalize(up + toCam * 0.5);
     fragTangent = right;
     fragBitangent = up;
     fragColor = inImpostorTint.rgb;

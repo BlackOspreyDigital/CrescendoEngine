@@ -26,6 +26,13 @@ namespace Crescendo {
                                  glm::dvec3 worldPosition,
                                  PlanetChunkKey& out);
 
+    // Projects a world-space wind direction into the surface tangent plane at
+    // `up`. Returns a normalized tangent direction, or zero when the wind is
+    // degenerate or parallel to the surface normal. Invalid/near-zero `up`
+    // falls back to legacy Z-up so callers match Grove renderer semantics.
+    glm::vec3 PlanetGroveTangentWind(const glm::vec3& up,
+                                     const glm::vec3& worldWindDirection);
+
     // Generates deterministic Grove placements for one planet scatter cell.
     // Surface layers come from PlanetBiomeSurfaceSampler, placements carry
     // world-space tangent `up`, `planetId`/`regionId`, and the recipe surface

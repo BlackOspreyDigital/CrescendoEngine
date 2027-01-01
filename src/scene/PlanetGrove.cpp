@@ -208,6 +208,22 @@ namespace Crescendo {
         return std::clamp(static_cast<int>(std::ceil(std::log2(ratio))), 0, 20);
     }
 
+    glm::vec3 PlanetGroveTangentWind(const glm::vec3& up,
+                                     const glm::vec3& worldWindDirection) {
+        glm::vec3 normal = up;
+        const float upLength = glm::length(normal);
+        if (!std::isfinite(upLength) || upLength <= 1e-6f) normal = {0.0f, 0.0f, 1.0f};
+        else normal /= upLength;
+        const float windLength = glm::length(worldWindDirection);
+        if (!std::isfinite(windLength) || windLength <= 1e-6f) return {0.0f, 0.0f, 0.0f};
+        const glm::vec3 wind = worldWindDirection / windLength;
+        const glm::vec3 tangent = wind - normal * glm::dot(wind, normal);
+        const float tangentLength = glm::length(tangent);
+        if (!std::isfinite(tangentLength) || tangentLength <= 1e-6f)
+            return {0.0f, 0.0f, 0.0f};
+        return tangent / tangentLength;
+    }
+
     bool PlanetGroveCellForWorld(const PlanetDefinition& definition,
                                  const PlanetReferenceFrame& frame,
                                  double cellSize,

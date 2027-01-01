@@ -35,6 +35,16 @@ GroveWindResult groveApplyWind(vec3 inPosition, float windWeight, float phaseRad
     if (dot(worldWind, worldWind) < 1e-8) return result;
     worldWind = normalize(worldWind);
     const mat3 linear = mat3(model);
+    // Model local +Z is the placement up axis. Project the global wind vector
+    // into the placement tangent plane so planet orientations bend across the
+    // surface instead of around an implicit world-Z trunk axis. For legacy
+    // Z-up placements this is identical to the previous world-XY wind.
+    vec3 placementUp = linear * vec3(0.0, 0.0, 1.0);
+    if (dot(placementUp, placementUp) < 1e-12) placementUp = vec3(0.0, 0.0, 1.0);
+    else placementUp = normalize(placementUp);
+    vec3 tangentWind = worldWind - placementUp * dot(worldWind, placementUp);
+    if (dot(tangentWind, tangentWind) < 1e-8) return result;
+    worldWind = normalize(tangentWind);
     vec3 localWind = inverse(linear) * worldWind;
     localWind.z = 0.0;
     if (dot(localWind, localWind) < 1e-8) return result;

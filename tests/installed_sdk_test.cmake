@@ -491,6 +491,9 @@ int main(int argc, char* argv[]) {
     if (!Crescendo::PlanetGroveCellForWorld(installedPlanetProbe, {}, 256.0,
             {50000.0, 0.0, 0.0}, installedGroveCell) ||
         installedGroveCell.planetId != installedPlanetProbe.id) return 21;
+    const glm::vec3 installedGroveWind = Crescendo::PlanetGroveTangentWind(
+        {0.0f, 0.0f, 1.0f}, {0.0f, 1.0f, 0.0f});
+    if (glm::length(installedGroveWind - glm::vec3(0.0f, 1.0f, 0.0f)) > 1e-4f) return 22;
     Crescendo::PlanetGroveScatterStreamingSettings installedScatterSettingsProbe;
     installedScatterSettingsProbe.async = true;
     installedScatterSettingsProbe.workerThreads = 2;

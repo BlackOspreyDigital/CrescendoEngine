@@ -549,6 +549,31 @@ void CheckPlanetGroveAsyncStreaming() {
             "shutdown streamer accepted another update");
 }
 
+void CheckPlanetTangentWind() {
+    const glm::vec3 legacy = PlanetGroveTangentWind(
+        {0.0f, 0.0f, 1.0f}, {0.0f, 2.0f, 0.0f});
+    Require(glm::length(legacy - glm::vec3(0.0f, 1.0f, 0.0f)) < 1e-5f,
+            "legacy Z-up tangent wind changed");
+
+    const glm::vec3 up = glm::normalize(glm::vec3(1.0f, 1.0f, 1.0f));
+    const glm::vec3 wind = glm::normalize(glm::vec3(1.0f, 0.0f, 0.0f));
+    const glm::vec3 tangent = PlanetGroveTangentWind(up, wind);
+    const glm::vec3 expected = glm::normalize(wind - up * glm::dot(wind, up));
+    Require(glm::length(tangent - expected) < 1e-5f &&
+            std::abs(glm::dot(tangent, up)) < 1e-5f &&
+            std::abs(glm::length(tangent) - 1.0f) < 1e-5f,
+            "tilted planet tangent wind was not projected into the surface plane");
+
+    Require(glm::length(PlanetGroveTangentWind(up, up)) < 1e-6f &&
+            glm::length(PlanetGroveTangentWind(up, -up)) < 1e-6f,
+            "wind parallel to the planet normal should be calm");
+    Require(glm::length(PlanetGroveTangentWind({0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f}) -
+                        glm::vec3(1.0f, 0.0f, 0.0f)) < 1e-5f,
+            "degenerate up did not fall back to legacy Z-up wind");
+    Require(glm::length(PlanetGroveTangentWind(up, {0.0f, 0.0f, 0.0f})) < 1e-6f,
+            "zero wind direction was not rejected");
+}
+
 } // namespace
 
 int main() {
@@ -559,6 +584,7 @@ int main() {
         CheckRegionBudgetSerialization();
         CheckPlanetGroveStreaming();
         CheckPlanetGroveAsyncStreaming();
+        CheckPlanetTangentWind();
         std::cout << "planet Grove placement tests passed\n";
         return 0;
     } catch (const std::exception& exception) {
