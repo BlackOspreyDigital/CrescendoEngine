@@ -163,7 +163,11 @@ void test_inspector_interaction() {
     expect(material.transmission > 0.0f, "clicking material inspector slider updates material transmission");
 
     Voxel::VoxelPlanetComponent planet;
+    planet.biomeAssetPath = "project://assets/biomes/test.json";
+    planet.biomeAssetId = "test_biome";
+    planet.biomeAssetHash = 123;
     planet.planetScatterEnabled = true;
+    planet.planetScatterRecipe = "planet_oak_scatter";
     Grove::ScatterRecipe planetScatterRecipe;
     planetScatterRecipe.id = "planet_oak_scatter";
     planetScatterRecipe.species = "oak";
@@ -186,7 +190,7 @@ void test_inspector_interaction() {
         io.MouseDown[0] = mouse_down;
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(20.0f, 20.0f), ImGuiCond_Always);
-        ImGui::SetNextWindowSize(ImVec2(420.0f, 900.0f), ImGuiCond_Always);
+        ImGui::SetNextWindowSize(ImVec2(420.0f, 1400.0f), ImGuiCond_Always);
         ImGui::Begin("PlanetInspectorValidation", nullptr,
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse);
         DrawPlanetBiomeAssetInspector(planet);

@@ -47,6 +47,7 @@ namespace Crescendo::Voxel {
             return false;
         if (!ApplyPlanetBiomeAsset(asset, settings, appearance, error)) return false;
         biomeAssetPath = canonical;
+        biomeAssetId = asset.id;
         biomeAssetHash = HashBytes(bytes);
         if (error) error->clear();
         return true;
@@ -57,17 +58,48 @@ namespace Crescendo::Voxel {
             if (error) *error = "biome asset path must not be empty";
             return false;
         }
-        PlanetBiomeAsset asset;
-        asset.id = std::filesystem::path(biomeAssetPath).stem().string();
-        if (asset.id.empty()) asset.id = "planet_biome";
-        asset.biome = settings.biome;
-        asset.appearance = appearance;
+        std::string assetId = biomeAssetId;
+        if (assetId.empty()) assetId = std::filesystem::path(biomeAssetPath).stem().string();
+        if (assetId.empty()) assetId = "planet_biome";
+        PlanetBiomeAsset asset = MakePlanetBiomeAsset(assetId, settings, appearance);
         if (!SavePlanetBiomeAsset(biomeAssetPath, asset, error)) {
             if (error && error->empty()) *error = "biome asset could not be written: " + biomeAssetPath;
             return false;
         }
         const std::vector<char> bytes = VirtualFileSystem::Get().ReadFile(biomeAssetPath);
         biomeAssetHash = bytes.empty() ? 0 : HashBytes(bytes);
+        biomeAssetId = asset.id;
+        if (error) error->clear();
+        return true;
+    }
+
+    bool VoxelPlanetComponent::CreateBiomeAsset(const std::string& uri, const std::string& assetId,
+                                                std::string* error) {
+        if (uri.empty()) {
+            if (error) *error = "biome asset path must not be empty";
+            return false;
+        }
+        if (assetId.empty()) {
+            if (error) *error = "biome asset id must not be empty";
+            return false;
+        }
+        PlanetBiomeAsset asset = MakePlanetBiomeAsset(assetId, settings, appearance);
+        std::string validationError;
+        if (!asset.Validate(&validationError)) return Fail(error, validationError);
+        if (!SavePlanetBiomeAsset(uri, asset, error)) {
+            if (error && error->empty()) *error = "biome asset could not be written: " + uri;
+            return false;
+        }
+        const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(uri);
+        const std::string& storedPath = canonical.empty() ? uri : canonical;
+        const std::vector<char> bytes = VirtualFileSystem::Get().ReadFile(storedPath);
+        if (bytes.empty()) {
+            if (error) *error = "biome asset could not be read after create: " + storedPath;
+            return false;
+        }
+        biomeAssetPath = storedPath;
+        biomeAssetId = asset.id;
+        biomeAssetHash = HashBytes(bytes);
         if (error) error->clear();
         return true;
     }
@@ -91,6 +123,7 @@ namespace Crescendo::Voxel {
         if (!ParsePlanetBiomeAssetJson(std::string_view(bytes.data(), bytes.size()), asset, error))
             return false;
         if (!ApplyPlanetBiomeAsset(asset, settings, appearance, error)) return false;
+        biomeAssetId = asset.id;
         biomeAssetHash = hash;
         if (error) error->clear();
         return true;
@@ -132,6 +165,21 @@ namespace Crescendo::Voxel {
             streaming.maxUploadBytesPerUpdate == 0 || streaming.retirementDelayFrames < 0 ||
             !Finite(streaming.teleportDistance) || streaming.teleportDistance < 0.0f)
             return Fail(error, "Streaming budget settings are out of range");
+        if (planetScatterEnabled) {
+            if (planetScatterRecipe.empty())
+                return Fail(error, "Planet scatter recipe must not be empty when scatter is enabled");
+            if (!std::isfinite(planetScatterStreaming.loadRadius) ||
+                !std::isfinite(planetScatterStreaming.unloadRadius) ||
+                planetScatterStreaming.loadRadius < 0.0 ||
+                planetScatterStreaming.unloadRadius < planetScatterStreaming.loadRadius ||
+                planetScatterStreaming.maxResidentCells == 0 ||
+                planetScatterStreaming.maxResidentInstances == 0 ||
+                planetScatterStreaming.workerThreads < 1 ||
+                planetScatterStreaming.workerThreads > 4 ||
+                planetScatterStreaming.maxPendingJobs < 1 ||
+                planetScatterStreaming.maxPendingJobs > 64)
+                return Fail(error, "Planet scatter streaming settings are out of range");
+        }
         if (error) error->clear();
         return true;
     }

@@ -473,6 +473,45 @@ void CheckBiomeAssetBinding() {
             !error.empty() && planet->biomeAssetPath == oldPath,
             "failed biome asset load mutated the existing binding");
     Require(!planet->LoadBiomeAsset("", &error), "empty biome asset path was accepted");
+
+    const std::string createdPath = "project://assets/biomes/nested/created_world.json";
+    const std::string oldId = planet->biomeAssetId;
+    Require(!planet->CreateBiomeAsset("project://assets/biomes/empty_id.json", "", &error) &&
+            planet->biomeAssetId == oldId,
+            "empty biome asset id was accepted");
+    Require(planet->CreateBiomeAsset(createdPath, "custom_biome_id", &error),
+            "biome asset create failed: " + error);
+    Require(planet->biomeAssetPath == createdPath &&
+            planet->biomeAssetId == "custom_biome_id" && planet->biomeAssetHash != 0 &&
+            fs::is_regular_file(project.root / "assets/biomes/nested/created_world.json"),
+            "biome asset create did not bind or create nested file");
+    Voxel::VoxelPlanetComponent createdPlanet;
+    Require(createdPlanet.LoadBiomeAsset(createdPath, &error) &&
+            createdPlanet.biomeAssetId == "custom_biome_id" &&
+            createdPlanet.settings.biome.rockSlopeStart == planet->settings.biome.rockSlopeStart &&
+            createdPlanet.appearance.highlandColor == planet->appearance.highlandColor,
+            "created biome asset did not load into another component");
+    planet->settings.biome.rockSlopeStart = 0.33f;
+    Require(planet->SaveBiomeAsset(&error), "saving created biome asset failed: " + error);
+    PlanetBiomeAsset savedCreated;
+    Require(LoadPlanetBiomeAsset(createdPath, savedCreated, &error) &&
+            savedCreated.id == "custom_biome_id" &&
+            savedCreated.biome.rockSlopeStart == 0.33f,
+            "save did not preserve the authored biome asset id");
+
+    Voxel::VoxelPlanetComponent invalidScatter;
+    invalidScatter.planetScatterEnabled = true;
+    Require(!invalidScatter.Validate(&error),
+            "enabled scatter with an empty recipe passed validation");
+    invalidScatter.planetScatterRecipe = "recipe";
+    invalidScatter.planetScatterStreaming.unloadRadius =
+        invalidScatter.planetScatterStreaming.loadRadius * 0.5;
+    Require(!invalidScatter.Validate(&error),
+            "scatter unload radius below load radius passed validation");
+    invalidScatter.planetScatterStreaming.unloadRadius =
+        invalidScatter.planetScatterStreaming.loadRadius + 1.0;
+    Require(invalidScatter.Validate(&error),
+            "valid scatter settings failed validation: " + error);
 }
 
 } // namespace

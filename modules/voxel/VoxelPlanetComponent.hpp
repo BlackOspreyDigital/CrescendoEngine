@@ -53,6 +53,8 @@ namespace Crescendo::Voxel {
         // runtime cache state used by RefreshBiomeAsset for hot reload.
         std::string biomeAssetPath;
         uint64_t biomeAssetHash = 0;
+        // Asset identifier parsed from or created for the bound asset (runtime-only).
+        std::string biomeAssetId;
 
         // Planet-owned surface chunk streaming settings and runtime selection state.
         // cameraLocalPosition is filled by the renderer each frame and is not serialized.
@@ -77,6 +79,10 @@ namespace Crescendo::Voxel {
         bool Validate(std::string* error = nullptr) const;
         bool LoadBiomeAsset(const std::string& uri, std::string* error = nullptr);
         bool SaveBiomeAsset(std::string* error = nullptr);
+        // Creates or overwrites a biome asset at `uri` from current settings
+        // and binds it to this component. `assetId` must be non-empty.
+        bool CreateBiomeAsset(const std::string& uri, const std::string& assetId,
+                              std::string* error = nullptr);
         bool RefreshBiomeAsset(bool force = false, std::string* error = nullptr);
 
         std::string GetName() const override { return "Voxel Planet"; }

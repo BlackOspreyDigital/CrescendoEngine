@@ -45,6 +45,12 @@ namespace Crescendo {
                                PlanetSurfaceAppearance& appearance,
                                std::string* error = nullptr);
 
+    // Captures current planet biome and appearance values into a validated,
+    // serializable biome asset with the requested identifier.
+    PlanetBiomeAsset MakePlanetBiomeAsset(const std::string& id,
+                                          const PlanetDefinition& definition,
+                                          const PlanetSurfaceAppearance& appearance);
+
     // Deterministic biome classification matching the procedural surface
     // material direction. Weights are normalized to sum to one so the layers
     // can be consumed directly by Grove/landscape surface filters.

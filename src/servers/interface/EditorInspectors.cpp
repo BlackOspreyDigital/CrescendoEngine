@@ -46,7 +46,18 @@ namespace {
             planet.biomeAssetPath = pathBuffer;
             planet.biomeAssetHash = 0;
         }
+        char idBuffer[128]{};
+        const std::string idTrimmed = planet.biomeAssetId.substr(0, sizeof(idBuffer) - 1);
+        std::copy(idTrimmed.begin(), idTrimmed.end(), idBuffer);
+        if (ImGui::InputText("Biome Asset ID", idBuffer, sizeof(idBuffer)))
+            planet.biomeAssetId = idBuffer;
         static std::string feedback;
+        if (ImGui::Button("Create Biome Asset")) {
+            std::string error;
+            feedback = planet.CreateBiomeAsset(pathBuffer, idBuffer, &error) ?
+                "Biome asset created" : error;
+        }
+        ImGui::SameLine();
         if (ImGui::Button("Load Biome Asset")) {
             std::string error;
             feedback = planet.LoadBiomeAsset(pathBuffer, &error) ? "Biome asset loaded" : error;
@@ -61,8 +72,25 @@ namespace {
             std::string error;
             feedback = planet.RefreshBiomeAsset(true, &error) ? "Biome asset reloaded" : error;
         }
+        const ImGuiColorEditFlags swatchFlags = ImGuiColorEditFlags_NoTooltip |
+            ImGuiColorEditFlags_NoDragDrop | ImGuiColorEditFlags_NoAlpha;
+        glm::vec3 lowland = planet.appearance.lowlandColor;
+        glm::vec3 rock = planet.appearance.rockColor;
+        glm::vec3 highland = planet.appearance.highlandColor;
+        ImGui::TextDisabled("Palette preview:");
+        ImGui::ColorButton("##lowland", ImVec4(lowland.r, lowland.g, lowland.b, 1.0f),
+            swatchFlags, ImVec2(24.0f, 24.0f));
+        ImGui::SameLine();
+        ImGui::ColorButton("##rock", ImVec4(rock.r, rock.g, rock.b, 1.0f),
+            swatchFlags, ImVec2(24.0f, 24.0f));
+        ImGui::SameLine();
+        ImGui::ColorButton("##highland", ImVec4(highland.r, highland.g, highland.b, 1.0f),
+            swatchFlags, ImVec2(24.0f, 24.0f));
+        ImGui::SameLine();
+        ImGui::TextDisabled("lowland / rock / highland");
         if (!planet.biomeAssetPath.empty()) {
-            ImGui::TextDisabled("Bound: %s (hash %llu)", planet.biomeAssetPath.c_str(),
+            ImGui::TextDisabled("Bound: %s | ID: %s | hash %llu", planet.biomeAssetPath.c_str(),
+                planet.biomeAssetId.empty() ? "(derived)" : planet.biomeAssetId.c_str(),
                 static_cast<unsigned long long>(planet.biomeAssetHash));
         }
         std::string validationError;

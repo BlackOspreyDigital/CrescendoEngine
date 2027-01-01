@@ -212,6 +212,16 @@ namespace Crescendo {
         return true;
     }
 
+    PlanetBiomeAsset MakePlanetBiomeAsset(const std::string& id,
+                                          const PlanetDefinition& definition,
+                                          const PlanetSurfaceAppearance& appearance) {
+        PlanetBiomeAsset asset;
+        asset.id = id;
+        asset.biome = definition.biome;
+        asset.appearance = appearance;
+        return asset;
+    }
+
     PlanetBiomeSample SamplePlanetBiome(const PlanetDefinition& definition,
                                         const PlanetReferenceFrame& frame,
                                         glm::dvec3 worldPosition,

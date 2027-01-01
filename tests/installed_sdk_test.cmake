@@ -532,6 +532,9 @@ int main(int argc, char* argv[]) {
     Crescendo::PlanetBiomeAsset installedBiomeAssetParsed;
     if (!Crescendo::ParsePlanetBiomeAssetJson(installedBiomeAssetJson,
             installedBiomeAssetParsed) || installedBiomeAssetParsed.id != "installed_probe") return 26;
+    const auto installedMadeBiomeAsset = Crescendo::MakePlanetBiomeAsset(
+        "made_probe", installedPlanetProbe, installedPlanetAppearance);
+    if (installedMadeBiomeAsset.id != "made_probe" || !installedMadeBiomeAsset.Validate()) return 32;
     installedPlanetProbe.biome.rockSlopeStart = 0.20f;
     installedPlanetProbe.biome.highlandAltitudeEnd = 0.90f;
     if (!installedPlanetProbe.biome.Validate()) return 25;
