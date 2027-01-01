@@ -106,7 +106,8 @@ namespace {
     }
 
     void DrawPlanetScatterInspector(Voxel::VoxelPlanetComponent& planet,
-                                    const std::vector<Grove::ScatterRecipe>& recipes) {
+                                    const Grove::Vegetation& vegetation) {
+        const auto& recipes = vegetation.ScatterRecipes();
         ImGui::SeparatorText("Planet Grove Scatter");
         if (ImGui::Button("Add Scatter Layer")) {
             Voxel::PlanetGroveScatterLayer layer;
@@ -138,6 +139,35 @@ namespace {
                 ImGui::EndCombo();
             }
             auto& settings = layer.streaming;
+            ImGui::TextDisabled("Edit the recipe in Grove Scatter for seed, density, spacing, scale and surface filters.");
+            auto& placement = settings.placement;
+            float alignment = static_cast<float>(placement.normalAlignment);
+            if (ImGui::SliderFloat("Terrain Normal Alignment", &alignment, 0.0f, 1.0f))
+                placement.normalAlignment = alignment;
+            ImGui::Checkbox("Random Yaw", &placement.randomYaw);
+            if (placement.presets.empty()) ImGui::TextDisabled("Using recipe species");
+            int removePreset = -1;
+            for (std::size_t i = 0; i < placement.presets.size(); ++i) {
+                ImGui::PushID(static_cast<int>(i) + 100);
+                auto& preset = placement.presets[i];
+                ImGui::TextUnformatted(preset.species.c_str());
+                if (ImGui::InputDouble("Weight", &preset.weight, 0.1, 1.0, "%.2f"))
+                    preset.weight = std::max(0.0, preset.weight);
+                ImGui::SameLine();
+                if (ImGui::SmallButton("Remove Preset")) removePreset = static_cast<int>(i);
+                ImGui::PopID();
+            }
+            if (removePreset >= 0) placement.presets.erase(placement.presets.begin() + removePreset);
+            if (placement.presets.size() < PlanetGrovePlacementSettings::MaxPresets &&
+                ImGui::BeginCombo("Add Preset", "(loaded Grove species)")) {
+                for (const auto& species : vegetation.SpeciesList()) {
+                    const bool used = std::any_of(placement.presets.begin(), placement.presets.end(),
+                        [&](const auto& preset) { return preset.species == species.path; });
+                    if (!used && ImGui::Selectable(species.path.c_str()))
+                        placement.presets.push_back({species.path});
+                }
+                ImGui::EndCombo();
+            }
             if (ImGui::InputDouble("Load Radius", &settings.loadRadius, 16.0, 64.0, "%.0f"))
                 settings.loadRadius = std::max(0.0, settings.loadRadius);
             if (ImGui::InputDouble("Unload Radius", &settings.unloadRadius, 16.0, 64.0, "%.0f"))

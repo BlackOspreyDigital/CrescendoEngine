@@ -352,6 +352,127 @@ void CheckRegionBudgetSerialization() {
             "oversized resident per-region budget was accepted");
 }
 
+void CheckSeededPresetsAcrossCellBoundaries() {
+    auto definition = TestPlanet();
+    PlanetReferenceFrame frame;
+    auto recipe = TestRecipe();
+    recipe.minSpacing = 18.0;
+    const int level = PlanetGroveScatterLevel(definition, recipe.cellSize);
+    const PlanetChunkHierarchy hierarchy(definition, {1, level, 1});
+    const auto cell = hierarchy.MakeKey(PlanetCubeFace::PositiveX, level, 0, 0);
+    PlanetGrovePlacementSettings settings;
+    settings.presets = {{"oak", 3.0, 2}, {"pine", 1.0, 4}};
+    settings.normalAlignment = 1.0;
+    settings.randomYaw = false;
+    const auto generate = [&](const PlanetChunkKey& key) {
+        return GeneratePlanetGroveCell(definition, frame, recipe, 1, key, nullptr, nullptr, settings);
+    };
+    std::set<std::string> ids;
+    const auto placements = generate(cell);
+    const auto repeated = generate(cell);
+    Require(!placements.empty() && repeated.size() == placements.size(),
+        "seeded palette produced no deterministic placements");
+    unsigned oak = 0;
+    unsigned pine = 0;
+    PlanetBiomeSurfaceSampler sampler(definition, frame);
+    for (std::size_t i = 0; i < placements.size(); ++i) {
+        const auto& tree = placements[i];
+        const auto& again = repeated[i];
+        Require(tree.id == again.id && tree.species == again.species && tree.variant == again.variant &&
+            tree.position == again.position && tree.scale == again.scale,
+            "seeded palette changed regenerated placements");
+        Require(ids.insert(tree.id).second && tree.yawDegrees == 0.0f, "duplicate placement or nonzero fixed yaw");
+        if (tree.species == "oak" && tree.variant < 2) ++oak;
+        else if (tree.species == "pine" && tree.variant < 4) ++pine;
+        else Require(false, "palette selected an invalid species or variant");
+        SurfaceQuery query;
+        query.position = tree.position;
+        SurfaceSample sample;
+        Require(sampler.Sample(query, sample) && glm::distance(sample.position, tree.position) < 1e-6 &&
+            glm::dot(sample.normal, tree.up) > 0.9999f,
+            "normal-aligned tree does not match the sampled planet surface");
+    }
+    for (std::size_t i = 0; i < placements.size(); ++i)
+        for (std::size_t j = 0; j < i; ++j)
+            Require(glm::distance(placements[i].position, placements[j].position) >= recipe.minSpacing,
+                "spacing failed within the owning region");
+    bool checkedSameFace = false;
+    bool checkedOtherFace = false;
+    for (const auto& neighbor : hierarchy.Neighbors(cell)) {
+        const auto adjacent = generate(neighbor);
+        if (adjacent.empty()) continue;
+        checkedSameFace |= neighbor.face == cell.face;
+        checkedOtherFace |= neighbor.face != cell.face;
+        for (const auto& tree : adjacent) {
+            Require(ids.insert(tree.id).second, "placement ID is shared across regions");
+            for (const auto& current : placements)
+                Require(glm::distance(tree.position, current.position) >= recipe.minSpacing,
+                    "spacing failed across a region or cube-face seam");
+        }
+    }
+    Require(checkedSameFace && checkedOtherFace, "fixture did not exercise both seam types");
+    Require(oak + pine == placements.size(), "palette did not account for all placements");
+    const double spacing = recipe.minSpacing;
+    recipe.minSpacing = 0.0;
+    const auto unthinned = generate(cell);
+    const auto unthinnedOak = std::count_if(unthinned.begin(), unthinned.end(), [](const auto& tree) {
+        return tree.species == "oak";
+    });
+    Require(unthinnedOak > static_cast<std::ptrdiff_t>(unthinned.size() / 2) &&
+        static_cast<std::size_t>(unthinnedOak) < unthinned.size(),
+        "weighted palette did not prefer oak while still selecting pine");
+    bool wouldBreakFaceSpacing = false;
+    bool wouldBreakRegionSpacing = false;
+    for (const auto& neighbor : hierarchy.Neighbors(cell)) {
+        const auto adjacent = generate(neighbor);
+        for (const auto& tree : adjacent) {
+            for (const auto& current : unthinned) {
+                if (glm::distance(tree.position, current.position) >= spacing) continue;
+                if (neighbor.face == cell.face) wouldBreakRegionSpacing = true;
+                else wouldBreakFaceSpacing = true;
+            }
+        }
+    }
+    Require(wouldBreakRegionSpacing && wouldBreakFaceSpacing,
+        "unthinned fixture did not reproduce a spacing conflict across both seam types");
+    recipe.minSpacing = spacing;
+
+    const auto sharesPosition = [&](const auto& changed) {
+        return std::any_of(changed.begin(), changed.end(), [&](const auto& candidate) {
+            return std::any_of(placements.begin(), placements.end(), [&](const auto& original) {
+                return candidate.position == original.position;
+            });
+        });
+    };
+    ++definition.seed;
+    const auto reseededPlanet = generate(cell);
+    Require(!reseededPlanet.empty() && !sharesPosition(reseededPlanet),
+        "planet seed did not influence placement positions");
+    --definition.seed;
+    ++recipe.seed;
+    const auto reseededFoliage = generate(cell);
+    Require(!reseededFoliage.empty() && !sharesPosition(reseededFoliage),
+        "foliage seed did not influence placement positions");
+
+    --recipe.seed;
+    PlanetGroveScatterStreamingSettings streamSettings;
+    streamSettings.placement = settings;
+    streamSettings.maxResidentCells = 4;
+    PlanetGroveScatterStreamer streamer(definition, frame, recipe, 1, streamSettings);
+    const auto camera = glm::normalize(placements.front().position) * (static_cast<double>(definition.radius) + 80.0);
+    std::string error;
+    Require(streamer.Update(camera, &error), error);
+    const auto first = streamer.Placements();
+    Require(!first.empty(), "weighted streamer did not load placements");
+    Require(streamer.Update(-camera, &error) && streamer.Update(camera, &error), error);
+    const auto& regenerated = streamer.Placements();
+    Require(first.size() == regenerated.size(), "weighted placements changed count after unloading");
+    for (std::size_t i = 0; i < first.size(); ++i)
+        Require(first[i].id == regenerated[i].id && first[i].position == regenerated[i].position &&
+            first[i].species == regenerated[i].species && first[i].variant == regenerated[i].variant,
+            "weighted placement identity changed after reloading its region");
+}
+
 void CheckPlanetGroveStreaming() {
     const PlanetDefinition definition = TestPlanet();
     const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(
@@ -978,6 +1099,7 @@ int main() {
     try {
         CheckPlacementOrientation();
         CheckCellIdentityAndGeneration();
+        CheckSeededPresetsAcrossCellBoundaries();
         CheckRegionCapacityBudgets();
         CheckRegionBudgetSerialization();
         CheckPlanetGroveStreaming();

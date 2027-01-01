@@ -223,6 +223,10 @@ void CheckSerializationRoundTrip() {
     oakLayer.streaming.workerThreads = 2;
     oakLayer.streaming.maxPendingJobs = 5;
     oakLayer.streaming.requireResidentTerrain = true;
+    oakLayer.streaming.placement.presets = {{"project://assets/oak.tree", 3.0},
+        {"project://assets/pine.tree", 1.0}};
+    oakLayer.streaming.placement.normalAlignment = 0.35;
+    oakLayer.streaming.placement.randomYaw = false;
     planet->planetScatterLayers.push_back(oakLayer);
     Voxel::PlanetGroveScatterLayer pineLayer;
     pineLayer.enabled = false;
@@ -393,6 +397,8 @@ void CheckSerializationRoundTrip() {
             loadedOak.streaming.workerThreads == 2 &&
             loadedOak.streaming.maxPendingJobs == 5 &&
             loadedOak.streaming.requireResidentTerrain &&
+            loadedOak.streaming.placement == oakLayer.streaming.placement &&
+            loadedPine.streaming.placement == PlanetGrovePlacementSettings{} &&
             !loadedPine.enabled && loadedPine.recipe == "planet_pine_scatter" &&
             loadedPine.streaming.maxResidentCells == 4 &&
             loadedPine.streaming.maxResidentInstances == 128,

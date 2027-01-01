@@ -1536,8 +1536,14 @@ int main() {
         recipe.surface.allowedLayers = {"planet_lowland", "planet_rock", "planet_highland"};
         recipe.surface.minAllowedWeight = 0.99f;
         std::string scatterError;
+        auto secondSpecies = species;
+        secondSpecies.id = "engine_scatter_preset";
+        secondSpecies.variants.push_back(secondSpecies.variants.front());
+        scatterPlanet->planetScatterLayers[0].streaming.placement.presets =
+            {{species.id, 0.0}, {secondSpecies.id, 1.0}};
         const bool scatterConfigured =
             engine.scene.vegetation.AddSpecies(species.id, species, &scatterError) &&
+            engine.scene.vegetation.AddSpecies(secondSpecies.id, secondSpecies, &scatterError) &&
             engine.scene.vegetation.AddScatterRecipe(recipe, &scatterError);
         expect(scatterConfigured, "Engine scatter test configured vegetation: " + scatterError);
         engine.scene.RefreshCaches();
@@ -1547,6 +1553,13 @@ int main() {
                 PlanetGroveProviderId(scatterPlanet->settings.id, recipe.id);
             expect(engine.scene.vegetation.ProviderPlacementCount(providerId) > 0,
                    "Engine orchestrates planet Grove scatter providers");
+            bool usedSecondVariant = false;
+            for (const auto& placement : engine.scene.vegetation.Placements()) {
+                if (placement.planetId != scatterPlanet->settings.id || placement.owner != recipe.id) continue;
+                expect(placement.species == secondSpecies.id, "weighted planet layer ignores a zero-weight preset");
+                usedSecondVariant |= placement.variant == 1;
+            }
+            expect(usedSecondVariant, "planet layer uses the selected preset's prepared variant count");
             expect(scatterPlanet->planetScatterActive &&
                    scatterPlanet->planetScatterProviderId == providerId &&
                    scatterPlanet->planetScatterProviderPlacements > 0 &&

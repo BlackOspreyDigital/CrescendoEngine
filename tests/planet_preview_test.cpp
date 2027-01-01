@@ -11,6 +11,7 @@
 #include <crescendo/PlanetCamera.hpp>
 #include <crescendo/PlanetChunk.hpp>
 #include <crescendo/PlanetStreaming.hpp>
+#include <crescendo/PlanetSurface.hpp>
 #include <crescendo/Scene.hpp>
 
 #include <SDL2/SDL.h>
@@ -390,6 +391,44 @@ int RunHandoffChild(Engine& engine, RenderingServer& renderer) {
     return 0;
 }
 
+int RunGroveWorldScatter(Engine& engine, RenderingServer& renderer) {
+    for (auto* entity : engine.scene.entities) {
+        const auto* planet = entity->GetComponent<Voxel::VoxelPlanetComponent>();
+        if (!planet || planet->planetScatterLayers.empty()) continue;
+        const auto& layer = planet->planetScatterLayers.front();
+        const auto frame = planet->ReferenceFrame();
+        SurfaceQuery query;
+        query.position = frame.ToWorld(glm::normalize(glm::dvec3(-1.0, -1.0, 0.0)) *
+            static_cast<double>(planet->settings.radius));
+        SurfaceSample surface;
+        if (!SamplePlanetSurface(planet->settings, frame, query, surface)) return 97;
+        auto& camera = *renderer.GetMainCamera();
+        const glm::dvec3 up(surface.up);
+        const auto ahead = glm::normalize(glm::cross(glm::dvec3(0.0, 0.0, 1.0), up));
+        camera.WorldUp = surface.up;
+        camera.Position = surface.position + up * 100.0 - ahead * 120.0;
+        camera.LookAt(surface.position + ahead * 200.0);
+        for (int attempt = 0; attempt < 100; ++attempt) {
+            engine.Update();
+            engine.Render();
+            const auto stats = renderer.GetGroveStats();
+            if (layer.providerPlacements > layer.streaming.maxResidentInstances) return 98;
+            if (layer.providerPlacements > 0 && stats.speciesCount >= 2 && stats.gpuResident &&
+                stats.gpuDrivenSelection && stats.residentInstances > 0 && stats.gpuCullDraws > 0) {
+                std::cout << "[groveworld-scatter] placements=" << layer.providerPlacements
+                          << " species=" << stats.speciesCount << " gpuResident=" << stats.residentInstances
+                          << " indirectDraws=" << stats.gpuCullDraws << '\n';
+                return 0;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::cerr << "[groveworld-scatter] missing streamed preset draws: " << layer.error << '\n';
+        return 99;
+    }
+    std::cerr << "[groveworld-scatter] project has no configured planetary scatter layer\n";
+    return 99;
+}
+
 int RunChild(const std::string& fixture, int width, int height, int msaa, const std::string& cameraName) {
     const fs::path cachePath = fs::temp_directory_path() /
         ("crescendo-planet-preview-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -407,7 +446,8 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
     auto outline = cameraName == "outline" ? std::make_unique<OutlinePresentation>() : nullptr;
     auto* outlineView = outline.get();
     std::unique_ptr<NativePresentation> presentation = std::move(outline);
-    if (!presentation) presentation = std::make_unique<EditorUI>(cameraName == "handoff");
+    const bool groveWorld = cameraName == "grove-scatter";
+    if (!presentation) presentation = std::make_unique<EditorUI>(cameraName == "handoff" || groveWorld);
 
     Engine engine(nullptr, nullptr);
     if (!engine.Initialize("Planet Preview", width, height, fixture,
@@ -424,9 +464,10 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
     renderer->SetVSyncEnabled(false);
     renderer->SetSimulationTimeOverride(0.0f);
     const bool handoff = cameraName == "handoff";
-    if (!engine.OpenProject((fs::path(fixture) / (handoff ? "scenes/main.json" : "scene.json")).string(), fixture))
+    if (!engine.OpenProject((fs::path(fixture) / (handoff || groveWorld ? "scenes/main.json" : "scene.json")).string(), fixture))
         return 79;
     if (handoff) return RunHandoffChild(engine, *renderer);
+    if (groveWorld) return RunGroveWorldScatter(engine, *renderer);
 
     CBaseEntity* planet = engine.scene.CreateEntity("prop_dynamic");
     planet->targetName = "Voxel Planet Preview";

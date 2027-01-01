@@ -9,7 +9,7 @@ namespace Crescendo {
     class PhysicsServer;
     class Camera;
     class PlanetOrbitController;
-    namespace Grove { struct ScatterRecipe; }
+    namespace Grove { class Vegetation; }
     namespace Voxel { class VoxelPlanetComponent; }
 
     void DrawPlanetCameraInspector(const Voxel::VoxelPlanetComponent& planet,
@@ -17,7 +17,7 @@ namespace Crescendo {
     void DrawPlanetSurfaceAndBiomeInspector(Voxel::VoxelPlanetComponent& planet);
     void DrawPlanetBiomeAssetInspector(Voxel::VoxelPlanetComponent& planet);
     void DrawPlanetScatterInspector(Voxel::VoxelPlanetComponent& planet,
-                                    const std::vector<Grove::ScatterRecipe>& recipes);
+                                    const Grove::Vegetation& vegetation);
     void TranslateEntityHierarchy(CBaseEntity& entity, const glm::dvec3& delta, PhysicsServer* physics);
     void SetEntityHierarchyRotationScale(CBaseEntity& entity, const glm::vec3& angles,
                                          glm::vec3 scale, PhysicsServer* physics);

@@ -14,5 +14,6 @@ bool Validate(const nlohmann::json& sceneJson, const std::string& projectRoot, s
 
 // Returns the "Vegetation" node, or null JSON when the layer has no species/placements.
 nlohmann::json Serialize(const Grove::Vegetation& vegetation, std::string* error = nullptr);
+nlohmann::json SerializeScatterRecipe(const Grove::ScatterRecipe& recipe, std::string* error = nullptr);
 
 } // namespace Crescendo::GroveSceneSerializer

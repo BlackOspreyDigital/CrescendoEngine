@@ -15,6 +15,7 @@
 #include "scene/BaseEntity.hpp"
 #include "servers/networking/NetworkingServer.hpp"
 #include "IO/PlanetSceneSerializer.hpp"
+#include "IO/GroveSceneSerializer.hpp"
 #include "IO/SceneSerializer.hpp"
 #include "IO/VirtualFileSystem.hpp"
 #include "modules/voxel/VoxelPlanetComponent.hpp"
@@ -217,15 +218,41 @@ namespace Crescendo {
                         }
                         continue;
                     }
-                    const std::string layerSignature =
-                        PlanetScatterLayerSignature(*planet, layer, *entity);
+                    const std::string layerSignature = PlanetScatterLayerSignature(*planet, layer, *entity) +
+                        GroveSceneSerializer::SerializeScatterRecipe(*recipeIt).dump();
                     const auto trackedIt = trackedLayers.find(layer.recipe);
                     const bool layerChanged = trackedIt == trackedLayers.end() ||
                         trackedIt->second != layerSignature;
                     if (layerChanged) {
                         std::string error;
-                        if (!state.coordinator.AddPlanetLayer(planet->settings, frame, *recipeIt, 1,
-                                                              layer.streaming, &error)) {
+                        auto settings = layer.streaming;
+                        auto recipe = *recipeIt;
+                        const auto resolve = [&](std::string& path) -> std::size_t {
+                            const auto* species = scene.vegetation.FindSpecies(path);
+                            if (!species) species = scene.vegetation.FindSpecies(
+                                VirtualFileSystem::Get().CanonicalProjectReference(path, nullptr));
+                            if (!species) return 0;
+                            path = species->path;
+                            return species->prepared.variants.size();
+                        };
+                        std::size_t variants = 1;
+                        if (settings.placement.presets.empty()) {
+                            variants = resolve(recipe.species);
+                            if (variants == 0) error = "Grove species not loaded: " + recipe.species;
+                        } else {
+                            for (auto& preset : settings.placement.presets) {
+                                preset.variants = resolve(preset.species);
+                                if (!preset.variants) {
+                                    error = "Grove preset not loaded: " + preset.species;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!error.empty() || !state.coordinator.AddPlanetLayer(
+                                planet->settings, frame, recipe, variants, settings, &error)) {
+                            if (state.coordinator.HasPlanetLayer(planetId, layer.recipe))
+                                state.coordinator.RemovePlanetLayer(planetId, layer.recipe, &scene.vegetation);
+                            trackedLayers.erase(layer.recipe);
                             if (!error.empty())
                                 std::cerr << "[PlanetGrove] Planet " << planetId << " recipe '"
                                           << layer.recipe << "' scatter setup failed: " << error << '\n';

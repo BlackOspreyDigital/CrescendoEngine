@@ -243,6 +243,25 @@ namespace Crescendo::PlanetSceneSerializer {
                     layer.streaming.maxPendingJobs = std::clamp(integerValue, 1, 64);
                 if (!ReadBool(object, "RequireResidentTerrain", layer.streaming.requireResidentTerrain,
                               false, error, path)) return false;
+                auto& placement = layer.streaming.placement;
+                if (!ReadNumber(object, "NormalAlignment", placement.normalAlignment, false, error, path) ||
+                    !ReadBool(object, "RandomYaw", placement.randomYaw, false, error, path))
+                    return false;
+                if (const auto presets = object.find("Presets"); presets != object.end()) {
+                    if (!presets->is_array() || presets->size() > PlanetGrovePlacementSettings::MaxPresets)
+                        return Fail(&error, path + ".Presets must be an array of at most 16 presets");
+                    for (const auto& item : *presets) {
+                        if (!item.is_object() || !item.contains("Species") || !item["Species"].is_string())
+                            return Fail(&error, path + ".Presets entries must contain a Species path");
+                        PlanetGrovePresetWeight preset;
+                        preset.species = item["Species"].get<std::string>();
+                        if (!ReadNumber(item, "Weight", preset.weight, false, error, path + ".Presets")) return false;
+                        placement.presets.push_back(std::move(preset));
+                    }
+                }
+                std::string placementError;
+                if (!ValidatePlanetGrovePlacementSettings(placement, &placementError))
+                    return Fail(&error, path + ": " + placementError);
                 layer.streaming.loadRadius = std::max(0.0, layer.streaming.loadRadius);
                 layer.streaming.unloadRadius = std::max(layer.streaming.loadRadius,
                     layer.streaming.unloadRadius);
@@ -422,6 +441,15 @@ namespace Crescendo::PlanetSceneSerializer {
                 {"MaxPendingJobs", layer.streaming.maxPendingJobs},
                 {"RequireResidentTerrain", layer.streaming.requireResidentTerrain}
             });
+            auto& item = scatterLayers.back();
+            const auto& placement = layer.streaming.placement;
+            if (placement.normalAlignment != 0.0) item["NormalAlignment"] = placement.normalAlignment;
+            if (!placement.randomYaw) item["RandomYaw"] = false;
+            if (!placement.presets.empty()) {
+                auto& presets = item["Presets"] = nlohmann::json::array();
+                for (const auto& preset : placement.presets)
+                    presets.push_back({{"Species", preset.species}, {"Weight", preset.weight}});
+            }
         }
         out["Scatter"] = {{"Layers", std::move(scatterLayers)}};
         out["PreviewResolution"] = component.previewResolution;

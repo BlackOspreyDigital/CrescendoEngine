@@ -35,6 +35,32 @@ namespace Crescendo {
     glm::vec3 PlanetGroveTangentWind(const glm::vec3& up,
                                      const glm::vec3& worldWindDirection);
 
+    struct PlanetGrovePresetWeight {
+        std::string species;
+        double weight = 1.0;
+        // Resolved from the prepared Grove species at runtime; not serialized.
+        std::size_t variants = 1;
+
+        bool operator==(const PlanetGrovePresetWeight& other) const {
+            return species == other.species && weight == other.weight && variants == other.variants;
+        }
+    };
+
+    struct PlanetGrovePlacementSettings {
+        static constexpr std::size_t MaxPresets = 16;
+        std::vector<PlanetGrovePresetWeight> presets;
+        double normalAlignment = 0.0;
+        bool randomYaw = true;
+
+        bool operator==(const PlanetGrovePlacementSettings& other) const {
+            return presets == other.presets && normalAlignment == other.normalAlignment &&
+                randomYaw == other.randomYaw;
+        }
+    };
+
+    bool ValidatePlanetGrovePlacementSettings(const PlanetGrovePlacementSettings& settings,
+                                             std::string* error = nullptr);
+
     // Generates deterministic Grove placements for one planet scatter cell.
     // Surface layers come from PlanetBiomeSurfaceSampler, placements carry
     // world-space tangent `up`, `planetId`/`regionId`, and the recipe surface
@@ -47,7 +73,8 @@ namespace Crescendo {
         std::size_t variantCount,
         const PlanetChunkKey& cell,
         Grove::ScatterStats* stats = nullptr,
-        std::string* error = nullptr);
+        std::string* error = nullptr,
+        const PlanetGrovePlacementSettings& placementSettings = {});
 
     struct PlanetGroveCellOrder {
         bool operator()(const PlanetChunkKey& a, const PlanetChunkKey& b) const;
@@ -66,6 +93,7 @@ namespace Crescendo {
         // When set before Update, coordinator-created streamers gate cells by
         // terrain surface-chunk residency (Phase 13F bridge).
         bool requireResidentTerrain = false;
+        PlanetGrovePlacementSettings placement;
     };
 
     struct PlanetGroveScatterStreamingStats {

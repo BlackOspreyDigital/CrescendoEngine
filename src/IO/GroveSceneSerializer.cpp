@@ -693,68 +693,73 @@ Json Serialize(const Grove::Vegetation& vegetation, std::string* error) {
     if (!recipes.empty()) {
         auto& scatter = result["Scatter"] = Json::array();
         for (const auto& recipe : recipes) {
-            const std::string canonical =
-                VirtualFileSystem::Get().CanonicalProjectReference(recipe.species, nullptr);
-            if (canonical.empty()) {
-                Fail(error, "Vegetation scatter recipe '" + recipe.id + "' has an invalid species reference");
-                return Json();
-            }
-            Json item;
-            item["Id"] = recipe.id;
-            item["Species"] = canonical;
-            item["Seed"] = recipe.seed;
-            item["DensityPerHectare"] = recipe.densityPerHectare;
-            item["CellSize"] = recipe.cellSize;
-            item["MinSpacing"] = recipe.minSpacing;
-            item["MaxSlopeDegrees"] = recipe.maxSlopeDegrees;
-            item["MinHeight"] = recipe.minHeight;
-            item["MaxHeight"] = recipe.maxHeight;
-             item["RoadShoulder"] = recipe.roadShoulder;
-             item["RoadSafetySetback"] = recipe.roadSafetySetback;
-             item["TreeRadius"] = recipe.treeRadius;
-             item["MinRoadEdgeDistance"] = recipe.minRoadEdgeDistance;
-             item["MaxRoadEdgeDistance"] = recipe.maxRoadEdgeDistance;
-             item["DensityVariation"] = recipe.densityVariation;
-             item["ClusterScale"] = recipe.clusterScale;
-             item["ScaleMin"] = recipe.scaleMin;
-            item["ScaleMax"] = recipe.scaleMax;
-            item["IncludeRoadBarriers"] = recipe.includeRoadBarriers;
-            item["Enabled"] = recipe.enabled;
-            const auto& surface = recipe.surface;
-            const bool surfaceSerialized = surface.enabled || !surface.allowedLayers.empty() ||
-                !surface.excludedLayers.empty() || surface.minAllowedWeight != 0.5 ||
-                surface.excludedThreshold != 0.05 || surface.densityFromWeight != 0.0 ||
-                surface.edgeClearance != 0.0;
-            if (surfaceSerialized) {
-                item["Surface"] = {
-                    {"Enabled", surface.enabled},
-                    {"AllowedLayers", surface.allowedLayers},
-                    {"ExcludedLayers", surface.excludedLayers},
-                    {"MinAllowedWeight", surface.minAllowedWeight},
-                    {"ExcludedThreshold", surface.excludedThreshold},
-                    {"DensityFromWeight", surface.densityFromWeight},
-                    {"EdgeClearance", surface.edgeClearance}
-                };
-            }
-            auto& exclusions = item["Exclusions"] = Json::array();
-            for (const auto& exclusion : recipe.exclusions) {
-                Json entry;
-                if (exclusion.shape == Grove::ScatterExclusion::Shape::Circle) {
-                    entry["Shape"] = "Circle";
-                    entry["Center"] = {exclusion.center.x, exclusion.center.y};
-                    entry["Radius"] = exclusion.radius;
-                } else {
-                    entry["Shape"] = "Polygon";
-                    auto& points = entry["Points"] = Json::array();
-                    for (const auto& point : exclusion.points) points.push_back({point.x, point.y});
-                }
-                entry["Margin"] = exclusion.margin;
-                exclusions.push_back(std::move(entry));
-            }
+            auto item = SerializeScatterRecipe(recipe, error);
+            if (item.is_null()) return Json();
             scatter.push_back(std::move(item));
         }
     }
     return result;
+}
+
+nlohmann::json SerializeScatterRecipe(const Grove::ScatterRecipe& recipe, std::string* error) {
+    const std::string canonical = VirtualFileSystem::Get().CanonicalProjectReference(recipe.species, nullptr);
+    if (canonical.empty()) {
+        Fail(error, "Vegetation scatter recipe '" + recipe.id + "' has an invalid species reference");
+        return Json();
+    }
+    Json item;
+    item["Id"] = recipe.id;
+    item["Species"] = canonical;
+    item["Seed"] = recipe.seed;
+    item["DensityPerHectare"] = recipe.densityPerHectare;
+    item["CellSize"] = recipe.cellSize;
+    item["MinSpacing"] = recipe.minSpacing;
+    item["MaxSlopeDegrees"] = recipe.maxSlopeDegrees;
+    item["MinHeight"] = recipe.minHeight;
+    item["MaxHeight"] = recipe.maxHeight;
+    item["RoadShoulder"] = recipe.roadShoulder;
+    item["RoadSafetySetback"] = recipe.roadSafetySetback;
+    item["TreeRadius"] = recipe.treeRadius;
+    item["MinRoadEdgeDistance"] = recipe.minRoadEdgeDistance;
+    item["MaxRoadEdgeDistance"] = recipe.maxRoadEdgeDistance;
+    item["DensityVariation"] = recipe.densityVariation;
+    item["ClusterScale"] = recipe.clusterScale;
+    item["ScaleMin"] = recipe.scaleMin;
+    item["ScaleMax"] = recipe.scaleMax;
+    item["IncludeRoadBarriers"] = recipe.includeRoadBarriers;
+    item["Enabled"] = recipe.enabled;
+    const auto& surface = recipe.surface;
+    const bool surfaceSerialized = surface.enabled || !surface.allowedLayers.empty() ||
+        !surface.excludedLayers.empty() || surface.minAllowedWeight != 0.5 ||
+        surface.excludedThreshold != 0.05 || surface.densityFromWeight != 0.0 ||
+        surface.edgeClearance != 0.0;
+    if (surfaceSerialized) {
+        item["Surface"] = {
+            {"Enabled", surface.enabled},
+            {"AllowedLayers", surface.allowedLayers},
+            {"ExcludedLayers", surface.excludedLayers},
+            {"MinAllowedWeight", surface.minAllowedWeight},
+            {"ExcludedThreshold", surface.excludedThreshold},
+            {"DensityFromWeight", surface.densityFromWeight},
+            {"EdgeClearance", surface.edgeClearance}
+        };
+    }
+    auto& exclusions = item["Exclusions"] = Json::array();
+    for (const auto& exclusion : recipe.exclusions) {
+        Json entry;
+        if (exclusion.shape == Grove::ScatterExclusion::Shape::Circle) {
+            entry["Shape"] = "Circle";
+            entry["Center"] = {exclusion.center.x, exclusion.center.y};
+            entry["Radius"] = exclusion.radius;
+        } else {
+            entry["Shape"] = "Polygon";
+            auto& points = entry["Points"] = Json::array();
+            for (const auto& point : exclusion.points) points.push_back({point.x, point.y});
+        }
+        entry["Margin"] = exclusion.margin;
+        exclusions.push_back(std::move(entry));
+    }
+    return item;
 }
 
 } // namespace Crescendo::GroveSceneSerializer
