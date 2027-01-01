@@ -2,6 +2,8 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
+#include <set>
 #include <tuple>
 
 namespace Crescendo {
@@ -294,23 +296,13 @@ namespace Crescendo {
         const int maxChunks = std::max(PlanetCubeFaceCount * settings_.radialBandCount, selection.maxChunks);
         const double maxViewDistance = (std::isfinite(selection.maxViewDistance) &&
             selection.maxViewDistance > 0.0) ? selection.maxViewDistance : 0.0;
-        const auto boundsFor = [&](const PlanetChunkKey& key, double& nearestDistance) {
+        const auto boundsFor = [&](const PlanetChunkKey& key) {
             const PlanetChunkBounds bounds = Bounds(key);
             const double radius = std::max(bounds.Radius(), 1e-6);
             const double centerDistance = glm::length(selection.cameraLocalPosition - bounds.Center());
-            nearestDistance = std::max(0.0, centerDistance - radius);
+            const double nearestDistance = std::max(0.0, centerDistance - radius);
             return std::pair<double, double>{radius / std::max(nearestDistance, radius * 0.05), nearestDistance};
         };
-        for (int face = 0; face < PlanetCubeFaceCount; ++face) {
-            for (int band = 0; band < settings_.radialBandCount; ++band) {
-                const PlanetChunkKey root = RootKey(static_cast<PlanetCubeFace>(face), band);
-                double nearestDistance = 0.0;
-                (void)boundsFor(root, nearestDistance);
-                if (maxViewDistance > 0.0 && nearestDistance > maxViewDistance) continue;
-                selected.push_back(root);
-            }
-        }
-
         const auto previouslyHadDetail = [&](const PlanetChunkKey& key) {
             for (const PlanetChunkKey& prior : previous) {
                 if (prior.planetId == key.planetId && prior.face == key.face &&
@@ -334,21 +326,44 @@ namespace Crescendo {
         const double bias = std::isfinite(selection.lodBias) ?
             std::pow(2.0, -std::clamp(static_cast<double>(selection.lodBias), -4.0, 4.0)) : 1.0;
         baseThreshold *= bias;
+        const double hysteresisScale =
+            std::max(0.0, 1.0 - static_cast<double>(std::clamp(selection.hysteresis, 0.0f, 1.0f)));
+
+        struct Candidate {
+            PlanetChunkKey key;
+            double score = 0.0;
+            double nearestDistance = 0.0;
+            bool hadDetail = false;
+        };
+        const auto makeCandidate = [&](const PlanetChunkKey& key) {
+            const auto [score, nearestDistance] = boundsFor(key);
+            return Candidate{key, score, nearestDistance, previouslyHadDetail(key)};
+        };
+        std::vector<Candidate> candidates;
+        candidates.reserve(static_cast<std::size_t>(maxChunks) + 8);
+        for (int face = 0; face < PlanetCubeFaceCount; ++face) {
+            for (int band = 0; band < settings_.radialBandCount; ++band) {
+                const PlanetChunkKey root = RootKey(static_cast<PlanetCubeFace>(face), band);
+                Candidate candidate = makeCandidate(root);
+                if (maxViewDistance > 0.0 && candidate.nearestDistance > maxViewDistance) continue;
+                candidates.push_back(candidate);
+            }
+        }
 
         for (int iteration = 0; iteration < maxChunks * 4; ++iteration) {
             int best = -1;
             double bestScore = -std::numeric_limits<double>::infinity();
-            for (int i = 0; i < static_cast<int>(selected.size()); ++i) {
-                const PlanetChunkKey& key = selected[static_cast<size_t>(i)];
+            for (int i = 0; i < static_cast<int>(candidates.size()); ++i) {
+                const Candidate& candidate = candidates[static_cast<std::size_t>(i)];
+                const PlanetChunkKey& key = candidate.key;
                 if (!IsValid(key) || key.level >= maxLevel) continue;
-                double nearestDistance = 0.0;
-                double score = boundsFor(key, nearestDistance).first;
-                if (maxViewDistance > 0.0 && nearestDistance > maxViewDistance) continue;
+                if (maxViewDistance > 0.0 && candidate.nearestDistance > maxViewDistance) continue;
+                double score = candidate.score;
                 if (key.level < selection.minLevel) {
                     score = 1e9 - static_cast<double>(key.level);
                 } else {
                     const float threshold = static_cast<float>(baseThreshold *
-                        (previouslyHadDetail(key) ? std::max(0.0f, 1.0f - std::clamp(selection.hysteresis, 0.0f, 1.0f)) : 1.0f));
+                        (candidate.hadDetail ? hysteresisScale : 1.0));
                     if (score <= threshold) continue;
                 }
                 if (score > bestScore) {
@@ -357,27 +372,45 @@ namespace Crescendo {
                 }
             }
             if (best < 0) break;
-            if (static_cast<int>(selected.size()) + 3 > maxChunks) break;
-            const PlanetChunkKey key = selected[static_cast<size_t>(best)];
-            selected.erase(selected.begin() + best);
-            const std::vector<PlanetChunkKey> children = Children(key);
-            selected.insert(selected.end(), children.begin(), children.end());
+            if (static_cast<int>(candidates.size()) + 3 > maxChunks) break;
+            const PlanetChunkKey key = candidates[static_cast<std::size_t>(best)].key;
+            candidates.erase(candidates.begin() + best);
+            for (const PlanetChunkKey& child : Children(key))
+                candidates.push_back(makeCandidate(child));
         }
 
+        selected.reserve(candidates.size());
+        for (const Candidate& candidate : candidates)
+            selected.push_back(candidate.key);
+
         if (selection.enforceNeighborLevelDifference) {
+            const auto keyOrder = [](const PlanetChunkKey& a, const PlanetChunkKey& b) {
+                return std::tie(a.planetId, a.face, a.radialBand, a.level, a.y, a.x) <
+                       std::tie(b.planetId, b.face, b.radialBand, b.level, b.y, b.x);
+            };
+            std::set<PlanetChunkKey, decltype(keyOrder)> selectedSet(keyOrder);
+            selectedSet.insert(selected.begin(), selected.end());
+            std::map<PlanetChunkKey, std::vector<PlanetChunkKey>, decltype(keyOrder)>
+                neighborCache(keyOrder);
+            const auto neighborsOf = [&](const PlanetChunkKey& key)
+                -> const std::vector<PlanetChunkKey>& {
+                const auto found = neighborCache.find(key);
+                if (found != neighborCache.end()) return found->second;
+                return neighborCache.emplace(key, Neighbors(key)).first->second;
+            };
             for (int iteration = 0; iteration < maxChunks * 8; ++iteration) {
                 bool changed = false;
-                for (const PlanetChunkKey& key : selected) {
+                for (std::size_t index = 0; index < selected.size(); ++index) {
+                    const PlanetChunkKey key = selected[index];
                     int neighborLevel = std::numeric_limits<int>::max();
-                    for (const PlanetChunkKey& neighbor : Neighbors(key)) {
+                    for (const PlanetChunkKey& neighbor : neighborsOf(key)) {
                         if (!IsValid(neighbor)) continue;
-                        for (const PlanetChunkKey& candidate : selected) {
-                            if (candidate.planetId != neighbor.planetId ||
-                                candidate.face != neighbor.face ||
-                                candidate.radialBand != neighbor.radialBand ||
-                                candidate.level > key.level) continue;
-                            if (AncestorOf(candidate, neighbor))
-                                neighborLevel = std::min(neighborLevel, candidate.level);
+                        PlanetChunkKey ancestor = neighbor;
+                        while (IsValid(ancestor)) {
+                            if (ancestor.level <= key.level && selectedSet.find(ancestor) != selectedSet.end())
+                                neighborLevel = std::min(neighborLevel, ancestor.level);
+                            if (!HasParent(ancestor)) break;
+                            ancestor = Parent(ancestor);
                         }
                     }
                     if (neighborLevel < key.level - 1) {
@@ -386,12 +419,15 @@ namespace Crescendo {
                         while (ancestor.level > targetLevel) ancestor = Parent(ancestor);
                         selected.erase(std::remove_if(selected.begin(), selected.end(),
                             [&](const PlanetChunkKey& candidate) {
-                                return candidate.planetId == ancestor.planetId &&
+                                const bool remove = candidate.planetId == ancestor.planetId &&
                                     candidate.face == ancestor.face &&
                                     candidate.radialBand == ancestor.radialBand &&
                                     AncestorOf(ancestor, candidate);
+                                if (remove) selectedSet.erase(candidate);
+                                return remove;
                             }), selected.end());
                         selected.push_back(ancestor);
+                        selectedSet.insert(ancestor);
                         changed = true;
                         break;
                     }
