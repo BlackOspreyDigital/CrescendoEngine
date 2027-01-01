@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace Crescendo {
@@ -62,6 +63,9 @@ namespace Crescendo {
         bool async = false;
         int workerThreads = 1;
         int maxPendingJobs = 8;
+        // When set before Update, coordinator-created streamers gate cells by
+        // terrain surface-chunk residency (Phase 13F bridge).
+        bool requireResidentTerrain = false;
     };
 
     struct PlanetGroveScatterStreamingStats {
@@ -122,6 +126,8 @@ namespace Crescendo {
         void Shutdown();
         bool Pending() const;
         bool SyncToVegetation(Grove::Vegetation& vegetation, std::string* error = nullptr) const;
+        const std::string& ProviderId() const { return providerId_; }
+        void SetProviderId(std::string providerId);
 
         const std::vector<Grove::Placement>& Placements() const { return placements_; }
         const std::vector<PlanetChunkKey>& ResidentCells() const { return residentCells_; }
@@ -142,12 +148,58 @@ namespace Crescendo {
         PlanetDefinition definition_;
         PlanetReferenceFrame frame_;
         Grove::ScatterRecipe recipe_;
+        std::string providerId_;
         std::size_t variantCount_ = 0;
         PlanetGroveScatterStreamingSettings settings_;
         std::map<PlanetChunkKey, std::vector<Grove::Placement>, PlanetGroveCellOrder> cells_;
         std::vector<PlanetChunkKey> residentCells_;
         std::vector<Grove::Placement> placements_;
         PlanetGroveScatterStreamingStats stats_;
+    };
+
+    // Stable provider id for one planet + scatter recipe pair. The result is
+    // deterministic and bounded to Grove's 1-64 character provider-id limit.
+    std::string PlanetGroveProviderId(PlanetId planetId, std::string_view recipeId);
+
+    // Engine-owned coordinator for multiple planetary Grove scatter streamers.
+    // Each planet owns one provider id, so streamed placements coexist in one
+    // Grove::Vegetation without overwriting another planet's provider bucket.
+    class PlanetGroveScatterCoordinator {
+    public:
+        PlanetGroveScatterCoordinator();
+        ~PlanetGroveScatterCoordinator();
+        PlanetGroveScatterCoordinator(const PlanetGroveScatterCoordinator&) = delete;
+        PlanetGroveScatterCoordinator& operator=(const PlanetGroveScatterCoordinator&) = delete;
+
+        bool AddPlanet(const PlanetDefinition& definition,
+                       const PlanetReferenceFrame& frame,
+                       const Grove::ScatterRecipe& recipe,
+                       std::size_t variantCount,
+                       const PlanetGroveScatterStreamingSettings& settings = {},
+                       std::string* error = nullptr);
+        bool RemovePlanet(PlanetId planetId, Grove::Vegetation* vegetation = nullptr,
+                          std::string* error = nullptr);
+        bool Update(glm::dvec3 cameraWorldPosition, std::string* error = nullptr);
+        void ApplyTerrainResidencyEvent(const PlanetChunkResidencyEvent& event);
+        void ReplaceTerrainResidency(PlanetId planetId,
+                                     const std::vector<PlanetChunkKey>& keys,
+                                     uint64_t streamRevision);
+        bool SyncToVegetation(Grove::Vegetation& vegetation, std::string* error = nullptr) const;
+        void Invalidate();
+        void Clear();
+        void Shutdown();
+        bool Pending() const;
+        std::size_t PlanetCount() const { return planets_.size(); }
+        bool HasPlanet(PlanetId planetId) const;
+        const PlanetGroveScatterStreamer* FindPlanet(PlanetId planetId) const;
+        std::string ProviderIdForPlanet(PlanetId planetId) const;
+
+    private:
+        struct Entry {
+            std::string providerId;
+            std::unique_ptr<PlanetGroveScatterStreamer> streamer;
+        };
+        std::map<PlanetId, Entry> planets_;
     };
 
 } // namespace Crescendo

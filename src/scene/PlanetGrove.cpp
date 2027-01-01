@@ -475,7 +475,7 @@ namespace Crescendo {
         const PlanetDefinition& definition, const PlanetReferenceFrame& frame,
         const Grove::ScatterRecipe& recipe, std::size_t variantCount,
         const PlanetGroveScatterStreamingSettings& settings)
-        : definition_(definition), frame_(frame), recipe_(recipe),
+        : definition_(definition), frame_(frame), recipe_(recipe), providerId_(recipe.id),
           variantCount_(variantCount), settings_(ClampPlanetStreamingSettings(settings)) {}
 
     PlanetGroveScatterStreamer::~PlanetGroveScatterStreamer() {
@@ -1021,9 +1021,168 @@ namespace Crescendo {
         return !async_->queue.empty() || async_->active > 0 || !async_->completed.empty();
     }
 
+    void PlanetGroveScatterStreamer::SetProviderId(std::string providerId) {
+        providerId_ = providerId.empty() ? recipe_.id : std::move(providerId);
+    }
+
     bool PlanetGroveScatterStreamer::SyncToVegetation(Grove::Vegetation& vegetation,
                                                        std::string* error) const {
-        return vegetation.ReplaceProviderPlacements(recipe_.id, placements_, error);
+        return vegetation.ReplaceProviderPlacements(providerId_, placements_, error);
+    }
+
+    std::string PlanetGroveProviderId(PlanetId planetId, std::string_view recipeId) {
+        uint64_t hash = 14695981039346656037ULL;
+        for (const unsigned char ch : recipeId) {
+            hash ^= ch;
+            hash *= 1099511628211ULL;
+        }
+        static constexpr char Hex[] = "0123456789abcdef";
+        std::string out = "pg_" + std::to_string(planetId) + "_";
+        out.reserve(out.size() + 16);
+        for (int shift = 60; shift >= 0; shift -= 4)
+            out.push_back(Hex[(hash >> shift) & 0xFull]);
+        return out;
+    }
+
+    PlanetGroveScatterCoordinator::PlanetGroveScatterCoordinator() = default;
+
+    PlanetGroveScatterCoordinator::~PlanetGroveScatterCoordinator() {
+        Shutdown();
+    }
+
+    bool PlanetGroveScatterCoordinator::AddPlanet(
+        const PlanetDefinition& definition, const PlanetReferenceFrame& frame,
+        const Grove::ScatterRecipe& recipe, std::size_t variantCount,
+        const PlanetGroveScatterStreamingSettings& settings, std::string* error) {
+        if (error) error->clear();
+        if (definition.id == InvalidPlanetId) {
+            if (error) *error = "planet Grove coordinator requires a nonzero planet id";
+            return false;
+        }
+        if (planets_.find(definition.id) != planets_.end()) {
+            if (error) *error = "planet Grove coordinator already contains planet " +
+                std::to_string(definition.id);
+            return false;
+        }
+        std::string validationError;
+        if (!definition.Validate(&validationError)) {
+            if (error) *error = validationError;
+            return false;
+        }
+        if (!Grove::ValidateScatterRecipe(recipe, &validationError)) {
+            if (error) *error = validationError;
+            return false;
+        }
+        if (variantCount == 0) {
+            if (error) *error = "planet Grove coordinator requires at least one variant";
+            return false;
+        }
+        Entry entry;
+        entry.providerId = PlanetGroveProviderId(definition.id, recipe.id);
+        entry.streamer = std::make_unique<PlanetGroveScatterStreamer>(
+            definition, frame, recipe, variantCount, settings);
+        entry.streamer->SetProviderId(entry.providerId);
+        if (settings.requireResidentTerrain) entry.streamer->SetTerrainResidencyGating(true);
+        planets_.emplace(definition.id, std::move(entry));
+        return true;
+    }
+
+    bool PlanetGroveScatterCoordinator::RemovePlanet(
+        PlanetId planetId, Grove::Vegetation* vegetation, std::string* error) {
+        if (error) error->clear();
+        const auto it = planets_.find(planetId);
+        if (it == planets_.end()) return true;
+        if (vegetation && !vegetation->RemoveProviderPlacements(it->second.providerId, error))
+            return false;
+        if (it->second.streamer) it->second.streamer->Shutdown();
+        planets_.erase(it);
+        return true;
+    }
+
+    bool PlanetGroveScatterCoordinator::Update(glm::dvec3 cameraWorldPosition, std::string* error) {
+        if (error) error->clear();
+        for (auto& [planetId, entry] : planets_) {
+            std::string localError;
+            if (!entry.streamer || !entry.streamer->Update(cameraWorldPosition, &localError)) {
+                if (error) *error = "planet " + std::to_string(planetId) +
+                    " Grove scatter update failed: " + localError;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void PlanetGroveScatterCoordinator::ApplyTerrainResidencyEvent(
+        const PlanetChunkResidencyEvent& event) {
+        const auto it = planets_.find(event.key.planetId);
+        if (it != planets_.end() && it->second.streamer)
+            it->second.streamer->ApplyTerrainResidencyEvent(event);
+    }
+
+    void PlanetGroveScatterCoordinator::ReplaceTerrainResidency(
+        PlanetId planetId, const std::vector<PlanetChunkKey>& keys, uint64_t streamRevision) {
+        const auto it = planets_.find(planetId);
+        if (it != planets_.end() && it->second.streamer)
+            it->second.streamer->ReplaceTerrainResidency(keys, streamRevision);
+    }
+
+    bool PlanetGroveScatterCoordinator::SyncToVegetation(
+        Grove::Vegetation& vegetation, std::string* error) const {
+        if (error) error->clear();
+        for (const auto& [planetId, entry] : planets_) {
+            std::string localError;
+            if (!entry.streamer || !entry.streamer->SyncToVegetation(vegetation, &localError)) {
+                if (error) *error = "planet " + std::to_string(planetId) +
+                    " Grove provider sync failed: " + localError;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void PlanetGroveScatterCoordinator::Invalidate() {
+        for (auto& [planetId, entry] : planets_) {
+            (void)planetId;
+            if (entry.streamer) entry.streamer->Invalidate();
+        }
+    }
+
+    void PlanetGroveScatterCoordinator::Clear() {
+        for (auto& [planetId, entry] : planets_) {
+            (void)planetId;
+            if (entry.streamer) entry.streamer->Clear();
+        }
+    }
+
+    void PlanetGroveScatterCoordinator::Shutdown() {
+        for (auto& [planetId, entry] : planets_) {
+            (void)planetId;
+            if (entry.streamer) entry.streamer->Shutdown();
+        }
+        planets_.clear();
+    }
+
+    bool PlanetGroveScatterCoordinator::Pending() const {
+        for (const auto& [planetId, entry] : planets_) {
+            (void)planetId;
+            if (entry.streamer && entry.streamer->Pending()) return true;
+        }
+        return false;
+    }
+
+    bool PlanetGroveScatterCoordinator::HasPlanet(PlanetId planetId) const {
+        return planets_.find(planetId) != planets_.end();
+    }
+
+    const PlanetGroveScatterStreamer* PlanetGroveScatterCoordinator::FindPlanet(
+        PlanetId planetId) const {
+        const auto it = planets_.find(planetId);
+        return it == planets_.end() ? nullptr : it->second.streamer.get();
+    }
+
+    std::string PlanetGroveScatterCoordinator::ProviderIdForPlanet(PlanetId planetId) const {
+        const auto it = planets_.find(planetId);
+        return it == planets_.end() ? std::string{} : it->second.providerId;
     }
 
 } // namespace Crescendo

@@ -764,6 +764,139 @@ void CheckPlanetGroveTerrainResidency() {
     chunkStreamer.Shutdown();
 }
 
+void CheckPlanetGroveCoordinator() {
+    const PlanetDefinition planetA = TestPlanet();
+    const PlanetDefinition planetB = TestPlanet();
+    const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(
+        {500000.0, -250000.0, 100000.0}, {10.0f, 20.0f, 30.0f}, {1.0f, 1.0f, 1.0f});
+    Grove::ScatterRecipe recipe = TestRecipe();
+    recipe.species = "oak";
+    recipe.densityPerHectare = 10.0;
+    recipe.surface.allowedLayers = {"planet_lowland", "planet_rock", "planet_highland"};
+    recipe.surface.minAllowedWeight = 0.99;
+    PlanetGroveScatterStreamingSettings settings;
+    settings.loadRadius = 420.0;
+    settings.unloadRadius = 520.0;
+    settings.maxResidentCells = 6;
+    settings.maxResidentInstances = 2000;
+    const glm::dvec3 direction = glm::normalize(glm::dvec3(0.2, -0.7, 0.6));
+    const glm::dvec3 cameraWorld = frame.ToWorld(
+        direction * static_cast<double>(planetA.radius + 200.0));
+    std::string error;
+
+    const std::string providerA = PlanetGroveProviderId(planetA.id, recipe.id);
+    const std::string providerB = PlanetGroveProviderId(planetB.id, recipe.id);
+    Require(!providerA.empty() && providerA.size() <= 64 && providerA != providerB &&
+            PlanetGroveProviderId(planetA.id, recipe.id) == providerA,
+            "planet Grove provider ids are not deterministic/unique");
+
+    PlanetGroveScatterCoordinator coordinator;
+    Require(coordinator.AddPlanet(planetA, frame, recipe, 1, settings, &error),
+            "coordinator could not add planet A: " + error);
+    Require(!coordinator.AddPlanet(planetA, frame, recipe, 1, settings, &error) &&
+            !error.empty(), "coordinator accepted a duplicate planet");
+    Require(coordinator.AddPlanet(planetB, frame, recipe, 1, settings, &error),
+            "coordinator could not add planet B: " + error);
+    Require(coordinator.PlanetCount() == 2 && coordinator.HasPlanet(planetA.id) &&
+            coordinator.HasPlanet(planetB.id) && !coordinator.Pending(),
+            "coordinator planet registry state is wrong");
+    Require(coordinator.ProviderIdForPlanet(planetA.id) == providerA &&
+            coordinator.ProviderIdForPlanet(planetB.id) == providerB,
+            "coordinator provider mapping is wrong");
+    Require(coordinator.Update(cameraWorld, &error),
+            "coordinator multi-planet update failed: " + error);
+    const PlanetGroveScatterStreamer* streamA = coordinator.FindPlanet(planetA.id);
+    const PlanetGroveScatterStreamer* streamB = coordinator.FindPlanet(planetB.id);
+    Require(streamA && streamB && !streamA->ResidentCells().empty() &&
+            !streamB->ResidentCells().empty() &&
+            !streamA->Placements().empty() && !streamB->Placements().empty(),
+            "coordinator did not stream both planets");
+
+    Grove::Vegetation vegetation;
+    Require(vegetation.AddSpecies("oak", BudgetSpecies(), &error),
+            "coordinator provider species failed: " + error);
+    Require(coordinator.SyncToVegetation(vegetation, &error),
+            "coordinator multi-planet provider sync failed: " + error);
+    const size_t countA = streamA->Placements().size();
+    const size_t countB = streamB->Placements().size();
+    Require(vegetation.ProviderPlacementCount(providerA) == countA &&
+            vegetation.ProviderPlacementCount(providerB) == countB &&
+            vegetation.Placements().size() == countA + countB,
+            "coordinator provider buckets collided in Grove: A=" +
+            std::to_string(vegetation.ProviderPlacementCount(providerA)) + "/" + std::to_string(countA) +
+            " B=" + std::to_string(vegetation.ProviderPlacementCount(providerB)) + "/" +
+            std::to_string(countB) + " total=" + std::to_string(vegetation.Placements().size()));
+
+    PlanetGroveScatterStreamingSettings gated = settings;
+    gated.requireResidentTerrain = true;
+    PlanetGroveScatterCoordinator gatedCoordinator;
+    Require(gatedCoordinator.AddPlanet(planetA, frame, recipe, 1, gated, &error) &&
+            gatedCoordinator.AddPlanet(planetB, frame, recipe, 1, gated, &error),
+            "gated coordinator add failed: " + error);
+    PlanetChunkHierarchySettings hierarchySettings;
+    hierarchySettings.cellsPerChunk = 4;
+    hierarchySettings.maxLevel = 2;
+    hierarchySettings.radialBandCount = 1;
+    auto rootChunkFor = [&](const PlanetDefinition& definition) {
+        PlanetChunkKey cell;
+        Require(PlanetGroveCellForWorld(definition, frame, recipe.cellSize, cameraWorld, cell),
+                "coordinator terrain root cell mapping failed");
+        return PlanetChunkHierarchy(definition, hierarchySettings).RootKey(cell.face);
+    };
+    PlanetChunkResidencyEvent eventA;
+    eventA.key = rootChunkFor(planetA);
+    eventA.streamRevision = 1;
+    eventA.chunkRevision = 1;
+    eventA.handle = 1;
+    eventA.change = PlanetChunkResidencyChange::Loaded;
+    PlanetChunkResidencyEvent eventB = eventA;
+    eventB.key = rootChunkFor(planetB);
+    eventB.handle = 2;
+    gatedCoordinator.ApplyTerrainResidencyEvent(eventA);
+    Require(gatedCoordinator.Update(cameraWorld, &error),
+            "gated coordinator update A failed: " + error);
+    Require(gatedCoordinator.FindPlanet(planetA.id)->Placements().size() == countA &&
+            gatedCoordinator.FindPlanet(planetB.id)->Placements().empty(),
+            "coordinator terrain gating leaked across planets");
+    gatedCoordinator.ApplyTerrainResidencyEvent(eventB);
+    Require(gatedCoordinator.Update(cameraWorld, &error),
+            "gated coordinator update B failed: " + error);
+    Require(gatedCoordinator.SyncToVegetation(vegetation, &error),
+            "gated coordinator sync failed: " + error);
+    Require(vegetation.ProviderPlacementCount(providerA) == countA &&
+            vegetation.ProviderPlacementCount(providerB) == countB,
+            "gated coordinator provider counts are wrong");
+    eventA.change = PlanetChunkResidencyChange::Evicted;
+    gatedCoordinator.ApplyTerrainResidencyEvent(eventA);
+    Require(gatedCoordinator.SyncToVegetation(vegetation, &error),
+            "gated coordinator eviction sync failed: " + error);
+    Require(gatedCoordinator.FindPlanet(planetA.id)->Placements().empty() &&
+            !gatedCoordinator.FindPlanet(planetB.id)->Placements().empty() &&
+            vegetation.ProviderPlacementCount(providerA) == 0 &&
+            vegetation.ProviderPlacementCount(providerB) == countB,
+            "coordinator terrain eviction affected the wrong planet provider");
+
+    Require(coordinator.RemovePlanet(planetA.id, &vegetation, &error),
+            "coordinator failed to remove planet A: " + error);
+    Require(coordinator.PlanetCount() == 1 && !coordinator.HasPlanet(planetA.id) &&
+            coordinator.HasPlanet(planetB.id) &&
+            vegetation.ProviderPlacementCount(providerA) == 0 &&
+            vegetation.ProviderPlacementCount(providerB) == countB,
+            "coordinator removal did not preserve the remaining planet provider");
+
+    PlanetGroveScatterStreamingSettings asyncSettings = settings;
+    asyncSettings.async = true;
+    asyncSettings.workerThreads = 1;
+    asyncSettings.maxPendingJobs = 4;
+    PlanetGroveScatterCoordinator asyncCoordinator;
+    Require(asyncCoordinator.AddPlanet(planetA, frame, recipe, 1, asyncSettings, &error) &&
+            asyncCoordinator.Update(cameraWorld, &error) && asyncCoordinator.Pending(),
+            "coordinator async planet did not queue work");
+    asyncCoordinator.Shutdown();
+    Require(!asyncCoordinator.Pending() && asyncCoordinator.PlanetCount() == 0,
+            "coordinator shutdown left pending work or planets");
+}
+
 } // namespace
 
 int main() {
@@ -776,6 +909,7 @@ int main() {
         CheckPlanetGroveAsyncStreaming();
         CheckPlanetTangentWind();
         CheckPlanetGroveTerrainResidency();
+        CheckPlanetGroveCoordinator();
         std::cout << "planet Grove placement tests passed\n";
         return 0;
     } catch (const std::exception& exception) {
