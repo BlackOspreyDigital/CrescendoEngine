@@ -47,6 +47,20 @@ namespace Crescendo {
         PlanetChunkSelectionSettings ClampSelection(PlanetChunkSelectionSettings selection) {
             selection.maxChunks = std::max(PlanetCubeFaceCount, selection.maxChunks);
             selection.maxLevel = std::max(0, selection.maxLevel);
+            selection.splitThreshold = std::isfinite(selection.splitThreshold) ?
+                std::max(0.0001f, selection.splitThreshold) : 0.18f;
+            selection.hysteresis = std::isfinite(selection.hysteresis) ?
+                std::clamp(selection.hysteresis, 0.0f, 1.0f) : 0.0f;
+            selection.lodBias = std::isfinite(selection.lodBias) ?
+                std::clamp(selection.lodBias, -4.0f, 4.0f) : 0.0f;
+            selection.targetPixelSize = std::isfinite(selection.targetPixelSize) ?
+                std::max(0.0f, selection.targetPixelSize) : 0.0f;
+            selection.viewportHeight = std::isfinite(selection.viewportHeight) ?
+                std::max(0.0f, selection.viewportHeight) : 0.0f;
+            selection.verticalFovDegrees = std::isfinite(selection.verticalFovDegrees) ?
+                std::clamp(selection.verticalFovDegrees, 10.0f, 170.0f) : 60.0f;
+            selection.maxViewDistance = std::isfinite(selection.maxViewDistance) ?
+                std::max(0.0, selection.maxViewDistance) : 0.0;
             return selection;
         }
 

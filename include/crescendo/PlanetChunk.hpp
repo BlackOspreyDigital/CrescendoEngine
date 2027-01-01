@@ -91,6 +91,19 @@ namespace Crescendo {
         // Previously selected detail is retained until score drops below
         // threshold * (1 - hysteresis).
         float hysteresis = 0.1f;
+        // Exponent applied to the split threshold: positive values refine,
+        // negative values coarsen (clamped to [-4, 4]).
+        float lodBias = 0.0f;
+        // Optional screen-space policy. When targetPixelSize and viewportHeight
+        // are positive, projection through verticalFovDegrees replaces the
+        // angular splitThreshold; a chunk splits while its projected diameter
+        // exceeds targetPixelSize pixels.
+        float targetPixelSize = 0.0f;
+        float viewportHeight = 0.0f;
+        float verticalFovDegrees = 60.0f;
+        // Optional nearest-distance cutoff in planet-local units; 0 disables.
+        // Chunks outside the cutoff are not selected.
+        double maxViewDistance = 0.0;
         bool enforceNeighborLevelDifference = true;
     };
 

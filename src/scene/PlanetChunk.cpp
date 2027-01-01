@@ -280,9 +280,23 @@ namespace Crescendo {
         std::vector<PlanetChunkKey> selected;
         const int maxLevel = std::clamp(selection.maxLevel, 0, settings_.maxLevel);
         const int maxChunks = std::max(PlanetCubeFaceCount * settings_.radialBandCount, selection.maxChunks);
+        const double maxViewDistance = (std::isfinite(selection.maxViewDistance) &&
+            selection.maxViewDistance > 0.0) ? selection.maxViewDistance : 0.0;
+        const auto boundsFor = [&](const PlanetChunkKey& key, double& nearestDistance) {
+            const PlanetChunkBounds bounds = Bounds(key);
+            const double radius = std::max(bounds.Radius(), 1e-6);
+            const double centerDistance = glm::length(selection.cameraLocalPosition - bounds.Center());
+            nearestDistance = std::max(0.0, centerDistance - radius);
+            return std::pair<double, double>{radius / std::max(nearestDistance, radius * 0.05), nearestDistance};
+        };
         for (int face = 0; face < PlanetCubeFaceCount; ++face) {
-            for (int band = 0; band < settings_.radialBandCount; ++band)
-                selected.push_back(RootKey(static_cast<PlanetCubeFace>(face), band));
+            for (int band = 0; band < settings_.radialBandCount; ++band) {
+                const PlanetChunkKey root = RootKey(static_cast<PlanetCubeFace>(face), band);
+                double nearestDistance = 0.0;
+                (void)boundsFor(root, nearestDistance);
+                if (maxViewDistance > 0.0 && nearestDistance > maxViewDistance) continue;
+                selected.push_back(root);
+            }
         }
 
         const auto previouslyHadDetail = [&](const PlanetChunkKey& key) {
@@ -296,13 +310,18 @@ namespace Crescendo {
             return false;
         };
 
-        const auto scoreFor = [&](const PlanetChunkKey& key) {
-            const PlanetChunkBounds bounds = Bounds(key);
-            const double radius = std::max(bounds.Radius(), 1e-6);
-            const double centerDistance = glm::length(selection.cameraLocalPosition - bounds.Center());
-            const double distance = std::max(0.0, centerDistance - radius);
-            return radius / std::max(distance, radius * 0.05);
-        };
+        double baseThreshold = selection.splitThreshold;
+        if (std::isfinite(selection.targetPixelSize) && selection.targetPixelSize > 0.0f &&
+            std::isfinite(selection.viewportHeight) && selection.viewportHeight > 0.0f) {
+            const float fov = std::clamp(std::isfinite(selection.verticalFovDegrees) ?
+                selection.verticalFovDegrees : 60.0f, 10.0f, 170.0f);
+            baseThreshold = static_cast<double>(selection.targetPixelSize) *
+                std::tan(glm::radians(fov * 0.5f)) / static_cast<double>(selection.viewportHeight);
+        }
+        if (!std::isfinite(baseThreshold) || baseThreshold <= 0.0) baseThreshold = 0.18;
+        const double bias = std::isfinite(selection.lodBias) ?
+            std::pow(2.0, -std::clamp(static_cast<double>(selection.lodBias), -4.0, 4.0)) : 1.0;
+        baseThreshold *= bias;
 
         for (int iteration = 0; iteration < maxChunks * 4; ++iteration) {
             int best = -1;
@@ -310,12 +329,14 @@ namespace Crescendo {
             for (int i = 0; i < static_cast<int>(selected.size()); ++i) {
                 const PlanetChunkKey& key = selected[static_cast<size_t>(i)];
                 if (!IsValid(key) || key.level >= maxLevel) continue;
-                double score = scoreFor(key);
+                double nearestDistance = 0.0;
+                double score = boundsFor(key, nearestDistance).first;
+                if (maxViewDistance > 0.0 && nearestDistance > maxViewDistance) continue;
                 if (key.level < selection.minLevel) {
                     score = 1e9 - static_cast<double>(key.level);
                 } else {
-                    const float threshold = selection.splitThreshold *
-                        (previouslyHadDetail(key) ? std::max(0.0f, 1.0f - selection.hysteresis) : 1.0f);
+                    const float threshold = static_cast<float>(baseThreshold *
+                        (previouslyHadDetail(key) ? std::max(0.0f, 1.0f - std::clamp(selection.hysteresis, 0.0f, 1.0f)) : 1.0f));
                     if (score <= threshold) continue;
                 }
                 if (score > bestScore) {

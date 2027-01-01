@@ -441,6 +441,14 @@ int main(int argc, char* argv[]) {
     const auto installedRootChunk = installedChunkHierarchy.RootKey(Crescendo::PlanetCubeFace::PositiveX);
     if (!installedChunkHierarchy.IsValid(installedRootChunk) ||
         installedChunkHierarchy.Children(installedRootChunk).size() != 4) return 10;
+    Crescendo::PlanetChunkSelectionSettings installedSelectionProbe;
+    installedSelectionProbe.lodBias = 0.5f;
+    installedSelectionProbe.targetPixelSize = 128.0f;
+    installedSelectionProbe.viewportHeight = 1080.0f;
+    installedSelectionProbe.verticalFovDegrees = 60.0f;
+    installedSelectionProbe.maxViewDistance = 500000.0;
+    if (installedSelectionProbe.lodBias != 0.5f ||
+        installedSelectionProbe.maxViewDistance != 500000.0) return 29;
     Crescendo::PlanetStreamingSettings installedStreamingProbe;
     installedStreamingProbe.maxPendingJobs = 1;
     Crescendo::PlanetChunkStreamer installedStreamer(installedPlanetProbe, {}, {},

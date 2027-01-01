@@ -206,6 +206,11 @@ void CheckSerializationRoundTrip() {
     planet->streamingSelection.maxChunks = 18;
     planet->streamingSelection.splitThreshold = 0.2f;
     planet->streamingSelection.hysteresis = 0.15f;
+    planet->streamingSelection.lodBias = 0.75f;
+    planet->streamingSelection.targetPixelSize = 96.0f;
+    planet->streamingSelection.viewportHeight = 1080.0f;
+    planet->streamingSelection.verticalFovDegrees = 72.0f;
+    planet->streamingSelection.maxViewDistance = 250000.0;
     planet->settings.maxLOD = 4;
     planet->settings.splitThreshold = 1.5f;
     planet->settings.caveAmplitude = 900.0f;
@@ -310,7 +315,12 @@ void CheckSerializationRoundTrip() {
             loadedPlanet->streamingSelection.maxLevel == 4 &&
             loadedPlanet->streamingSelection.maxChunks == 18 &&
             std::abs(loadedPlanet->streamingSelection.splitThreshold - 0.2f) < 1e-5f &&
-            std::abs(loadedPlanet->streamingSelection.hysteresis - 0.15f) < 1e-5f,
+            std::abs(loadedPlanet->streamingSelection.hysteresis - 0.15f) < 1e-5f &&
+            std::abs(loadedPlanet->streamingSelection.lodBias - 0.75f) < 1e-5f &&
+            std::abs(loadedPlanet->streamingSelection.targetPixelSize - 96.0f) < 1e-5f &&
+            std::abs(loadedPlanet->streamingSelection.viewportHeight - 1080.0f) < 1e-5f &&
+            std::abs(loadedPlanet->streamingSelection.verticalFovDegrees - 72.0f) < 1e-5f &&
+            std::abs(loadedPlanet->streamingSelection.maxViewDistance - 250000.0) < 1e-6,
             "planet streaming settings did not round-trip");
     Require(loadedPlanet->settings.biome.rockSlopeStart == 0.18f &&
             loadedPlanet->settings.biome.rockSlopeEnd == 0.52f &&

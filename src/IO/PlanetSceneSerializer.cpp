@@ -177,6 +177,21 @@ namespace Crescendo::PlanetSceneSerializer {
                 if (!ReadNumber(*streaming, "Hysteresis", value, false, error, "Planet.Streaming")) return false;
                 if (streaming->contains("Hysteresis"))
                     parsed.streamingSelection.hysteresis = static_cast<float>(value);
+                if (!ReadNumber(*streaming, "SelectionLodBias", value, false, error, "Planet.Streaming")) return false;
+                if (streaming->contains("SelectionLodBias"))
+                    parsed.streamingSelection.lodBias = static_cast<float>(value);
+                if (!ReadNumber(*streaming, "TargetPixelSize", value, false, error, "Planet.Streaming")) return false;
+                if (streaming->contains("TargetPixelSize"))
+                    parsed.streamingSelection.targetPixelSize = static_cast<float>(value);
+                if (!ReadNumber(*streaming, "ViewportHeight", value, false, error, "Planet.Streaming")) return false;
+                if (streaming->contains("ViewportHeight"))
+                    parsed.streamingSelection.viewportHeight = static_cast<float>(value);
+                if (!ReadNumber(*streaming, "VerticalFovDegrees", value, false, error, "Planet.Streaming")) return false;
+                if (streaming->contains("VerticalFovDegrees"))
+                    parsed.streamingSelection.verticalFovDegrees = static_cast<float>(value);
+                if (!ReadNumber(*streaming, "MaxViewDistance", value, false, error, "Planet.Streaming")) return false;
+                if (streaming->contains("MaxViewDistance"))
+                    parsed.streamingSelection.maxViewDistance = value;
             }
 
             if (!ReadNumber(data, "AtmosphereCeiling", value, false, error, "Planet")) return false;
@@ -310,7 +325,12 @@ namespace Crescendo::PlanetSceneSerializer {
             {"SelectionMaxLevel", component.streamingSelection.maxLevel},
             {"MaxChunks", component.streamingSelection.maxChunks},
             {"SplitThreshold", component.streamingSelection.splitThreshold},
-            {"Hysteresis", component.streamingSelection.hysteresis}
+            {"Hysteresis", component.streamingSelection.hysteresis},
+            {"SelectionLodBias", component.streamingSelection.lodBias},
+            {"TargetPixelSize", component.streamingSelection.targetPixelSize},
+            {"ViewportHeight", component.streamingSelection.viewportHeight},
+            {"VerticalFovDegrees", component.streamingSelection.verticalFovDegrees},
+            {"MaxViewDistance", component.streamingSelection.maxViewDistance}
         };
         out["PreviewResolution"] = component.previewResolution;
         out["AtmosphereCeiling"] = component.atmosphereCeiling;

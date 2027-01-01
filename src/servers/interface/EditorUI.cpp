@@ -1869,6 +1869,18 @@ namespace {
                                                ImGuiSliderFlags_AlwaysClamp);
                             ImGui::SliderFloat("Selection Hysteresis", &planet->streamingSelection.hysteresis, 0.0f, 1.0f, "%.2f",
                                                ImGuiSliderFlags_AlwaysClamp);
+                            ImGui::SliderFloat("Selection LOD Bias", &planet->streamingSelection.lodBias, -4.0f, 4.0f, "%.2f",
+                                               ImGuiSliderFlags_AlwaysClamp);
+                            ImGui::SliderFloat("Target Pixel Size", &planet->streamingSelection.targetPixelSize, 0.0f, 256.0f, "%.1f",
+                                               ImGuiSliderFlags_AlwaysClamp);
+                            ImGui::SliderFloat("Selection Viewport Height", &planet->streamingSelection.viewportHeight, 0.0f, 4320.0f, "%.0f",
+                                               ImGuiSliderFlags_AlwaysClamp);
+                            ImGui::SliderFloat("Selection Vertical FOV", &planet->streamingSelection.verticalFovDegrees, 10.0f, 170.0f, "%.0f",
+                                               ImGuiSliderFlags_AlwaysClamp);
+                            ImGui::InputDouble("Selection Max View Distance", &planet->streamingSelection.maxViewDistance, 0.0, 100.0, "%.0f");
+                            if (planet->streamingSelection.maxViewDistance < 0.0)
+                                planet->streamingSelection.maxViewDistance = 0.0;
+                            ImGui::TextDisabled("Target Pixel Size / Viewport Height enable pixel-budget LOD; Max View Distance 0 disables cutoff.");
                             ImGui::SliderInt("Resident Chunk Budget", &planet->streaming.maxResidentChunks, 1, 256);
                             int maxResidentMiB = static_cast<int>(
                                 std::clamp<uint64_t>(planet->streaming.maxResidentBytes / (1024ULL * 1024ULL), 1, 1024));

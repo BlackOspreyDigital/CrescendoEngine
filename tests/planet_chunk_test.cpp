@@ -359,6 +359,73 @@ void CheckVisibilityHelpers() {
             "non-finite chunk center should fail open");
 }
 
+void CheckLodPolicy() {
+    const PlanetChunkHierarchy hierarchy = TestHierarchy(4);
+    const auto totalLevels = [](const std::vector<PlanetChunkKey>& keys) {
+        size_t total = 0;
+        for (const PlanetChunkKey& key : keys) total += static_cast<size_t>(key.level);
+        return total;
+    };
+
+    PlanetChunkSelectionSettings selection;
+    selection.cameraLocalPosition = {1250.0, 0.0, 0.0};
+    selection.maxLevel = 4;
+    selection.maxChunks = 1024;
+    selection.splitThreshold = 0.22f;
+    selection.hysteresis = 0.0f;
+    const auto neutral = hierarchy.Select(selection);
+    selection.lodBias = -3.0f;
+    const auto coarser = hierarchy.Select(selection);
+    selection.lodBias = 3.0f;
+    const auto finer = hierarchy.Select(selection);
+    Require(totalLevels(coarser) < totalLevels(neutral) &&
+            totalLevels(neutral) < totalLevels(finer),
+            "LOD bias did not coarsen/refine chunk selection: coarse=" +
+            std::to_string(totalLevels(coarser)) + " neutral=" +
+            std::to_string(totalLevels(neutral)) + " fine=" +
+            std::to_string(totalLevels(finer)));
+
+    PlanetChunkSelectionSettings pixel;
+    pixel.cameraLocalPosition = selection.cameraLocalPosition;
+    pixel.maxLevel = 4;
+    pixel.maxChunks = 4096;
+    pixel.splitThreshold = 1000.0f;
+    const auto angularOnly = hierarchy.Select(pixel);
+    Require(totalLevels(angularOnly) == 0,
+            "high angular threshold unexpectedly refined the hierarchy");
+    pixel.viewportHeight = 1000.0f;
+    pixel.verticalFovDegrees = 60.0f;
+    pixel.targetPixelSize = 256.0f;
+    const auto coarsePixels = hierarchy.Select(pixel);
+    pixel.targetPixelSize = 32.0f;
+    const auto finePixels = hierarchy.Select(pixel);
+    Require(totalLevels(coarsePixels) > 0 &&
+            totalLevels(coarsePixels) < totalLevels(finePixels),
+            "screen-space pixel policy did not drive chunk refinement: coarse=" +
+            std::to_string(totalLevels(coarsePixels)) + " fine=" +
+            std::to_string(totalLevels(finePixels)) + " angular=" +
+            std::to_string(totalLevels(angularOnly)));
+
+    PlanetChunkSelectionSettings range;
+    range.cameraLocalPosition = {5000.0, 0.0, 0.0};
+    range.maxLevel = 0;
+    range.maxChunks = 6;
+    range.splitThreshold = 10.0f;
+    const auto allRoots = hierarchy.Select(range);
+    Require(allRoots.size() == PlanetCubeFaceCount,
+            "disabled max view distance did not select every face root");
+    range.maxViewDistance = 4000.0;
+    const auto nearRoots = hierarchy.Select(range);
+    const auto containsFace = [](const std::vector<PlanetChunkKey>& keys, PlanetCubeFace face) {
+        return std::any_of(keys.begin(), keys.end(),
+            [&](const PlanetChunkKey& key) { return key.face == face; });
+    };
+    Require(nearRoots.size() < allRoots.size() &&
+            containsFace(nearRoots, PlanetCubeFace::PositiveX) &&
+            !containsFace(nearRoots, PlanetCubeFace::NegativeX),
+            "max view distance did not cull far-side chunk roots");
+}
+
 } // namespace
 
 int main() {
@@ -368,6 +435,7 @@ int main() {
         CheckHierarchyIdentityAndTopology();
         CheckBoundsAndBoundarySamples();
         CheckSelectionAndNeighborRestriction();
+        CheckLodPolicy();
         CheckChunkExtractionAndPreview();
         CheckVisibilityHelpers();
         std::cout << "planet chunk hierarchy tests passed\n";
