@@ -32,6 +32,24 @@ namespace Crescendo::Voxel {
             return Fail(error, "Rayleigh coefficients must be finite and non-negative");
         std::string appearanceError;
         if (!appearance.Validate(&appearanceError)) return Fail(error, appearanceError);
+        if (streamingHierarchy.cellsPerChunk < 1 || streamingHierarchy.cellsPerChunk > 16 ||
+            streamingHierarchy.maxLevel < 0 || streamingHierarchy.maxLevel > 10 ||
+            streamingHierarchy.radialBandCount < 1 || streamingHierarchy.radialBandCount > 4)
+            return Fail(error, "Streaming hierarchy settings are out of range");
+        if (streamingSelection.minLevel < 0 ||
+            streamingSelection.maxLevel < streamingSelection.minLevel ||
+            streamingSelection.maxLevel > 10 || streamingSelection.maxChunks < 1 ||
+            !Finite(streamingSelection.splitThreshold) || streamingSelection.splitThreshold <= 0.0f ||
+            !Finite(streamingSelection.hysteresis) ||
+            streamingSelection.hysteresis < 0.0f || streamingSelection.hysteresis > 1.0f)
+            return Fail(error, "Streaming selection settings are out of range");
+        if (streaming.workerThreads < 1 || streaming.workerThreads > 8 ||
+            streaming.maxPendingJobs < 1 || streaming.maxPendingJobs > 64 ||
+            streaming.maxResidentChunks < 1 || streaming.maxResidentBytes == 0 ||
+            streaming.maxReadyBytes == 0 || streaming.maxUploadsPerUpdate < 1 ||
+            streaming.maxUploadBytesPerUpdate == 0 || streaming.retirementDelayFrames < 0 ||
+            !Finite(streaming.teleportDistance) || streaming.teleportDistance < 0.0f)
+            return Fail(error, "Streaming budget settings are out of range");
         if (error) error->clear();
         return true;
     }

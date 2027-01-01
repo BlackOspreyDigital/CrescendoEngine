@@ -1847,6 +1847,47 @@ namespace {
                         ImGui::SliderFloat("Atmo Intensity", &planet->atmosphereIntensity, 1.0f, 50.0f, "%.1f");
                         ImGui::ColorEdit3("Rayleigh (RGB)", glm::value_ptr(planet->rayleigh), ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
                         ImGui::DragFloat("Mie (Haze)", &planet->mie, 0.00001f, 0.0f, 0.02f, "%.6f");
+
+                        ImGui::Spacing();
+                        ImGui::Separator();
+                        ImGui::Spacing();
+                        DrawPlanetSurfaceAndBiomeInspector(*planet);
+
+                        ImGui::Spacing();
+                        ImGui::SeparatorText("Planet Chunk Streaming");
+                        ImGui::Checkbox("Enable Planet Streaming", &planet->streaming.enabled);
+                        if (planet->streaming.enabled) {
+                            ImGui::SliderInt("Stream Workers", &planet->streaming.workerThreads, 1, 8);
+                            ImGui::SliderInt("Stream Pending Jobs", &planet->streaming.maxPendingJobs, 1, 64);
+                            ImGui::SliderInt("Hierarchy Cells Per Chunk", &planet->streamingHierarchy.cellsPerChunk, 1, 16);
+                            ImGui::SliderInt("Hierarchy Max Level", &planet->streamingHierarchy.maxLevel, 0, 10);
+                            ImGui::SliderInt("Radial Bands", &planet->streamingHierarchy.radialBandCount, 1, 4);
+                            ImGui::SliderInt("Selection Max Level", &planet->streamingSelection.maxLevel, 0, 10);
+                            ImGui::SliderInt("Max Chunks", &planet->streamingSelection.maxChunks, 1, 256);
+                            ImGui::SliderFloat("Split Threshold", &planet->streamingSelection.splitThreshold, 0.01f, 1.0f, "%.2f",
+                                               ImGuiSliderFlags_AlwaysClamp);
+                            ImGui::SliderFloat("Selection Hysteresis", &planet->streamingSelection.hysteresis, 0.0f, 1.0f, "%.2f",
+                                               ImGuiSliderFlags_AlwaysClamp);
+                            ImGui::SliderInt("Resident Chunk Budget", &planet->streaming.maxResidentChunks, 1, 256);
+                            int maxResidentMiB = static_cast<int>(
+                                std::clamp<uint64_t>(planet->streaming.maxResidentBytes / (1024ULL * 1024ULL), 1, 1024));
+                            if (ImGui::SliderInt("Resident MiB", &maxResidentMiB, 1, 512))
+                                planet->streaming.maxResidentBytes = static_cast<uint64_t>(maxResidentMiB) * 1024ULL * 1024ULL;
+                            ImGui::SliderInt("Uploads Per Frame", &planet->streaming.maxUploadsPerUpdate, 1, 32);
+                            ImGui::Checkbox("Retain Parent Chunks", &planet->streaming.parentRetention);
+                            ImGui::SliderFloat("Teleport Distance", &planet->streaming.teleportDistance, 0.0f, 1.0f, "%.2f",
+                                               ImGuiSliderFlags_AlwaysClamp);
+                            if (planet->streamingSelection.maxLevel < planet->streamingSelection.minLevel)
+                                planet->streamingSelection.maxLevel = planet->streamingSelection.minLevel;
+                            const IRenderer* rendererRef = sceneManager ? sceneManager->GetRenderer() : nullptr;
+                            const PlanetStreamingStats streamingStats = rendererRef
+                                ? rendererRef->GetPlanetStreamingStats(planet->settings.id)
+                                : PlanetStreamingStats{};
+                            ImGui::TextDisabled("Resident %u | Pending %u | Uploaded %llu | Rev %llu",
+                                streamingStats.residentChunks, streamingStats.pendingJobs,
+                                static_cast<unsigned long long>(streamingStats.uploadedChunks),
+                                static_cast<unsigned long long>(streamingStats.revision));
+                        }
                     }
                 }
 

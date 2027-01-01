@@ -132,6 +132,47 @@ namespace Crescendo::PlanetSceneSerializer {
                     !readBiome("HighlandNoiseInfluence", settings.biome.highlandNoiseInfluence))
                     return false;
             }
+            if (const auto streaming = data.find("Streaming"); streaming != data.end()) {
+                if (!streaming->is_object()) return Fail(&error, "Planet.Streaming must be an object");
+                const auto readBool = [&](const char* key, bool& target) {
+                    const auto it = streaming->find(key);
+                    if (it == streaming->end()) return true;
+                    if (!it->is_boolean()) {
+                        error = std::string("Planet.Streaming.") + key + " must be a boolean";
+                        return false;
+                    }
+                    target = it->get<bool>();
+                    return true;
+                };
+                if (!readBool("Enabled", parsed.streaming.enabled) ||
+                    !ReadInt(*streaming, "WorkerThreads", parsed.streaming.workerThreads, false, error, "Planet.Streaming") ||
+                    !ReadInt(*streaming, "MaxPendingJobs", parsed.streaming.maxPendingJobs, false, error, "Planet.Streaming") ||
+                    !ReadInt(*streaming, "CellsPerChunk", parsed.streaming.cellsPerChunk, false, error, "Planet.Streaming") ||
+                    !ReadInt(*streaming, "MaxResidentChunks", parsed.streaming.maxResidentChunks, false, error, "Planet.Streaming") ||
+                    !ReadU64(*streaming, "MaxResidentBytes", parsed.streaming.maxResidentBytes, false, error, "Planet.Streaming") ||
+                    !ReadU64(*streaming, "MaxReadyBytes", parsed.streaming.maxReadyBytes, false, error, "Planet.Streaming") ||
+                    !ReadInt(*streaming, "MaxUploadsPerUpdate", parsed.streaming.maxUploadsPerUpdate, false, error, "Planet.Streaming") ||
+                    !ReadU64(*streaming, "MaxUploadBytesPerUpdate", parsed.streaming.maxUploadBytesPerUpdate, false, error, "Planet.Streaming") ||
+                    !readBool("ParentRetention", parsed.streaming.parentRetention) ||
+                    !ReadInt(*streaming, "RetirementDelayFrames", parsed.streaming.retirementDelayFrames, false, error, "Planet.Streaming"))
+                    return false;
+                if (!ReadNumber(*streaming, "TeleportDistance", value, false, error, "Planet.Streaming")) return false;
+                if (streaming->contains("TeleportDistance"))
+                    parsed.streaming.teleportDistance = static_cast<float>(value);
+                if (!ReadInt(*streaming, "HierarchyCellsPerChunk", parsed.streamingHierarchy.cellsPerChunk, false, error, "Planet.Streaming") ||
+                    !ReadInt(*streaming, "HierarchyMaxLevel", parsed.streamingHierarchy.maxLevel, false, error, "Planet.Streaming") ||
+                    !ReadInt(*streaming, "RadialBandCount", parsed.streamingHierarchy.radialBandCount, false, error, "Planet.Streaming") ||
+                    !ReadInt(*streaming, "SelectionMinLevel", parsed.streamingSelection.minLevel, false, error, "Planet.Streaming") ||
+                    !ReadInt(*streaming, "SelectionMaxLevel", parsed.streamingSelection.maxLevel, false, error, "Planet.Streaming") ||
+                    !ReadInt(*streaming, "MaxChunks", parsed.streamingSelection.maxChunks, false, error, "Planet.Streaming"))
+                    return false;
+                if (!ReadNumber(*streaming, "SplitThreshold", value, false, error, "Planet.Streaming")) return false;
+                if (streaming->contains("SplitThreshold"))
+                    parsed.streamingSelection.splitThreshold = static_cast<float>(value);
+                if (!ReadNumber(*streaming, "Hysteresis", value, false, error, "Planet.Streaming")) return false;
+                if (streaming->contains("Hysteresis"))
+                    parsed.streamingSelection.hysteresis = static_cast<float>(value);
+            }
 
             if (!ReadNumber(data, "AtmosphereCeiling", value, false, error, "Planet")) return false;
             if (data.contains("AtmosphereCeiling")) parsed.atmosphereCeiling = static_cast<float>(value);
@@ -207,6 +248,9 @@ namespace Crescendo::PlanetSceneSerializer {
             out.rayleigh = parsed.rayleigh;
             out.mie = parsed.mie;
             out.appearance = parsed.appearance;
+            out.streamingHierarchy = parsed.streamingHierarchy;
+            out.streamingSelection = parsed.streamingSelection;
+            out.streaming = parsed.streaming;
             error.clear();
             return true;
         }
@@ -237,6 +281,28 @@ namespace Crescendo::PlanetSceneSerializer {
             {"HighlandAltitudeStart", settings.biome.highlandAltitudeStart},
             {"HighlandAltitudeEnd", settings.biome.highlandAltitudeEnd},
             {"HighlandNoiseInfluence", settings.biome.highlandNoiseInfluence}
+        };
+        out["Streaming"] = {
+            {"Enabled", component.streaming.enabled},
+            {"WorkerThreads", component.streaming.workerThreads},
+            {"MaxPendingJobs", component.streaming.maxPendingJobs},
+            {"CellsPerChunk", component.streaming.cellsPerChunk},
+            {"MaxResidentChunks", component.streaming.maxResidentChunks},
+            {"MaxResidentBytes", component.streaming.maxResidentBytes},
+            {"MaxReadyBytes", component.streaming.maxReadyBytes},
+            {"MaxUploadsPerUpdate", component.streaming.maxUploadsPerUpdate},
+            {"MaxUploadBytesPerUpdate", component.streaming.maxUploadBytesPerUpdate},
+            {"ParentRetention", component.streaming.parentRetention},
+            {"RetirementDelayFrames", component.streaming.retirementDelayFrames},
+            {"TeleportDistance", component.streaming.teleportDistance},
+            {"HierarchyCellsPerChunk", component.streamingHierarchy.cellsPerChunk},
+            {"HierarchyMaxLevel", component.streamingHierarchy.maxLevel},
+            {"RadialBandCount", component.streamingHierarchy.radialBandCount},
+            {"SelectionMinLevel", component.streamingSelection.minLevel},
+            {"SelectionMaxLevel", component.streamingSelection.maxLevel},
+            {"MaxChunks", component.streamingSelection.maxChunks},
+            {"SplitThreshold", component.streamingSelection.splitThreshold},
+            {"Hysteresis", component.streamingSelection.hysteresis}
         };
         out["PreviewResolution"] = component.previewResolution;
         out["AtmosphereCeiling"] = component.atmosphereCeiling;

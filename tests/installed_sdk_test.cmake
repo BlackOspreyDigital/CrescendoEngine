@@ -504,6 +504,14 @@ int main(int argc, char* argv[]) {
     installedScatterStatsProbe.terrainGating = true;
     installedScatterStatsProbe.terrainResidentChunks = 1;
     (void)installedScatterStatsProbe;
+    Crescendo::PlanetBiomeAsset installedBiomeAssetProbe;
+    installedBiomeAssetProbe.id = "installed_probe";
+    installedBiomeAssetProbe.biome.rockSlopeStart = 0.20f;
+    const std::string installedBiomeAssetJson =
+        Crescendo::SerializePlanetBiomeAssetJson(installedBiomeAssetProbe);
+    Crescendo::PlanetBiomeAsset installedBiomeAssetParsed;
+    if (!Crescendo::ParsePlanetBiomeAssetJson(installedBiomeAssetJson,
+            installedBiomeAssetParsed) || installedBiomeAssetParsed.id != "installed_probe") return 26;
     installedPlanetProbe.biome.rockSlopeStart = 0.20f;
     installedPlanetProbe.biome.highlandAltitudeEnd = 0.90f;
     if (!installedPlanetProbe.biome.Validate()) return 25;

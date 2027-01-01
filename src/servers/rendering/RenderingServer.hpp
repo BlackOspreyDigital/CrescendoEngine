@@ -160,6 +160,10 @@ namespace Crescendo {
         std::vector<void*> cloudSpriteBuffersMapped;
         std::vector<VulkanBuffer> billboardBuffers;
         std::vector<void*> billboardBuffersMapped;
+        std::vector<VulkanBuffer> planetBatchVertexBuffers;
+        std::vector<void*> planetBatchVertexBuffersMapped;
+        std::vector<VulkanBuffer> planetBatchIndexBuffers;
+        std::vector<void*> planetBatchIndexBuffersMapped;
         std::vector<VkDescriptorSet> sceneDescriptorSets;
     };
 
@@ -471,6 +475,7 @@ namespace Crescendo {
         void releasePlanetChunkMesh(uint64_t handle) override;
         void setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) override;
         PlanetRenderStats GetPlanetRenderStats() const override { return planetStats; }
+        PlanetStreamingStats GetPlanetStreamingStats(PlanetId planetId) const override;
         int acquireTexture(const std::string& path)override;
         int acquireMaterialTexture(const std::string& path, MaterialTextureRole role) override;
         bool materialTextureIsSrgb(int id) const;
@@ -683,6 +688,8 @@ namespace Crescendo {
             glm::dvec3 localCenter{0.0};
             float localRadius = 0.0f;
             uint64_t bytes = 0;
+            std::vector<Vertex> localVertices;
+            std::vector<uint32_t> indices;
         };
         struct PlanetFrameOverride {
             PlanetReferenceFrame frame;
@@ -692,9 +699,21 @@ namespace Crescendo {
             int meshId = -1;
             uint64_t afterSerial = 0;
         };
+        struct PlanetChunkStreamRuntime {
+            std::unique_ptr<RendererPlanetChunkSink> sink;
+            std::unique_ptr<PlanetChunkStreamer> streamer;
+            PlanetDefinition definition;
+            PlanetChunkHierarchySettings hierarchy;
+            int workerThreads = 0;
+            PlanetStreamingStats lastStats;
+        };
         std::map<uint64_t, PlanetChunkRenderEntry> planetChunkResources;
         std::map<PlanetId, PlanetFrameOverride> planetFrameOverrides;
+        std::map<PlanetId, PlanetChunkStreamRuntime> planetChunkStreamers;
         std::vector<PlanetChunkRetirement> planetChunkRetirements;
+        uint64_t planetChunkNextHandle = 1;
+        static constexpr size_t PlanetBatchMaxVertices = 262144;
+        static constexpr size_t PlanetBatchMaxIndices = 786432;
         PlanetRenderStats planetStats{};
         std::map<std::string, GroveSpeciesGPU> groveSpeciesCache;
         Grove::CullState groveCullState;

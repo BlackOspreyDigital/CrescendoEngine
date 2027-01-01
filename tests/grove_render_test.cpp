@@ -644,6 +644,21 @@ int main() {
     stats = renderer->GetGroveStats();
     Expect(stats.impostorInstances == 9 && stats.impostorDraws == 1,
            "off-axis impostor angular blending render did not keep the expected batch");
+    auto planetImpostor = engine.scene.vegetation.Placements().front();
+    const auto originalPlanetImpostor = planetImpostor;
+    planetImpostor.up = glm::normalize(glm::vec3(0.35f, 0.15f, 0.92f));
+    planetImpostor.yawDegrees = 37.0f;
+    planetImpostor.planetId = 42;
+    planetImpostor.regionId = 7;
+    Expect(engine.scene.vegetation.UpdatePlacement(planetImpostor, &impostorError),
+           impostorError.empty() ? "could not orient planet impostor fixture" : impostorError.c_str());
+    engine.Render();
+    stats = renderer->GetGroveStats();
+    Expect(stats.impostorInstances == 9 && stats.impostorDraws == 1,
+           "planet-oriented impostor fixture did not render in the expected batch");
+    Expect(engine.scene.vegetation.UpdatePlacement(originalPlanetImpostor, &impostorError),
+           impostorError.empty() ? "could not restore impostor fixture orientation" : impostorError.c_str());
+    engine.Render();
     camera->Position = {0.0, -24.0, 5.0};
     camera->LookAt({0.0, 0.0, 2.0});
     engine.scene.vegetation.settings.impostorDistance = 0.0;

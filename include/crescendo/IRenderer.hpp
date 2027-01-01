@@ -8,6 +8,7 @@
 #include <crescendo/AuxiliaryView.hpp>
 #include <crescendo/GroveVegetation.hpp>
 #include <crescendo/PlanetChunk.hpp>
+#include <crescendo/PlanetStreaming.hpp>
 #include <string>
 
 namespace Crescendo {
@@ -97,6 +98,10 @@ namespace Crescendo {
             (void)id; (void)frame; (void)radius;
         }
         virtual PlanetRenderStats GetPlanetRenderStats() const { return {}; }
+        virtual PlanetStreamingStats GetPlanetStreamingStats(PlanetId planetId) const {
+            (void)planetId;
+            return {};
+        }
         virtual int acquireTexture(const std::string& texturePath) = 0;
         virtual int acquireMaterialTexture(const std::string& texturePath, MaterialTextureRole) { return acquireTexture(texturePath); }
         virtual void loadSkybox(const std::string& path, Scene* scene) {}

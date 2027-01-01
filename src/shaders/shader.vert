@@ -10,6 +10,7 @@ layout(location = 4) in vec3 inTangent;
 layout(location = 5) in vec3 inBitangent;
 layout(location = 6) in vec2 inTexCoord1;
 layout(location = 7) in float inAlpha;
+layout(location = 15) in vec3 inChunkOrigin;
 
 layout(location = 0) out vec3 fragColor;
 layout(location = 1) out vec2 fragTexCoord;
@@ -57,7 +58,7 @@ void main() {
     mat4 model = entityModel(entities[id]);
 
     // 3. Standard Transform
-    vec4 worldPos = model * vec4(inPosition, 1.0);
+    vec4 worldPos = model * vec4(inPosition + inChunkOrigin, 1.0);
     gl_Position = global.viewProj * worldPos;
 
     // 4. Outputs
@@ -66,7 +67,7 @@ void main() {
     fragTexCoord1 = inTexCoord1;
     fragColor = inColor;
     fragAlpha = inAlpha;
-    fragPlanetLocal = entities[id].planetLocal.xyz + inPosition;
+    fragPlanetLocal = entities[id].planetLocal.xyz + inPosition + inChunkOrigin;
     
     // 5. Normal Matrix (Inverse Transpose for non-uniform scaling)
     mat3 normalMatrix = transpose(inverse(mat3(model)));

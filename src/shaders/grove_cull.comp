@@ -82,6 +82,8 @@ layout(std430, set = 0, binding = 22) buffer GroveHiZCounters {
     uint hiZCounter[];
 };
 
+const uint GROVE_MAX_OUTPUT_INSTANCES = 131072u;
+
 layout(push_constant) uniform Push {
     vec4 planes[6];
     uint inputOffset;
@@ -163,6 +165,24 @@ void main() {
         const uint count = min(commands[pc.inputOffset * 5u + 1u], pc.outputCapacity);
         for (uint i = 0u; i < pc.inputCount; ++i) {
             commands[(pc.outputOffset + i) * 5u + 1u] = count;
+        }
+        return;
+    }
+    // inputKind 9: dynamic shared-output finalize. The canonical command carries
+    // the minimum output slot written by this batch; clamp the count to the
+    // shared buffer capacity and publish [firstInstance, count] to every target.
+    if (pc.inputKind == 9u) {
+        if (index != 0u) return;
+        const uint canonical = pc.inputOffset * 5u;
+        const uint base = commands[canonical + 4u];
+        const uint capacity = base < GROVE_MAX_OUTPUT_INSTANCES
+            ? GROVE_MAX_OUTPUT_INSTANCES - base : 0u;
+        const uint count = min(min(commands[canonical + 1u], pc.outputCapacity), capacity);
+        const uint safeBase = count == 0u ? 0u : base;
+        for (uint i = 0u; i < pc.inputCount; ++i) {
+            const uint target = (pc.outputOffset + i) * 5u;
+            commands[target + 1u] = count;
+            commands[target + 4u] = safeBase;
         }
         return;
     }
@@ -256,8 +276,12 @@ void main() {
         instance.tint = vec4(source.tint.rgb, fade);
         instance.wind = source.wind;
         const uint destination = atomicAdd(commands[pc.commandIndex * 5u + 1u], 1u);
-        if (destination < pc.inputCount && pc.outputOffset + destination < pc.outputCapacity) {
-            culled[pc.outputOffset + destination] = instance;
+        if (destination < pc.inputCount) {
+            const uint slot = atomicAdd(hiZCounter[1], 1u);
+            if (slot < GROVE_MAX_OUTPUT_INSTANCES) {
+                culled[slot] = instance;
+                atomicMin(commands[pc.commandIndex * 5u + 4u], slot);
+            }
         }
         return;
     }

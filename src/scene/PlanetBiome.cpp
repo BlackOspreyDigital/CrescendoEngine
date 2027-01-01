@@ -1,10 +1,13 @@
 #include <crescendo/PlanetBiome.hpp>
 #include <crescendo/PlanetDensity.hpp>
 #include <crescendo/PlanetSurface.hpp>
+#include <crescendo/VirtualFileSystem.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <string>
+#include "deps/json/json.hpp"
 
 namespace Crescendo {
     namespace {
@@ -60,6 +63,153 @@ namespace Crescendo {
             const double seed = static_cast<double>(definition.seed % 1000003ULL);
             return static_cast<float>(std::fmod(seed * 0.6180339887498949, 1.0));
         }
+
+        using Json = nlohmann::json;
+
+        bool FailAsset(std::string* error, const std::string& message) {
+            if (error) *error = message;
+            return false;
+        }
+
+        bool ReadAssetNumber(const Json& object, const char* key, float& out, bool required,
+                             std::string* error, const std::string& path) {
+            const auto it = object.find(key);
+            if (it == object.end()) {
+                if (required) return FailAsset(error, path + "." + key + " is required");
+                return true;
+            }
+            if (!it->is_number() || !std::isfinite(it->get<double>()))
+                return FailAsset(error, path + "." + key + " must be a finite number");
+            const double value = it->get<double>();
+            if (value < -std::numeric_limits<float>::max() || value > std::numeric_limits<float>::max())
+                return FailAsset(error, path + "." + key + " is outside the float range");
+            out = static_cast<float>(value);
+            return true;
+        }
+
+        bool ReadAssetColor(const Json& object, const char* key, glm::vec3& out,
+                            std::string* error, const std::string& path) {
+            const auto it = object.find(key);
+            if (it == object.end()) return true;
+            if (!it->is_array() || it->size() != 3 ||
+                !it->at(0).is_number() || !it->at(1).is_number() || !it->at(2).is_number())
+                return FailAsset(error, path + "." + key + " must be an RGB array");
+            const double r = it->at(0).get<double>();
+            const double g = it->at(1).get<double>();
+            const double b = it->at(2).get<double>();
+            if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b))
+                return FailAsset(error, path + "." + key + " must contain finite numbers");
+            out = glm::vec3(static_cast<float>(r), static_cast<float>(g), static_cast<float>(b));
+            return true;
+        }
+    }
+
+    bool PlanetBiomeAsset::Validate(std::string* error) const {
+        if (schemaVersion != PlanetBiomeAssetSchemaVersion)
+            return FailAsset(error, "Biome asset schema version " + std::to_string(schemaVersion) +
+                " is not supported");
+        if (id.empty()) return FailAsset(error, "Biome asset id must not be empty");
+        if (!biome.Validate(error)) return false;
+        if (!appearance.Validate(error)) return false;
+        if (error) error->clear();
+        return true;
+    }
+
+    bool ParsePlanetBiomeAssetJson(std::string_view text, PlanetBiomeAsset& out,
+                                   std::string* error) {
+        if (error) error->clear();
+        try {
+            const Json json = Json::parse(text.begin(), text.end());
+            if (!json.is_object()) return FailAsset(error, "Biome asset must be a JSON object");
+            PlanetBiomeAsset asset;
+            const auto schema = json.find("SchemaVersion");
+            if (schema == json.end() || !schema->is_number_integer())
+                return FailAsset(error, "Biome asset SchemaVersion is required");
+            const long long version = schema->get<long long>();
+            if (version < 1 || version > static_cast<long long>(PlanetBiomeAssetSchemaVersion))
+                return FailAsset(error, "Biome asset SchemaVersion is not supported");
+            asset.schemaVersion = static_cast<uint32_t>(version);
+            const auto id = json.find("Id");
+            if (id == json.end() || !id->is_string() || id->get<std::string>().empty())
+                return FailAsset(error, "Biome asset Id must be a non-empty string");
+            asset.id = id->get<std::string>();
+            if (const auto biome = json.find("Biome"); biome != json.end()) {
+                if (!biome->is_object()) return FailAsset(error, "Biome asset Biome must be an object");
+                if (!ReadAssetNumber(*biome, "RockSlopeStart", asset.biome.rockSlopeStart, false, error, "Biome") ||
+                    !ReadAssetNumber(*biome, "RockSlopeEnd", asset.biome.rockSlopeEnd, false, error, "Biome") ||
+                    !ReadAssetNumber(*biome, "RockNoiseInfluence", asset.biome.rockNoiseInfluence, false, error, "Biome") ||
+                    !ReadAssetNumber(*biome, "RockHighlandReduction", asset.biome.rockHighlandReduction, false, error, "Biome") ||
+                    !ReadAssetNumber(*biome, "HighlandAltitudeStart", asset.biome.highlandAltitudeStart, false, error, "Biome") ||
+                    !ReadAssetNumber(*biome, "HighlandAltitudeEnd", asset.biome.highlandAltitudeEnd, false, error, "Biome") ||
+                    !ReadAssetNumber(*biome, "HighlandNoiseInfluence", asset.biome.highlandNoiseInfluence, false, error, "Biome"))
+                    return false;
+            }
+            if (const auto surface = json.find("Surface"); surface != json.end()) {
+                if (!surface->is_object()) return FailAsset(error, "Biome asset Surface must be an object");
+                if (!ReadAssetColor(*surface, "LowlandColor", asset.appearance.lowlandColor, error, "Surface") ||
+                    !ReadAssetColor(*surface, "RockColor", asset.appearance.rockColor, error, "Surface") ||
+                    !ReadAssetColor(*surface, "HighlandColor", asset.appearance.highlandColor, error, "Surface") ||
+                    !ReadAssetNumber(*surface, "DetailStrength", asset.appearance.detailStrength, false, error, "Surface") ||
+                    !ReadAssetNumber(*surface, "AtmosphereRimStrength", asset.appearance.atmosphereRimStrength, false, error, "Surface") ||
+                    !ReadAssetNumber(*surface, "Roughness", asset.appearance.roughness, false, error, "Surface"))
+                    return false;
+            }
+            if (!asset.Validate(error)) return false;
+            out = std::move(asset);
+            return true;
+        } catch (const std::exception& exception) {
+            return FailAsset(error, std::string("invalid biome asset JSON: ") + exception.what());
+        }
+    }
+
+    std::string SerializePlanetBiomeAssetJson(const PlanetBiomeAsset& asset) {
+        Json json;
+        json["SchemaVersion"] = asset.schemaVersion;
+        json["Id"] = asset.id;
+        json["Biome"] = {
+            {"RockSlopeStart", asset.biome.rockSlopeStart},
+            {"RockSlopeEnd", asset.biome.rockSlopeEnd},
+            {"RockNoiseInfluence", asset.biome.rockNoiseInfluence},
+            {"RockHighlandReduction", asset.biome.rockHighlandReduction},
+            {"HighlandAltitudeStart", asset.biome.highlandAltitudeStart},
+            {"HighlandAltitudeEnd", asset.biome.highlandAltitudeEnd},
+            {"HighlandNoiseInfluence", asset.biome.highlandNoiseInfluence}
+        };
+        json["Surface"] = {
+            {"LowlandColor", {asset.appearance.lowlandColor.x, asset.appearance.lowlandColor.y, asset.appearance.lowlandColor.z}},
+            {"RockColor", {asset.appearance.rockColor.x, asset.appearance.rockColor.y, asset.appearance.rockColor.z}},
+            {"HighlandColor", {asset.appearance.highlandColor.x, asset.appearance.highlandColor.y, asset.appearance.highlandColor.z}},
+            {"DetailStrength", asset.appearance.detailStrength},
+            {"AtmosphereRimStrength", asset.appearance.atmosphereRimStrength},
+            {"Roughness", asset.appearance.roughness}
+        };
+        return json.dump(2);
+    }
+
+    bool LoadPlanetBiomeAsset(const std::string& uri, PlanetBiomeAsset& out,
+                              std::string* error) {
+        const std::vector<char> bytes = VirtualFileSystem::Get().ReadFile(uri);
+        if (bytes.empty()) return FailAsset(error, "Biome asset could not be read: " + uri);
+        return ParsePlanetBiomeAssetJson(std::string_view(bytes.data(), bytes.size()), out, error);
+    }
+
+    bool SavePlanetBiomeAsset(const std::string& uri, const PlanetBiomeAsset& asset,
+                              std::string* error) {
+        if (!asset.Validate(error)) return false;
+        const std::string text = SerializePlanetBiomeAssetJson(asset) + "\n";
+        if (!VirtualFileSystem::Get().WriteFile(uri, text.data(), text.size()))
+            return FailAsset(error, "Biome asset could not be written: " + uri);
+        if (error) error->clear();
+        return true;
+    }
+
+    bool ApplyPlanetBiomeAsset(const PlanetBiomeAsset& asset, PlanetDefinition& definition,
+                               PlanetSurfaceAppearance& appearance, std::string* error) {
+        if (!asset.Validate(error)) return false;
+        definition.biome = asset.biome;
+        appearance = asset.appearance;
+        if (error) error->clear();
+        return true;
     }
 
     PlanetBiomeSample SamplePlanetBiome(const PlanetDefinition& definition,

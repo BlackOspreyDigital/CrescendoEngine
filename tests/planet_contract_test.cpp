@@ -187,6 +187,24 @@ void CheckSerializationRoundTrip() {
     planet->settings.biome.highlandAltitudeStart = 0.48f;
     planet->settings.biome.highlandAltitudeEnd = 0.91f;
     planet->settings.biome.highlandNoiseInfluence = 0.12f;
+    planet->streaming.enabled = true;
+    planet->streaming.workerThreads = 3;
+    planet->streaming.maxPendingJobs = 12;
+    planet->streaming.cellsPerChunk = 5;
+    planet->streaming.maxResidentChunks = 48;
+    planet->streaming.maxResidentBytes = 24ULL * 1024ULL * 1024ULL;
+    planet->streaming.maxReadyBytes = 12ULL * 1024ULL * 1024ULL;
+    planet->streaming.maxUploadsPerUpdate = 6;
+    planet->streaming.parentRetention = false;
+    planet->streaming.teleportDistance = 0.3f;
+    planet->streamingHierarchy.cellsPerChunk = 5;
+    planet->streamingHierarchy.maxLevel = 4;
+    planet->streamingHierarchy.radialBandCount = 2;
+    planet->streamingSelection.minLevel = 1;
+    planet->streamingSelection.maxLevel = 4;
+    planet->streamingSelection.maxChunks = 18;
+    planet->streamingSelection.splitThreshold = 0.2f;
+    planet->streamingSelection.hysteresis = 0.15f;
     planet->settings.maxLOD = 4;
     planet->settings.splitThreshold = 1.5f;
     planet->settings.caveAmplitude = 900.0f;
@@ -255,6 +273,7 @@ void CheckSerializationRoundTrip() {
     legacy["Entities"][0]["Planet"].erase("CaveFrequency");
     legacy["Entities"][0]["Planet"].erase("CaveOctaves");
     legacy["Entities"][0]["Planet"].erase("Biome");
+    legacy["Entities"][0]["Planet"].erase("Streaming");
     legacy["Entities"][0]["Planet"].erase("SurfaceLowlandColor");
     legacy["Entities"][0]["Planet"].erase("SurfaceRockColor");
     legacy["Entities"][0]["Planet"].erase("SurfaceHighlandColor");
@@ -275,6 +294,23 @@ void CheckSerializationRoundTrip() {
     Require(loadedPlanet->settings.id == expectedId, "planet id did not round-trip");
     Require(loadedPlanet->settings.seed == 424242 && loadedPlanet->settings.revision == 7,
             "planet seed/revision did not round-trip");
+    Require(loadedPlanet->streaming.enabled && loadedPlanet->streaming.workerThreads == 3 &&
+            loadedPlanet->streaming.maxPendingJobs == 12 && loadedPlanet->streaming.cellsPerChunk == 5 &&
+            loadedPlanet->streaming.maxResidentChunks == 48 &&
+            loadedPlanet->streaming.maxResidentBytes == 24ULL * 1024ULL * 1024ULL &&
+            loadedPlanet->streaming.maxReadyBytes == 12ULL * 1024ULL * 1024ULL &&
+            loadedPlanet->streaming.maxUploadsPerUpdate == 6 &&
+            !loadedPlanet->streaming.parentRetention &&
+            std::abs(loadedPlanet->streaming.teleportDistance - 0.3f) < 1e-5f &&
+            loadedPlanet->streamingHierarchy.cellsPerChunk == 5 &&
+            loadedPlanet->streamingHierarchy.maxLevel == 4 &&
+            loadedPlanet->streamingHierarchy.radialBandCount == 2 &&
+            loadedPlanet->streamingSelection.minLevel == 1 &&
+            loadedPlanet->streamingSelection.maxLevel == 4 &&
+            loadedPlanet->streamingSelection.maxChunks == 18 &&
+            std::abs(loadedPlanet->streamingSelection.splitThreshold - 0.2f) < 1e-5f &&
+            std::abs(loadedPlanet->streamingSelection.hysteresis - 0.15f) < 1e-5f,
+            "planet streaming settings did not round-trip");
     Require(loadedPlanet->settings.biome.rockSlopeStart == 0.18f &&
             loadedPlanet->settings.biome.rockSlopeEnd == 0.52f &&
             loadedPlanet->settings.biome.rockNoiseInfluence == 0.22f &&

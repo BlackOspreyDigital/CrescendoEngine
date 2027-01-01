@@ -20,6 +20,31 @@ namespace Crescendo {
         Highland = 2
     };
 
+    inline constexpr uint32_t PlanetBiomeAssetSchemaVersion = 1;
+
+    // Authored biome asset combining classification controls and the planetary
+    // surface palette. Assets are JSON documents loadable through the project
+    // VFS and can be applied to a PlanetDefinition + PlanetSurfaceAppearance.
+    struct PlanetBiomeAsset {
+        uint32_t schemaVersion = PlanetBiomeAssetSchemaVersion;
+        std::string id;
+        PlanetBiomeSettings biome;
+        PlanetSurfaceAppearance appearance;
+
+        bool Validate(std::string* error = nullptr) const;
+    };
+
+    bool ParsePlanetBiomeAssetJson(std::string_view text, PlanetBiomeAsset& out,
+                                   std::string* error = nullptr);
+    std::string SerializePlanetBiomeAssetJson(const PlanetBiomeAsset& asset);
+    bool LoadPlanetBiomeAsset(const std::string& uri, PlanetBiomeAsset& out,
+                              std::string* error = nullptr);
+    bool SavePlanetBiomeAsset(const std::string& uri, const PlanetBiomeAsset& asset,
+                              std::string* error = nullptr);
+    bool ApplyPlanetBiomeAsset(const PlanetBiomeAsset& asset, PlanetDefinition& definition,
+                               PlanetSurfaceAppearance& appearance,
+                               std::string* error = nullptr);
+
     // Deterministic biome classification matching the procedural surface
     // material direction. Weights are normalized to sum to one so the layers
     // can be consumed directly by Grove/landscape surface filters.

@@ -21,13 +21,15 @@ struct Vertex {
     float alpha = 1.0f;
     // Scalar vegetation wind weight (0 at anchored roots, 1 at flexible tips). Generic meshes default to 0.
     float windWeight = 0.0f;
+    // Planet-local chunk center for batched planet chunks; zero for all other meshes.
+    glm::vec3 chunkOrigin{0.0f};
 
     // 1. Equality Operator (Needed for deduplication) 
     bool operator ==(const Vertex& other) const {
         return pos == other.pos && color == other.color && normal == other.normal &&
             texCoord == other.texCoord && texCoord1 == other.texCoord1 &&
             tangent == other.tangent && bitangent == other.bitangent && alpha == other.alpha &&
-            windWeight == other.windWeight;
+            windWeight == other.windWeight && chunkOrigin == other.chunkOrigin;
     }
 
     static VkVertexInputBindingDescription getBindingDescription() {
@@ -38,8 +40,8 @@ struct Vertex {
         return bindingDescription;
     }
 
-    static std::array<VkVertexInputAttributeDescription, 9> getAttributeDescriptions() {
-        std::array<VkVertexInputAttributeDescription, 9> attributeDescriptions{};
+    static std::array<VkVertexInputAttributeDescription, 10> getAttributeDescriptions() {
+        std::array<VkVertexInputAttributeDescription, 10> attributeDescriptions{};
         
         // Position (Location 0)
         attributeDescriptions[0].binding = 0;
@@ -85,6 +87,7 @@ struct Vertex {
         attributeDescriptions[7] = {7, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, alpha)};
         // Location 13 is the Grove per-instance wind vector; vertex wind weight uses 14.
         attributeDescriptions[8] = {14, 0, VK_FORMAT_R32_SFLOAT, offsetof(Vertex, windWeight)};
+        attributeDescriptions[9] = {15, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, chunkOrigin)};
         
         return attributeDescriptions;
     }
@@ -102,7 +105,8 @@ namespace std {
                    (hash<glm::vec3>()(vertex.tangent) << 1) ^    
                    (hash<glm::vec3>()(vertex.bitangent) << 1) ^
                    hash<float>()(vertex.alpha) ^
-                   hash<float>()(vertex.windWeight);
+                   hash<float>()(vertex.windWeight) ^
+                   hash<glm::vec3>()(vertex.chunkOrigin);
         }
     };
 }

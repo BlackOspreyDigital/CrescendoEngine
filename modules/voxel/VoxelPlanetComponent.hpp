@@ -2,6 +2,7 @@
 #include "scene/Component.hpp"
 #include "VoxelSettings.hpp"
 #include <crescendo/Planet.hpp>
+#include <crescendo/PlanetStreaming.hpp>
 #include <glm/glm.hpp>
 #include <cstdint>
 #include <string>
@@ -46,6 +47,12 @@ namespace Crescendo::Voxel {
         float mie = 0.003f;
 
         PlanetSurfaceAppearance appearance;
+
+        // Planet-owned surface chunk streaming settings and runtime selection state.
+        // cameraLocalPosition is filled by the renderer each frame and is not serialized.
+        PlanetChunkHierarchySettings streamingHierarchy;
+        PlanetChunkSelectionSettings streamingSelection;
+        PlanetStreamingSettings streaming;
 
         PlanetReferenceFrame ReferenceFrame() const;
         bool Validate(std::string* error = nullptr) const;

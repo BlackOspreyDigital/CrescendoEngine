@@ -216,6 +216,10 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
         streamingSettings.maxReadyBytes = 64ULL * 1024ULL * 1024ULL;
         streamingSettings.maxUploadsPerUpdate = 64;
         streamingSettings.maxUploadBytesPerUpdate = 64ULL * 1024ULL * 1024ULL;
+        planetComponent->streamingHierarchy = hierarchySettings;
+        planetComponent->streamingSelection = selection;
+        planetComponent->streaming = streamingSettings;
+        planetComponent->streaming.enabled = false;
         chunkSink = std::make_unique<RendererPlanetChunkSink>(*renderer);
         chunkStreamer = std::make_unique<PlanetChunkStreamer>(
             planetComponent->settings, hierarchySettings, selection, streamingSettings, chunkSink.get());
@@ -381,6 +385,32 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
     if (chunkStreamer) chunkStreamer->Shutdown();
     chunkStreamer.reset();
     chunkSink.reset();
+    if (chunkRender && planetComponent) {
+        planetComponent->streaming.enabled = true;
+        PlanetStreamingStats runtimeStats;
+        for (int attempt = 0; attempt < 2000; ++attempt) {
+            engine.Render();
+            runtimeStats = renderer->GetPlanetStreamingStats(planetComponent->settings.id);
+            if (runtimeStats.residentChunks > 0 && runtimeStats.pendingJobs == 0) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (runtimeStats.residentChunks == 0) return 91;
+        engine.Render();
+        const PlanetRenderStats runtimeRender = renderer->GetPlanetRenderStats();
+        if (!runtimeRender.enabled || runtimeRender.visibleChunks == 0 ||
+            runtimeRender.residentChunks == 0 || runtimeRender.drawCalls == 0) return 92;
+        planetComponent->streaming.enabled = false;
+        engine.Render();
+        const PlanetRenderStats released = renderer->GetPlanetRenderStats();
+        if (released.residentChunks != 0) return 93;
+        std::cerr << "[planet-preview] runtime-stream resident=" << runtimeStats.residentChunks
+                  << " visible=" << runtimeRender.visibleChunks
+                  << " draws=" << runtimeRender.drawCalls
+                  << " batched=" << runtimeRender.batchedChunks
+                  << " batches=" << runtimeRender.batchDraws << "\n";
+        if (runtimeRender.batchedChunks == 0 || runtimeRender.batchDraws == 0 ||
+            runtimeRender.drawCalls > runtimeRender.visibleChunks) return 94;
+    }
     engine.Shutdown();
     return 0;
 }

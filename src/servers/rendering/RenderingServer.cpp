@@ -1399,7 +1399,7 @@ namespace Crescendo {
             !createMappedBuffers(
                 frameResources.groveHiZCounterBuffers,
                 frameResources.groveHiZCounterBuffersMapped,
-                sizeof(uint32_t),
+                2 * sizeof(uint32_t),
                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
             !createMappedBuffers(
                 frameResources.cloudSpriteBuffers,
@@ -1410,7 +1410,17 @@ namespace Crescendo {
                 frameResources.billboardBuffers,
                 frameResources.billboardBuffersMapped,
                 BillboardCapacity * sizeof(BillboardInstance),
-                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.planetBatchVertexBuffers,
+                frameResources.planetBatchVertexBuffersMapped,
+                sizeof(Vertex) * PlanetBatchMaxVertices,
+                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+            !createMappedBuffers(
+                frameResources.planetBatchIndexBuffers,
+                frameResources.planetBatchIndexBuffersMapped,
+                sizeof(uint32_t) * PlanetBatchMaxIndices,
+                VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
             destroyViewFrameResources(frameResources);
             return false;
         }
@@ -1719,7 +1729,7 @@ namespace Crescendo {
             VkDescriptorBufferInfo groveHiZCounterInfo{};
             groveHiZCounterInfo.buffer = frameResources.groveHiZCounterBuffers[i].handle;
             groveHiZCounterInfo.offset = 0;
-            groveHiZCounterInfo.range = sizeof(uint32_t);
+            groveHiZCounterInfo.range = 2 * sizeof(uint32_t);
             VkWriteDescriptorSet groveHiZCounterWrite{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             groveHiZCounterWrite.dstSet = frameResources.sceneDescriptorSets[i];
             groveHiZCounterWrite.dstBinding = 22;
@@ -1871,6 +1881,11 @@ namespace Crescendo {
     }
 
 
+    PlanetStreamingStats RenderingServer::GetPlanetStreamingStats(PlanetId planetId) const {
+        const auto it = planetChunkStreamers.find(planetId);
+        return it == planetChunkStreamers.end() ? PlanetStreamingStats{} : it->second.lastStats;
+    }
+
     uint64_t RenderingServer::acquirePlanetChunkMesh(const PlanetChunkKey& key, uint64_t revision,
                                                      const std::vector<Vertex>& vertices,
                                                      const std::vector<uint32_t>& indices) {
@@ -1890,19 +1905,19 @@ namespace Crescendo {
             localRadius = std::max(localRadius, static_cast<float>(glm::length(relative)));
             vertex.pos = glm::vec3(relative);
         }
-        const int meshID = setProceduralMesh(-1, localVertices, indices);
-        if (meshID < 0) return 0;
-        // Zero is reserved for "no handle"; procedural mesh IDs start at zero.
-        const uint64_t handle = static_cast<uint64_t>(meshID) + 1;
+        if (planetChunkNextHandle == 0) planetChunkNextHandle = 1;
+        const uint64_t handle = planetChunkNextHandle++;
         PlanetChunkRenderEntry entry;
         entry.key = key;
         entry.revision = revision;
         entry.handle = handle;
-        entry.meshId = meshID;
+        entry.meshId = -1;
         entry.localCenter = localCenter;
         entry.localRadius = localRadius;
         entry.bytes = static_cast<uint64_t>(localVertices.size()) * sizeof(Vertex) +
             static_cast<uint64_t>(indices.size()) * sizeof(uint32_t);
+        entry.localVertices = std::move(localVertices);
+        entry.indices = indices;
         planetChunkResources[handle] = std::move(entry);
         return handle;
     }
@@ -1928,19 +1943,7 @@ namespace Crescendo {
 
     void RenderingServer::releasePlanetChunkMesh(uint64_t handle) {
         if (handle == 0) return;
-        const auto entry = planetChunkResources.find(handle);
-        if (entry == planetChunkResources.end()) return;
-        const int meshID = entry->second.meshId;
-        planetChunkResources.erase(entry);
-        if (meshID < 0) return;
-        if (lastSubmitSerial <= completedSubmitSerial) {
-            destroyPlanetChunkMeshSlot(meshID);
-        } else {
-            // Keep the GPU mesh alive until the last submitted frame serial
-            // that could reference it has completed. Avoid device-wide idle
-            // waits in the streaming/render-thread path.
-            planetChunkRetirements.push_back({meshID, lastSubmitSerial});
-        }
+        planetChunkResources.erase(handle);
     }
 
     void RenderingServer::setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) {
@@ -3208,7 +3211,7 @@ namespace Crescendo {
 
         const auto vertexAttributes = Vertex::getAttributeDescriptions();
         const auto instanceAttributes = groveInstanceAttributes();
-        std::array<VkVertexInputAttributeDescription, 15> attributes{};
+        std::array<VkVertexInputAttributeDescription, 16> attributes{};
         std::copy(vertexAttributes.begin(), vertexAttributes.end(), attributes.begin());
         std::copy(instanceAttributes.begin(), instanceAttributes.end(),
             attributes.begin() + static_cast<std::ptrdiff_t>(vertexAttributes.size()));
@@ -3491,7 +3494,7 @@ namespace Crescendo {
 
         const auto vertexAttributes = Vertex::getAttributeDescriptions();
         const auto instanceAttributes = groveInstanceAttributes();
-        std::array<VkVertexInputAttributeDescription, 15> attributes{};
+        std::array<VkVertexInputAttributeDescription, 16> attributes{};
         std::copy(vertexAttributes.begin(), vertexAttributes.end(), attributes.begin());
         std::copy(instanceAttributes.begin(), instanceAttributes.end(),
             attributes.begin() + static_cast<std::ptrdiff_t>(vertexAttributes.size()));
@@ -4793,6 +4796,12 @@ namespace Crescendo {
         destroyMappedBuffers(
             frameResources.billboardBuffers,
             frameResources.billboardBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.planetBatchVertexBuffers,
+            frameResources.planetBatchVertexBuffersMapped);
+        destroyMappedBuffers(
+            frameResources.planetBatchIndexBuffers,
+            frameResources.planetBatchIndexBuffersMapped);
     }
 
     // --------------------------------------------------------------------
@@ -5598,8 +5607,73 @@ namespace Crescendo {
                 info.materialEntity = ent;
             }
         }
+        struct PlanetChunkBatch {
+            uint32_t dataSlot = 0;
+            uint32_t indexFirst = 0;
+            uint32_t indexCount = 0;
+            uint32_t chunkCount = 0;
+        };
         std::vector<PlanetChunkStaged> planetStagedChunks;
         std::vector<PlanetChunkStaged> planetVisibleChunks;
+        std::vector<PlanetChunkBatch> planetChunkBatches;
+        {
+            std::set<PlanetId> activeStreamingPlanets;
+            for (auto* ent : scene->entities) {
+                if (!ent) continue;
+                const auto* component = ent->GetComponent<Voxel::VoxelPlanetComponent>();
+                if (!component || !component->streaming.enabled ||
+                    component->settings.id == InvalidPlanetId) continue;
+                const PlanetId planetId = component->settings.id;
+                activeStreamingPlanets.insert(planetId);
+                auto& runtime = planetChunkStreamers[planetId];
+                const auto& nextDefinition = component->settings;
+                const bool definitionChanged = !runtime.streamer ||
+                    runtime.definition.id != nextDefinition.id ||
+                    runtime.definition.seed != nextDefinition.seed ||
+                    runtime.definition.revision != nextDefinition.revision ||
+                    runtime.definition.radius != nextDefinition.radius ||
+                    runtime.definition.amplitude != nextDefinition.amplitude ||
+                    runtime.definition.frequency != nextDefinition.frequency ||
+                    runtime.definition.octaves != nextDefinition.octaves ||
+                    runtime.definition.maxLOD != nextDefinition.maxLOD ||
+                    runtime.definition.splitThreshold != nextDefinition.splitThreshold ||
+                    runtime.definition.caveAmplitude != nextDefinition.caveAmplitude ||
+                    runtime.definition.caveFrequency != nextDefinition.caveFrequency ||
+                    runtime.definition.caveOctaves != nextDefinition.caveOctaves;
+                const bool hierarchyChanged = !runtime.streamer ||
+                    runtime.hierarchy.cellsPerChunk != component->streamingHierarchy.cellsPerChunk ||
+                    runtime.hierarchy.maxLevel != component->streamingHierarchy.maxLevel ||
+                    runtime.hierarchy.radialBandCount != component->streamingHierarchy.radialBandCount;
+                const bool workersChanged = !runtime.streamer ||
+                    runtime.workerThreads != component->streaming.workerThreads;
+                if (definitionChanged || hierarchyChanged || workersChanged) {
+                    if (runtime.streamer) runtime.streamer.reset();
+                    if (runtime.sink) runtime.sink.reset();
+                    runtime.sink = std::make_unique<RendererPlanetChunkSink>(*this);
+                    runtime.streamer = std::make_unique<PlanetChunkStreamer>(
+                        component->settings, component->streamingHierarchy,
+                        component->streamingSelection, component->streaming, runtime.sink.get());
+                    runtime.definition = component->settings;
+                    runtime.hierarchy = component->streamingHierarchy;
+                    runtime.workerThreads = component->streaming.workerThreads;
+                }
+                const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(*ent);
+                PlanetChunkSelectionSettings selection = component->streamingSelection;
+                selection.cameraLocalPosition = frame.ToLocal(cameraWorldPos);
+                runtime.streamer->SetSelectionSettings(selection);
+                runtime.streamer->SetStreamingSettings(component->streaming);
+                runtime.streamer->Update(selection.cameraLocalPosition);
+                runtime.lastStats = runtime.streamer->Stats();
+            }
+            for (auto it = planetChunkStreamers.begin(); it != planetChunkStreamers.end();) {
+                if (activeStreamingPlanets.find(it->first) == activeStreamingPlanets.end()) {
+                    if (it->second.streamer) it->second.streamer.reset();
+                    it = planetChunkStreamers.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
         planetStats.residentChunks = static_cast<uint32_t>(planetChunkResources.size());
         planetStats.residentBytes = 0;
         for (const auto& [handle, entry] : planetChunkResources) {
@@ -5609,6 +5683,8 @@ namespace Crescendo {
 
         const auto collectEntity = [&](CBaseEntity* ent) {
             if (!ent) return;
+            if (const auto* planet = ent->GetComponent<Voxel::VoxelPlanetComponent>();
+                planet && planet->streaming.enabled) return;
             if (ent->projectMaterial) {
                 if (lightingDebug || !ent->visible || ent->alpha <= 0.0f ||
                     static_cast<size_t>(ent->modelIndex) >= meshes.size()) return;
@@ -5742,7 +5818,10 @@ namespace Crescendo {
         for (const auto& emitter : roadEmitters) collectEntity(emitter.second);
 
         // Stage resident planet chunks as ordinary scene-material draws with
-        // chunk-local vertices and camera-relative transforms.
+        // chunk-local vertices and camera-relative transforms. All resident
+        // chunks of one planet share one material/planet data slot; each vertex
+        // carries its planet-local chunk origin for dedicated GPU batching.
+        std::map<PlanetId, uint32_t> planetDataSlots;
         for (const auto& [handle, entry] : planetChunkResources) {
             (void)handle;
             const auto frameIt = planetFrames.find(entry.key.planetId);
@@ -5750,8 +5829,40 @@ namespace Crescendo {
                 ++planetStats.skippedNoFrame;
                 continue;
             }
-            if (entityCount >= static_cast<int>(MAX_ENTITIES)) break;
             const PlanetFrameInfo& info = frameIt->second;
+            uint32_t dataSlot = 0;
+            const auto slotIt = planetDataSlots.find(entry.key.planetId);
+            if (slotIt == planetDataSlots.end()) {
+                if (entityCount >= static_cast<int>(MAX_ENTITIES)) break;
+                dataSlot = static_cast<uint32_t>(entityCount);
+                EntityData data{};
+                if (info.materialEntity) {
+                    packMaterialData(data, *info.materialEntity);
+                } else {
+                    data.pbrParams = glm::vec4(info.appearance.roughness, 0.0f, 0.0f, 0.0f);
+                    data.alphaParams = glm::vec4(1.0f,
+                        static_cast<float>(CBaseEntity::AlphaMode::Opaque), 0.5f, 0.0f);
+                }
+                data.albedoTint = glm::vec4(info.appearance.lowlandColor, data.albedoTint.w);
+                data.pbrParams.x = info.appearance.roughness;
+                data.pbrParams.y = 0.0f;
+                data.volumeColor = glm::vec4(info.atmosphereColor, data.volumeColor.w);
+                data.pos = glm::vec4(glm::vec3(info.frame.origin - cameraWorldPos), 1.0f);
+                data.rot = glm::vec4(glm::eulerAngles(info.frame.orientation), data.rot.w);
+                data.scale = glm::vec4(glm::vec3(info.frame.scale), 1.0f);
+                data.sphereBounds = glm::vec4(info.amplitude, info.appearance.detailStrength,
+                    info.appearance.atmosphereRimStrength, info.baseRadius);
+                data.planetCenter = glm::vec4(glm::vec3(info.frame.origin - cameraWorldPos), info.seedPhase);
+                data.planetLocal = glm::vec4(0.0f);
+                data.planetRockColor = glm::vec4(info.appearance.rockColor, 0.0f);
+                data.planetHighColor = glm::vec4(info.appearance.highlandColor, 0.0f);
+                data.alphaParams.w = static_cast<float>(
+                    static_cast<unsigned>(data.alphaParams.w) | PLANET_SURFACE);
+                gpuData[entityCount++] = data;
+                planetDataSlots.emplace(entry.key.planetId, dataSlot);
+            } else {
+                dataSlot = slotIt->second;
+            }
             const glm::dvec3 worldCenter = info.frame.ToWorld(entry.localCenter);
             const double maxScale = std::max({std::abs(info.frame.scale.x),
                 std::abs(info.frame.scale.y), std::abs(info.frame.scale.z)});
@@ -5762,32 +5873,7 @@ namespace Crescendo {
             staged.renderRadius = entry.localRadius * static_cast<float>(maxScale);
             staged.planetCenter = info.frame.origin;
             staged.planetRadius = info.radius;
-
-            EntityData data{};
-            if (info.materialEntity) {
-                packMaterialData(data, *info.materialEntity);
-            } else {
-                data.pbrParams = glm::vec4(info.appearance.roughness, 0.0f, 0.0f, 0.0f);
-                data.alphaParams = glm::vec4(1.0f,
-                    static_cast<float>(CBaseEntity::AlphaMode::Opaque), 0.5f, 0.0f);
-            }
-            data.albedoTint = glm::vec4(info.appearance.lowlandColor, data.albedoTint.w);
-            data.pbrParams.x = info.appearance.roughness;
-            data.pbrParams.y = 0.0f;
-            data.volumeColor = glm::vec4(info.atmosphereColor, data.volumeColor.w);
-            data.pos = glm::vec4(staged.renderCenter, 1.0f);
-            data.rot = glm::vec4(glm::eulerAngles(info.frame.orientation), data.rot.w);
-            data.scale = glm::vec4(glm::vec3(info.frame.scale), 1.0f);
-            data.sphereBounds = glm::vec4(info.amplitude, info.appearance.detailStrength,
-                info.appearance.atmosphereRimStrength, info.baseRadius);
-            data.planetCenter = glm::vec4(glm::vec3(info.frame.origin - cameraWorldPos), info.seedPhase);
-            data.planetLocal = glm::vec4(entry.localCenter, 0.0);
-            data.planetRockColor = glm::vec4(info.appearance.rockColor, 0.0f);
-            data.planetHighColor = glm::vec4(info.appearance.highlandColor, 0.0f);
-            data.alphaParams.w = static_cast<float>(
-                static_cast<unsigned>(data.alphaParams.w) | PLANET_SURFACE);
-            staged.dataSlot = static_cast<uint32_t>(entityCount);
-            gpuData[entityCount++] = data;
+            staged.dataSlot = dataSlot;
             planetStagedChunks.push_back(staged);
         }
 
@@ -5802,7 +5888,7 @@ namespace Crescendo {
             groveStamp(GROVE_TIMESTAMP_COUNT - 2u, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
         }
         vkCmdFillBuffer(commandBuffers[currentFrame],
-            frameResources.groveHiZCounterBuffers[currentFrame].handle, 0, sizeof(uint32_t), 0);
+            frameResources.groveHiZCounterBuffers[currentFrame].handle, 0, 2 * sizeof(uint32_t), 0);
         {
             VkBufferMemoryBarrier counterBarrier{};
             counterBarrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
@@ -5812,7 +5898,7 @@ namespace Crescendo {
             counterBarrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
             counterBarrier.buffer = frameResources.groveHiZCounterBuffers[currentFrame].handle;
             counterBarrier.offset = 0;
-            counterBarrier.size = sizeof(uint32_t);
+            counterBarrier.size = 2 * sizeof(uint32_t);
             vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_TRANSFER_BIT,
                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &counterBarrier, 0, nullptr);
         }
@@ -5994,6 +6080,63 @@ namespace Crescendo {
             }
             planetStats.visibleChunks = static_cast<uint32_t>(planetVisibleChunks.size());
         }
+        if (!planetVisibleChunks.empty() &&
+            frameResources.planetBatchVertexBuffersMapped[currentFrame] &&
+            frameResources.planetBatchIndexBuffersMapped[currentFrame]) {
+            auto* batchVertices = static_cast<Vertex*>(
+                frameResources.planetBatchVertexBuffersMapped[currentFrame]);
+            auto* batchIndices = static_cast<uint32_t*>(
+                frameResources.planetBatchIndexBuffersMapped[currentFrame]);
+            std::map<uint32_t, std::vector<const PlanetChunkStaged*>> byPlanet;
+            for (const PlanetChunkStaged& chunk : planetVisibleChunks) {
+                if (!chunk.entry || chunk.entry->localVertices.empty() ||
+                    chunk.entry->indices.empty()) continue;
+                byPlanet[chunk.dataSlot].push_back(&chunk);
+            }
+            uint32_t vertexUsed = 0;
+            uint32_t indexUsed = 0;
+            bool full = false;
+            for (const auto& [dataSlot, chunks] : byPlanet) {
+                PlanetChunkBatch batch;
+                batch.dataSlot = dataSlot;
+                batch.indexFirst = indexUsed;
+                for (const PlanetChunkStaged* staged : chunks) {
+                    const PlanetChunkRenderEntry& entry = *staged->entry;
+                    if (entry.localVertices.size() > PlanetBatchMaxVertices - vertexUsed ||
+                        entry.indices.size() > PlanetBatchMaxIndices - indexUsed) {
+                        full = true;
+                        break;
+                    }
+                    const uint32_t baseVertex = vertexUsed;
+                    const glm::vec3 origin(entry.localCenter);
+                    for (const Vertex& source : entry.localVertices) {
+                        Vertex vertex = source;
+                        vertex.chunkOrigin = origin;
+                        batchVertices[vertexUsed++] = vertex;
+                    }
+                    for (const uint32_t index : entry.indices)
+                        batchIndices[indexUsed++] = baseVertex + index;
+                    batch.indexCount += static_cast<uint32_t>(entry.indices.size());
+                    ++batch.chunkCount;
+                }
+                if (batch.indexCount > 0) planetChunkBatches.push_back(batch);
+                if (full) break;
+            }
+            if (vertexUsed > 0 &&
+                vmaFlushAllocation(allocator,
+                    frameResources.planetBatchVertexBuffers[currentFrame].allocation, 0,
+                    VkDeviceSize(vertexUsed) * sizeof(Vertex)) != VK_SUCCESS)
+                throw std::runtime_error("Failed to flush planet chunk batch vertices");
+            if (indexUsed > 0 &&
+                vmaFlushAllocation(allocator,
+                    frameResources.planetBatchIndexBuffers[currentFrame].allocation, 0,
+                    VkDeviceSize(indexUsed) * sizeof(uint32_t)) != VK_SUCCESS)
+                throw std::runtime_error("Failed to flush planet chunk batch indices");
+            for (const PlanetChunkBatch& batch : planetChunkBatches) {
+                planetStats.batchedChunks += batch.chunkCount;
+                ++planetStats.batchDraws;
+            }
+        }
 
         const uint32_t cloudCount = cloudField.Update(proceduralClouds, environment.skyCloudType,
             environment.skyCloudSpeed, cloudControls, elapsedSec, cameraWorldPos, camera.Front, frustumPlanes);
@@ -6154,7 +6297,6 @@ namespace Crescendo {
                 const auto& placements = vegetation.Placements();
                 const auto& bounds = vegetation.PlacementBounds();
                 if (eligible && bounds.size() != placements.size()) eligible = false;
-                uint64_t requiredOutputCapacity = 0;
                 const uint32_t residentRegionLimit =
                     vegetation.settings.gpuResident.maxResidentInstancesPerRegion;
                 std::vector<bool> regionRejected(placements.size(), false);
@@ -6228,7 +6370,6 @@ namespace Crescendo {
                             (void)key;
                             const auto* gpu = groveSpeciesGPU[group.species];
                             const uint32_t copies = group.castShadows ? 2u : 1u;
-                            requiredOutputCapacity += uint64_t(group.count) * group.lodCount * copies;
                             gpuDrivenBatchCount += group.lodCount * copies;
                             if (gpu) {
                                 for (uint32_t lod = 0; lod < group.lodCount; ++lod) {
@@ -6239,8 +6380,7 @@ namespace Crescendo {
                                 }
                             }
                         }
-                        if (requiredOutputCapacity > MAX_GROVE_INSTANCES ||
-                            gpuDrivenBatchCount > GroveResidentStorage::MaxGpuBatchParams ||
+                        if (gpuDrivenBatchCount > GroveResidentStorage::MaxGpuBatchParams ||
                             requiredCommandEstimate > MAX_GROVE_INDIRECT_COMMANDS)
                             eligible = false;
                     }
@@ -6338,7 +6478,6 @@ namespace Crescendo {
                     auto* batchParams = groveResident.BatchParamsMapped(currentFrame);
                     if (!batchParams) throw std::runtime_error("Missing Grove GPU-driven batch parameter buffer");
                     uint32_t paramCursor = 0;
-                    uint32_t outputCursor = 0;
                     const float threshold0 = cull.lodDistances.empty() ? 0.0f : static_cast<float>(cull.lodDistances[0]);
                     const float threshold1 = cull.lodDistances.size() > 1
                         ? static_cast<float>(cull.lodDistances[1])
@@ -6365,20 +6504,18 @@ namespace Crescendo {
                             visibleParams.flags = cull.screenSpaceLod ? 1u : 0u;
                             batchParams[paramCursor] = visibleParams;
                             plan.visibleGpuParam = paramCursor++;
-                            plan.visibleOutputFirst = outputCursor;
+                            plan.visibleOutputFirst = 0;
                             plan.visibleCount = group.count;
                             plan.visibleResident = true;
-                            outputCursor += group.count;
                             if (group.castShadows) {
                                 if (paramCursor + 1 > GroveResidentStorage::MaxGpuBatchParams) break;
                                 GroveGpuBatchParams shadowParams = visibleParams;
                                 shadowParams.distances.x = static_cast<float>(std::max(0.0, cull.shadowDistance));
                                 batchParams[paramCursor] = shadowParams;
                                 plan.shadowGpuParam = paramCursor++;
-                                plan.shadowOutputFirst = outputCursor;
+                                plan.shadowOutputFirst = 0;
                                 plan.shadowCount = group.count;
                                 plan.shadowResident = true;
-                                outputCursor += group.count;
                             }
                             if (plan.visibleCount == 0 && plan.shadowCount == 0) continue;
                             groveDrawPlans.push_back(plan);
@@ -6710,12 +6847,66 @@ namespace Crescendo {
                 VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
                 0, 0, nullptr, 2, barriers, 0, nullptr);
         };
-        const auto groveAllocateCommand = [&](uint32_t indexCount) -> uint32_t {
+        const auto groveAllocateCommand = [&](uint32_t indexCount, bool dynamicShared) -> uint32_t {
             if (!groveGpuCulling || !groveIndirectMapped || groveNextCommand >= MAX_GROVE_INDIRECT_COMMANDS)
                 return std::numeric_limits<uint32_t>::max();
             const uint32_t command = groveNextCommand++;
-            groveIndirectMapped[command] = {indexCount, 0, 0, 0, 0};
+            groveIndirectMapped[command] = {
+                indexCount, 0, 0, 0, dynamicShared ? std::numeric_limits<uint32_t>::max() : 0u};
             return command;
+        };
+        const auto groveResetSharedOutputCursor = [&]() {
+            if (!groveGpuCulling || !groveStats.gpuDrivenSelection) return;
+            const VkBuffer counterBuffer = frameResources.groveHiZCounterBuffers[currentFrame].handle;
+            VkBufferMemoryBarrier pre{};
+            pre.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            pre.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+                VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+            pre.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            pre.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            pre.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            pre.buffer = counterBuffer;
+            pre.offset = sizeof(uint32_t);
+            pre.size = sizeof(uint32_t);
+            vkCmdPipelineBarrier(commandBuffers[currentFrame],
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
+                    VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 1, &pre, 0, nullptr);
+            vkCmdFillBuffer(commandBuffers[currentFrame], counterBuffer,
+                sizeof(uint32_t), sizeof(uint32_t), 0);
+            VkBufferMemoryBarrier post{};
+            post.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            post.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            post.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            post.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            post.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            post.buffer = counterBuffer;
+            post.offset = sizeof(uint32_t);
+            post.size = sizeof(uint32_t);
+            vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 1, &post, 0, nullptr);
+        };
+        const auto groveDynamicCullBarrier = [&]() {
+            if (!groveGpuCulling) return;
+            VkBufferMemoryBarrier barriers[3]{};
+            for (VkBufferMemoryBarrier& barrier : barriers) {
+                barrier.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+                barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+                barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+                barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            }
+            barriers[0].buffer = frameResources.groveIndirectBuffers[currentFrame].handle;
+            barriers[0].offset = 0;
+            barriers[0].size = VK_WHOLE_SIZE;
+            barriers[1].buffer = frameResources.groveCulledInstanceBuffers[currentFrame].handle;
+            barriers[1].offset = 0;
+            barriers[1].size = VK_WHOLE_SIZE;
+            barriers[2].buffer = frameResources.groveHiZCounterBuffers[currentFrame].handle;
+            barriers[2].offset = sizeof(uint32_t);
+            barriers[2].size = sizeof(uint32_t);
+            vkCmdPipelineBarrier(commandBuffers[currentFrame], VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr, 3, barriers, 0, nullptr);
         };
         const auto groveCullCountBarrier = [&]() {
             if (!groveGpuCulling) return;
@@ -6757,7 +6948,8 @@ namespace Crescendo {
             ++groveStats.gpuCullDispatches;
         };
         const auto groveRecordFinalize = [&](uint32_t canonicalCommand, uint32_t firstTargetCommand,
-                                             uint32_t targetCount, uint32_t maxCount) {
+                                             uint32_t targetCount, uint32_t maxCount,
+                                             bool dynamicShared) {
             if (!groveGpuCulling || !groveIndirectMapped || targetCount == 0 ||
                 canonicalCommand >= MAX_GROVE_INDIRECT_COMMANDS ||
                 firstTargetCommand + targetCount > MAX_GROVE_INDIRECT_COMMANDS) return;
@@ -6765,7 +6957,7 @@ namespace Crescendo {
             push.inputOffset = canonicalCommand;
             push.inputCount = targetCount;
             push.outputOffset = firstTargetCommand;
-            push.inputKind = 2u;
+            push.inputKind = dynamicShared ? 9u : 2u;
             push.outputCapacity = maxCount;
             vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_COMPUTE, groveCullPipeline);
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_COMPUTE,
@@ -6884,6 +7076,7 @@ namespace Crescendo {
             uint32_t firstTargetCommand = 0;
             uint32_t targetCount = 0;
             uint32_t maxCount = 0;
+            bool dynamicShared = false;
         };
         const uint32_t shadowPassCount = SHADOW_CASCADES + areaShadowCount;
         const uint32_t groveColorTimingBase = 2u + MAX_GROVE_TIMESTAMP_SHADOW_PASSES * 5u;
@@ -6912,6 +7105,7 @@ namespace Crescendo {
             std::vector<std::vector<uint32_t>> shadowCommands;
             if (groveGpuCulling && !groveDrawPlans.empty()) {
                 groveCullReadBarrier();
+                groveResetSharedOutputCursor();
                 shadowCommands.resize(groveDrawPlans.size());
                 const auto cullPlanes = Grove::Frustum::FromViewProjection(glm::dmat4(lightMatrix)).planes;
                 bool anyDispatch = false;
@@ -6925,6 +7119,7 @@ namespace Crescendo {
                         plan.key.variant >= gpu->variants.size() ||
                         plan.key.lod >= gpu->variants[plan.key.variant].lods.size()) continue;
                     const auto& draws = gpu->variants[plan.key.variant].lods[plan.key.lod].draws;
+                    const bool gpuDriven = plan.shadowGpuParam != UINT32_MAX;
                     uint32_t firstCommand = std::numeric_limits<uint32_t>::max();
                     uint32_t drawCommands = 0;
                     for (const auto& draw : draws) {
@@ -6937,7 +7132,7 @@ namespace Crescendo {
                             ? (isArea ? groveAreaShadowMaskPipeline : groveShadowMaskPipeline)
                             : (isArea ? groveAreaShadowPipeline : groveShadowPipeline);
                         if (pipeline == VK_NULL_HANDLE) continue;
-                        const uint32_t command = groveAllocateCommand(mesh.indexCount);
+                        const uint32_t command = groveAllocateCommand(mesh.indexCount, gpuDriven);
                         shadowCommands[planIndex].push_back(command);
                         if (command != std::numeric_limits<uint32_t>::max()) {
                             if (firstCommand == std::numeric_limits<uint32_t>::max()) firstCommand = command;
@@ -6945,17 +7140,18 @@ namespace Crescendo {
                         }
                     }
                 if (firstCommand != std::numeric_limits<uint32_t>::max() && drawCommands > 0) {
-                    const bool gpuDriven = plan.shadowGpuParam != UINT32_MAX;
                     const uint32_t inputKind = gpuDriven ? 6u : (plan.shadowResident ? 4u : 1u);
                     const uint32_t inputOffset = gpuDriven ? plan.shadowGpuParam :
                         (plan.shadowResident ? plan.shadowSelectionFirst : plan.shadowFirst);
                     const uint32_t inputCount = gpuDriven ? groveResident.ActiveSlotCount() : plan.shadowCount;
                     const uint32_t outputCapacity = gpuDriven
-                        ? plan.shadowOutputFirst + plan.shadowCount
+                        ? static_cast<uint32_t>(MAX_GROVE_INSTANCES)
                         : static_cast<uint32_t>(MAX_GROVE_INSTANCES);
                     groveRecordCull(inputKind, inputOffset, inputCount, plan.shadowOutputFirst,
                         firstCommand, plan.shadowRadius, cullPlanes, outputCapacity);
-                        pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands, plan.shadowCount});
+                    if (gpuDriven) groveDynamicCullBarrier();
+                        pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands,
+                            plan.shadowCount, gpuDriven});
                         anyDispatch = true;
                     }
                 }
@@ -6964,7 +7160,7 @@ namespace Crescendo {
                     groveCullCountBarrier();
                     for (const auto& pending : pendingFinalizes) {
                         groveRecordFinalize(pending.canonicalCommand, pending.firstTargetCommand,
-                            pending.targetCount, pending.maxCount);
+                            pending.targetCount, pending.maxCount, pending.dynamicShared);
                     }
                 }
                 if (anyDispatch) groveCullBarrier();
@@ -7009,24 +7205,22 @@ namespace Crescendo {
                 vkCmdPushConstants(commandBuffers[currentFrame], shadowPipelineLayout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPushConsts), &push);
                 vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
             }
-            if (!planetVisibleChunks.empty()) {
+            if (!planetChunkBatches.empty()) {
                 if (solidShadow != boundShadow) {
                     vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, solidShadow);
                     boundShadow = solidShadow;
                 }
-                for (const PlanetChunkStaged& chunk : planetVisibleChunks) {
-                    if (!chunk.entry || chunk.entry->meshId < 0 ||
-                        static_cast<size_t>(chunk.entry->meshId) >= meshes.size()) continue;
-                    const MeshResource& mesh = meshes[chunk.entry->meshId];
-                    if (mesh.vertexBuffer.handle == VK_NULL_HANDLE || mesh.indexCount == 0) continue;
-                    VkBuffer vBuffers[] = {mesh.vertexBuffer.handle};
-                    VkDeviceSize offsets[] = {0};
-                    vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, vBuffers, offsets);
-                    vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
-                    ShadowPushConsts push{lightMatrix, chunk.dataSlot};
+                VkBuffer vBuffers[] = {frameResources.planetBatchVertexBuffers[currentFrame].handle};
+                VkDeviceSize offsets[] = {0};
+                vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, vBuffers, offsets);
+                vkCmdBindIndexBuffer(commandBuffers[currentFrame],
+                    frameResources.planetBatchIndexBuffers[currentFrame].handle, 0, VK_INDEX_TYPE_UINT32);
+                for (const PlanetChunkBatch& batch : planetChunkBatches) {
+                    if (batch.indexCount == 0) continue;
+                    ShadowPushConsts push{lightMatrix, batch.dataSlot};
                     vkCmdPushConstants(commandBuffers[currentFrame], shadowPipelineLayout,
                         VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(ShadowPushConsts), &push);
-                    vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
+                    vkCmdDrawIndexed(commandBuffers[currentFrame], batch.indexCount, 1, batch.indexFirst, 0, 0);
                     ++planetStats.shadowDraws;
                 }
             }
@@ -7065,10 +7259,12 @@ namespace Crescendo {
                             command = shadowCommands[planIndex][drawCursor];
                         ++drawCursor;
                         const bool indirect = groveGpuCulling && command != std::numeric_limits<uint32_t>::max();
+                        const bool dynamicShared = indirect && plan.shadowGpuParam != UINT32_MAX;
                         VkBuffer buffers[] = {mesh.vertexBuffer.handle,
                             indirect ? frameResources.groveCulledInstanceBuffers[currentFrame].handle
                                      : frameResources.groveShadowInstanceBuffers[currentFrame].handle};
-                        VkDeviceSize offsets[] = {0, VkDeviceSize(indirect ? plan.shadowOutputFirst : plan.shadowFirst) *
+                        VkDeviceSize offsets[] = {0, VkDeviceSize(indirect
+                            ? (dynamicShared ? 0u : plan.shadowOutputFirst) : plan.shadowFirst) *
                             sizeof(GroveGPUInstance)};
                         vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 2, buffers, offsets);
                         vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
@@ -7147,6 +7343,7 @@ namespace Crescendo {
             groveStamp(groveColorTimingBase + 0u, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT);
             if (groveGpuCulling && !groveDrawPlans.empty()) {
                 groveCullReadBarrier();
+                groveResetSharedOutputCursor();
                 groveColorCommands.resize(groveDrawPlans.size());
                 const auto cullPlanes = Grove::Frustum::FromViewProjection(glm::dmat4(vp)).planes;
                 bool anyDispatch = false;
@@ -7160,6 +7357,7 @@ namespace Crescendo {
                         plan.key.variant >= gpu->variants.size() ||
                         plan.key.lod >= gpu->variants[plan.key.variant].lods.size()) continue;
                     const auto& draws = gpu->variants[plan.key.variant].lods[plan.key.lod].draws;
+                    const bool gpuDriven = plan.visibleGpuParam != UINT32_MAX;
                     uint32_t firstCommand = std::numeric_limits<uint32_t>::max();
                     uint32_t drawCommands = 0;
                     for (const auto& draw : draws) {
@@ -7168,7 +7366,7 @@ namespace Crescendo {
                         if (!material.supported) continue;
                         const auto& mesh = gpu->meshes[draw.meshIndex];
                         if (mesh.vertexBuffer.handle == VK_NULL_HANDLE) continue;
-                        const uint32_t command = groveAllocateCommand(mesh.indexCount);
+                        const uint32_t command = groveAllocateCommand(mesh.indexCount, gpuDriven);
                         groveColorCommands[planIndex].push_back(command);
                         if (command != std::numeric_limits<uint32_t>::max()) {
                             if (firstCommand == std::numeric_limits<uint32_t>::max()) firstCommand = command;
@@ -7176,17 +7374,16 @@ namespace Crescendo {
                         }
                     }
                     if (firstCommand != std::numeric_limits<uint32_t>::max() && drawCommands > 0) {
-                        const bool gpuDriven = plan.visibleGpuParam != UINT32_MAX;
                         const uint32_t inputKind = gpuDriven ? 5u : (plan.visibleResident ? 3u : 0u);
                         const uint32_t inputOffset = gpuDriven ? plan.visibleGpuParam :
                             (plan.visibleResident ? plan.visibleSelectionFirst : plan.visibleFirst);
                         const uint32_t inputCount = gpuDriven ? groveResident.ActiveSlotCount() : plan.visibleCount;
-                        const uint32_t outputCapacity = gpuDriven
-                            ? plan.visibleOutputFirst + plan.visibleCount
-                            : static_cast<uint32_t>(MAX_GROVE_INSTANCES);
+                        const uint32_t outputCapacity = static_cast<uint32_t>(MAX_GROVE_INSTANCES);
                         groveRecordCull(inputKind, inputOffset, inputCount, plan.visibleOutputFirst,
                             firstCommand, plan.visibleRadius, cullPlanes, outputCapacity);
-                        pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands, plan.visibleCount});
+                        if (gpuDriven) groveDynamicCullBarrier();
+                        pendingFinalizes.push_back({firstCommand, firstCommand, drawCommands,
+                            plan.visibleCount, gpuDriven});
                         anyDispatch = true;
                     }
                 }
@@ -7195,7 +7392,7 @@ namespace Crescendo {
                     groveCullCountBarrier();
                     for (const auto& pending : pendingFinalizes) {
                         groveRecordFinalize(pending.canonicalCommand, pending.firstTargetCommand,
-                            pending.targetCount, pending.maxCount);
+                            pending.targetCount, pending.maxCount, pending.dynamicShared);
                     }
                 }
                 if (anyDispatch) groveCullBarrier();
@@ -7298,27 +7495,25 @@ namespace Crescendo {
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
             for (auto* ent : opaqueList) drawEntity(ent);
-            if (!planetVisibleChunks.empty()) {
+            if (!planetChunkBatches.empty()) {
                 vkCmdSetCullMode(commandBuffers[currentFrame], VK_CULL_MODE_BACK_BIT);
                 vkCmdSetFrontFace(commandBuffers[currentFrame], VK_FRONT_FACE_COUNTER_CLOCKWISE);
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, opaquePipeline);
                 vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS,
                     pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
-                for (const PlanetChunkStaged& chunk : planetVisibleChunks) {
-                    if (!chunk.entry || chunk.entry->meshId < 0 ||
-                        static_cast<size_t>(chunk.entry->meshId) >= meshes.size()) continue;
-                    const MeshResource& mesh = meshes[chunk.entry->meshId];
-                    if (mesh.vertexBuffer.handle == VK_NULL_HANDLE || mesh.indexCount == 0) continue;
-                    VkBuffer vBuffers[] = {mesh.vertexBuffer.handle};
-                    VkDeviceSize offsets[] = {0};
-                    vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, vBuffers, offsets);
-                    vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
-                    PushConsts push{chunk.dataSlot};
+                VkBuffer vBuffers[] = {frameResources.planetBatchVertexBuffers[currentFrame].handle};
+                VkDeviceSize offsets[] = {0};
+                vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, vBuffers, offsets);
+                vkCmdBindIndexBuffer(commandBuffers[currentFrame],
+                    frameResources.planetBatchIndexBuffers[currentFrame].handle, 0, VK_INDEX_TYPE_UINT32);
+                for (const PlanetChunkBatch& batch : planetChunkBatches) {
+                    if (batch.indexCount == 0) continue;
+                    PushConsts push{batch.dataSlot};
                     vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout,
                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConsts), &push);
-                    vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
+                    vkCmdDrawIndexed(commandBuffers[currentFrame], batch.indexCount, 1, batch.indexFirst, 0, 0);
                     ++planetStats.drawCalls;
-                    planetStats.submittedTriangles += mesh.indexCount / 3;
+                    planetStats.submittedTriangles += batch.indexCount / 3;
                 }
             }
             groveStamp(groveColorTimingBase + 8u, VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT);
@@ -7413,10 +7608,12 @@ namespace Crescendo {
                             command = groveColorCommands[planIndex][drawCursor];
                         ++drawCursor;
                         const bool indirect = groveGpuCulling && command != std::numeric_limits<uint32_t>::max();
+                        const bool dynamicShared = indirect && plan.visibleGpuParam != UINT32_MAX;
                         VkBuffer buffers[] = {mesh.vertexBuffer.handle,
                             indirect ? frameResources.groveCulledInstanceBuffers[currentFrame].handle
                                      : frameResources.groveInstanceBuffers[currentFrame].handle};
-                        VkDeviceSize offsets[] = {0, VkDeviceSize(indirect ? plan.visibleOutputFirst : plan.visibleFirst) *
+                        VkDeviceSize offsets[] = {0, VkDeviceSize(indirect
+                            ? (dynamicShared ? 0u : plan.visibleOutputFirst) : plan.visibleFirst) *
                             sizeof(GroveGPUInstance)};
                         vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 2, buffers, offsets);
                         vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
@@ -9194,6 +9391,7 @@ namespace Crescendo {
         groveCullState = {};
         groveCullScene = nullptr;
         groveStats = {};
+        planetChunkStreamers.clear();
         planetChunkResources.clear();
         planetFrameOverrides.clear();
         planetChunkRetirements.clear();
@@ -9470,6 +9668,7 @@ namespace Crescendo {
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
                 vkDeviceWaitIdle(device);
+            planetChunkStreamers.clear();
             planetChunkResources.clear();
             planetFrameOverrides.clear();
             planetChunkRetirements.clear();

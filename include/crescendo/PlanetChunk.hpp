@@ -55,6 +55,8 @@ namespace Crescendo {
         uint32_t skippedNoFrame = 0;
         uint32_t drawCalls = 0;
         uint32_t shadowDraws = 0;
+        uint32_t batchedChunks = 0;
+        uint32_t batchDraws = 0;
         uint64_t submittedTriangles = 0;
         uint64_t residentBytes = 0;
     };

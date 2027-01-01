@@ -1,9 +1,12 @@
 #include <crescendo/GroveVegetation.hpp>
 #include <crescendo/PlanetBiome.hpp>
 #include <crescendo/PlanetSurface.hpp>
+#include <crescendo/VirtualFileSystem.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -198,12 +201,93 @@ void CheckBiomeSurfaceSamplerAndGroveFilter() {
             "Grove filter did not reject an excluded normalized surface");
 }
 
+void CheckAuthoredBiomeAsset() {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path root = std::filesystem::temp_directory_path() /
+        ("crescendo-biome-asset-" + std::to_string(stamp));
+    std::filesystem::create_directories(root);
+    struct RootRestore {
+        std::string previous;
+        std::filesystem::path root;
+        ~RootRestore() {
+            VirtualFileSystem::Get().SetProjectRoot(previous);
+            std::error_code ignored;
+            std::filesystem::remove_all(root, ignored);
+        }
+    } restore{VirtualFileSystem::Get().GetProjectRoot(), root};
+    VirtualFileSystem::Get().SetProjectRoot(root.string());
+
+    PlanetBiomeAsset asset;
+    asset.id = "alien_ridge";
+    asset.biome.rockSlopeStart = 0.31f;
+    asset.biome.rockSlopeEnd = 0.67f;
+    asset.biome.rockNoiseInfluence = 0.21f;
+    asset.biome.rockHighlandReduction = 0.43f;
+    asset.biome.highlandAltitudeStart = 0.51f;
+    asset.biome.highlandAltitudeEnd = 0.93f;
+    asset.biome.highlandNoiseInfluence = 0.11f;
+    asset.appearance.lowlandColor = {0.12f, 0.25f, 0.18f};
+    asset.appearance.rockColor = {0.24f, 0.18f, 0.15f};
+    asset.appearance.highlandColor = {0.81f, 0.88f, 0.95f};
+    asset.appearance.detailStrength = 0.73f;
+    asset.appearance.atmosphereRimStrength = 1.22f;
+    asset.appearance.roughness = 0.81f;
+
+    std::string error;
+    Require(asset.Validate(&error), "authored biome asset is invalid: " + error);
+    const std::string uri = "project://assets/biomes/alien_ridge.json";
+    Require(SavePlanetBiomeAsset(uri, asset, &error), "biome asset save failed: " + error);
+    Require(std::filesystem::is_regular_file(root / "assets/biomes/alien_ridge.json"),
+            "biome asset was not written under the project root");
+    PlanetBiomeAsset loaded;
+    Require(LoadPlanetBiomeAsset(uri, loaded, &error), "biome asset load failed: " + error);
+    Require(loaded.id == asset.id &&
+            loaded.biome.rockSlopeStart == asset.biome.rockSlopeStart &&
+            loaded.biome.rockSlopeEnd == asset.biome.rockSlopeEnd &&
+            loaded.biome.rockNoiseInfluence == asset.biome.rockNoiseInfluence &&
+            loaded.biome.rockHighlandReduction == asset.biome.rockHighlandReduction &&
+            loaded.biome.highlandAltitudeStart == asset.biome.highlandAltitudeStart &&
+            loaded.biome.highlandAltitudeEnd == asset.biome.highlandAltitudeEnd &&
+            loaded.biome.highlandNoiseInfluence == asset.biome.highlandNoiseInfluence &&
+            loaded.appearance.lowlandColor == asset.appearance.lowlandColor &&
+            loaded.appearance.rockColor == asset.appearance.rockColor &&
+            loaded.appearance.highlandColor == asset.appearance.highlandColor &&
+            loaded.appearance.detailStrength == asset.appearance.detailStrength &&
+            loaded.appearance.atmosphereRimStrength == asset.appearance.atmosphereRimStrength &&
+            loaded.appearance.roughness == asset.appearance.roughness,
+            "biome asset did not round-trip through project VFS");
+
+    const std::string text = SerializePlanetBiomeAssetJson(asset);
+    PlanetBiomeAsset parsed;
+    Require(ParsePlanetBiomeAssetJson(text, parsed, &error) && parsed.id == asset.id,
+            "biome asset JSON parse failed: " + error);
+    PlanetBiomeAsset invalidAsset = asset;
+    invalidAsset.biome.rockSlopeEnd = invalidAsset.biome.rockSlopeStart;
+    Require(!invalidAsset.Validate(&error) && !ParsePlanetBiomeAssetJson(
+                SerializePlanetBiomeAssetJson(invalidAsset), parsed, &error),
+            "invalid biome asset values were accepted");
+    Require(!ParsePlanetBiomeAssetJson("{\"SchemaVersion\":1,\"Id\":\"bad\",\"Biome\":[]}",
+                parsed, &error) && error.find("Biome") != std::string::npos,
+            "non-object biome asset section was accepted");
+
+    PlanetDefinition definition = TestPlanet();
+    PlanetSurfaceAppearance appearance;
+    Require(ApplyPlanetBiomeAsset(loaded, definition, appearance, &error),
+            "applying biome asset failed: " + error);
+    Require(definition.biome.rockSlopeEnd == asset.biome.rockSlopeEnd &&
+            definition.biome.highlandAltitudeEnd == asset.biome.highlandAltitudeEnd &&
+            appearance.highlandColor == asset.appearance.highlandColor &&
+            appearance.roughness == asset.appearance.roughness,
+            "applying biome asset did not copy biome and surface settings");
+}
+
 } // namespace
 
 int main() {
     try {
         CheckBiomeWeightsAndDeterminism();
         CheckBiomeSurfaceSamplerAndGroveFilter();
+        CheckAuthoredBiomeAsset();
         std::cout << "planet biome tests passed\n";
         return 0;
     } catch (const std::exception& exception) {
