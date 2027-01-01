@@ -426,6 +426,11 @@ if (CRESCENDO_BUILD_GPU_TESTS)
         SKIP_RETURN_CODE 77
         TIMEOUT 180)
 
+    add_test(NAME crescendo_planet_outline_test COMMAND crescendo_planet_preview_test --outline)
+    set_tests_properties(crescendo_planet_outline_test PROPERTIES
+        LABELS "gpu;integration"
+        TIMEOUT 60)
+
     add_executable(crescendo_grove_benchmark grove_benchmark.cpp)
     target_link_libraries(crescendo_grove_benchmark PRIVATE Crescendo::SpectraHost)
     target_include_directories(crescendo_grove_benchmark PRIVATE

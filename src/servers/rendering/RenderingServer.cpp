@@ -6202,6 +6202,20 @@ namespace Crescendo {
             }
         }
 
+        const auto bindPlanetChunkBatchGeometry = [&] {
+            const VkBuffer vertexBuffer = frameResources.planetBatchVertexBuffers[currentFrame].handle;
+            constexpr VkDeviceSize offset = 0;
+            vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, &vertexBuffer, &offset);
+            vkCmdBindIndexBuffer(commandBuffers[currentFrame],
+                frameResources.planetBatchIndexBuffers[currentFrame].handle, 0, VK_INDEX_TYPE_UINT32);
+        };
+        const auto drawPlanetChunkBatch = [&](const PlanetChunkBatch& batch) {
+            const PushConsts push{batch.dataSlot};
+            vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout,
+                VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
+            vkCmdDrawIndexed(commandBuffers[currentFrame], batch.indexCount, 1, batch.indexFirst, 0, 0);
+        };
+
         const uint32_t cloudCount = cloudField.Update(proceduralClouds, environment.skyCloudType,
             environment.skyCloudSpeed, cloudControls, elapsedSec, cameraWorldPos, camera.Front, frustumPlanes);
         const uint32_t layerMask = cloudField.LightingMask();
@@ -7565,17 +7579,9 @@ namespace Crescendo {
                 vkCmdBindPipeline(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, opaquePipeline);
                 vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS,
                     pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
-                VkBuffer vBuffers[] = {frameResources.planetBatchVertexBuffers[currentFrame].handle};
-                VkDeviceSize offsets[] = {0};
-                vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, vBuffers, offsets);
-                vkCmdBindIndexBuffer(commandBuffers[currentFrame],
-                    frameResources.planetBatchIndexBuffers[currentFrame].handle, 0, VK_INDEX_TYPE_UINT32);
+                bindPlanetChunkBatchGeometry();
                 for (const PlanetChunkBatch& batch : planetChunkBatches) {
-                    if (batch.indexCount == 0) continue;
-                    PushConsts push{batch.dataSlot};
-                    vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout,
-                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConsts), &push);
-                    vkCmdDrawIndexed(commandBuffers[currentFrame], batch.indexCount, 1, batch.indexFirst, 0, 0);
+                    drawPlanetChunkBatch(batch);
                     ++planetStats.drawCalls;
                     planetStats.submittedTriangles += batch.indexCount / 3;
                 }
@@ -8055,17 +8061,30 @@ namespace Crescendo {
             vkCmdBindDescriptorSets(commandBuffers[currentFrame], VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &sceneDescriptorSet, 0, nullptr);
 
             auto drawOutline = [&](auto& self, CBaseEntity* ent) -> void {
-                if (!ent) return; 
-                if (!ent->projectMaterial && ent->modelIndex >= 0 && ent->modelIndex < meshes.size()) {
-                    MeshResource& mesh = meshes[ent->modelIndex];
+                if (!ent) return;
+                if (const auto* planet = ent->GetComponent<Voxel::VoxelPlanetComponent>();
+                    planet && planet->streaming.enabled) {
+                    const auto slot = planetDataSlots.find(planet->settings.id);
+                    if (slot != planetDataSlots.end()) {
+                        const auto batch = std::find_if(planetChunkBatches.begin(), planetChunkBatches.end(),
+                            [&](const PlanetChunkBatch& candidate) { return candidate.dataSlot == slot->second; });
+                        if (batch != planetChunkBatches.end()) {
+                            bindPlanetChunkBatchGeometry();
+                            drawPlanetChunkBatch(*batch);
+                        }
+                    }
+                } else if (const auto slot = entityGPUIndices.find(ent);
+                           slot != entityGPUIndices.end() && !ent->projectMaterial &&
+                           static_cast<size_t>(ent->modelIndex) < meshes.size()) {
+                    const MeshResource& mesh = meshes[ent->modelIndex];
                     if (mesh.vertexBuffer.handle != VK_NULL_HANDLE) {
                         VkBuffer vBuffers[] = { mesh.vertexBuffer.handle };
                         VkDeviceSize offsets[] = {0};
                         vkCmdBindVertexBuffers(commandBuffers[currentFrame], 0, 1, vBuffers, offsets);
                         vkCmdBindIndexBuffer(commandBuffers[currentFrame], mesh.indexBuffer.handle, 0, VK_INDEX_TYPE_UINT32);
 
-                        PushConsts push{ entityGPUIndices[ent] };
-                        vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PushConsts), &push);
+                        const PushConsts push{slot->second};
+                        vkCmdPushConstants(commandBuffers[currentFrame], pipelineLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(push), &push);
                         vkCmdDrawIndexed(commandBuffers[currentFrame], mesh.indexCount, 1, 0, 0, 0);
                     }
                 }

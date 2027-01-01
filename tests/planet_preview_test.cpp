@@ -17,7 +17,9 @@
 #include <SDL2/SDL_vulkan.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cmath>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -36,6 +38,45 @@ namespace {
 constexpr int kCaptureFrame = 5;
 constexpr uint64_t kFixtureSeed = 42;
 constexpr int kFixtureResolution = 64;
+constexpr glm::dvec3 kOutlineOrigin{100018017.0, -100018023.0, 100000027.0};
+constexpr std::array<glm::vec3, 3> kOutlineTriangle{{
+    {-82.0f, -100.0f, -55.0f}, {72.0f, -100.0f, -47.0f}, {-13.0f, -100.0f, 64.0f},
+}};
+constexpr std::array<double, 2> kOutlineCameraX{0.25, 42.25};
+constexpr double kOutlineCameraY = -400.0;
+constexpr float kOutlineFov = 45.0f;
+
+// Present the real scene texture fullscreen, with a selection independent of editor input.
+class OutlinePresentation final : public NativePresentation {
+public:
+    int outlinedIndex = -1;
+
+    void Initialize(RenderingServer* renderer, SDL_Window* window, VkInstance instance,
+                    VkPhysicalDevice physicalDevice, VkDevice device, VkQueue graphicsQueue,
+                    uint32_t queueFamily, VkRenderPass renderPass, uint32_t imageCount) override {
+        view.Initialize(renderer, window, instance, physicalDevice, device, graphicsQueue,
+                        queueFamily, renderPass, imageCount);
+    }
+    void Shutdown(VkDevice device) override { view.Shutdown(device); }
+    void Prepare(Scene* scene, Camera& camera, VkDescriptorSet viewportDescriptor,
+                 EngineState& state, const ProjectFrame& frame) override {
+        view.Prepare(scene, camera, viewportDescriptor, state, frame);
+    }
+    void Render(VkCommandBuffer command) override { view.Render(command); }
+    VkDescriptorSet RegisterTexture(VkSampler sampler, VkImageView image) override {
+        return view.RegisterTexture(sampler, image);
+    }
+    void UnregisterTexture(VkDescriptorSet descriptor) override { view.UnregisterTexture(descriptor); }
+    glm::vec2 GetViewportSize() const override { return view.GetViewportSize(); }
+    int GetOutlinedEntityIndex() const override { return outlinedIndex; }
+    void SetTagEditorMode(bool enabled) override { view.SetTagEditorMode(enabled); }
+    void SetProjectRoot(const std::string& root) override { view.SetProjectRoot(root); }
+    void PrepareProjectChange() override { view.PrepareProjectChange(); }
+    void ReleaseProjectResources() override { view.ReleaseProjectResources(); }
+
+private:
+    EditorUI view{true};
+};
 
 struct PpmInfo {
     int width = 0;
@@ -44,7 +85,7 @@ struct PpmInfo {
     int maxChannel = 0;
 };
 
-bool ReadPpmInfo(const fs::path& path, PpmInfo& info) {
+bool ReadPpmInfo(const fs::path& path, PpmInfo& info, std::vector<unsigned char>* outputPixels = nullptr) {
     std::ifstream input(path, std::ios::binary);
     if (!input) return false;
     std::string magic;
@@ -87,9 +128,59 @@ bool ReadPpmInfo(const fs::path& path, PpmInfo& info) {
     std::vector<unsigned char> pixels(pixelCount);
     input.read(reinterpret_cast<char*>(pixels.data()), static_cast<std::streamsize>(pixelCount));
     if (input.gcount() != static_cast<std::streamsize>(pixelCount)) return false;
-    for (unsigned char value : pixels) {
-        info.minChannel = std::min(info.minChannel, static_cast<int>(value));
-        info.maxChannel = std::max(info.maxChannel, static_cast<int>(value));
+    if (outputPixels) {
+        *outputPixels = std::move(pixels);
+    } else {
+        for (unsigned char value : pixels) {
+            info.minChannel = std::min(info.minChannel, static_cast<int>(value));
+            info.maxChannel = std::max(info.maxChannel, static_cast<int>(value));
+        }
+    }
+    return true;
+}
+
+bool CheckOutlineEdges(const fs::path& path, double cameraX) {
+    PpmInfo info;
+    std::vector<unsigned char> pixels;
+    if (!ReadPpmInfo(path, info, &pixels)) {
+        std::cerr << "Missing or invalid outline capture: " << path << '\n';
+        return false;
+    }
+
+    const auto yellowNear = [&](const glm::dvec2& point) {
+        const int x = static_cast<int>(point.x);
+        const int y = static_cast<int>(point.y);
+        for (int row = std::max(0, y - 2); row <= std::min(info.height - 1, y + 2); ++row) {
+            for (int col = std::max(0, x - 2); col <= std::min(info.width - 1, x + 2); ++col) {
+                const size_t i = (static_cast<size_t>(row) * info.width + col) * 3;
+                if (pixels[i] >= 200 && pixels[i + 1] >= 170 && pixels[i + 2] + 70 < pixels[i + 1])
+                    return true;
+            }
+        }
+        return false;
+    };
+
+    // The camera looks along +Y with +Z up. Project the known triangle independently of the renderer.
+    const glm::dvec2 center(info.width * 0.5, info.height * 0.5);
+    const double focalLength = center.y / std::tan(glm::radians(kOutlineFov * 0.5));
+    std::array<glm::dvec2, 3> corners{};
+    for (size_t i = 0; i < corners.size(); ++i) {
+        const auto& p = kOutlineTriangle[i];
+        corners[i] = center + glm::dvec2(p.x - cameraX, -p.z) * (focalLength / (p.y - kOutlineCameraY));
+    }
+    for (size_t i = 0; i < corners.size(); ++i) {
+        for (double fraction : {0.25, 0.5, 0.75}) {
+            const auto sample = glm::mix(corners[i], corners[(i + 1) % corners.size()], fraction);
+            if (!yellowNear(sample)) {
+                std::cerr << "No yellow outline at terrain edge (" << sample.x << ", " << sample.y
+                          << ") in " << path << '\n';
+                return false;
+            }
+        }
+    }
+    if (yellowNear((corners[0] + corners[1] + corners[2]) / 3.0)) {
+        std::cerr << "Unexpected yellow outline inside the terrain triangle in " << path << '\n';
+        return false;
     }
     return true;
 }
@@ -124,9 +215,51 @@ void ApplyCamera(Camera& camera, const std::string& name, float radius) {
     }
 }
 
+int RunOutlineChild(Engine& engine, RenderingServer& renderer, OutlinePresentation& presentation,
+                    CBaseEntity& planet, Voxel::VoxelPlanetComponent& component) {
+    planet.origin = kOutlineOrigin;
+    component.settings.radius = 100.0f;
+    component.settings.amplitude = 0.0f;
+    component.streaming.enabled = true;
+    // Feed one deterministic resident chunk while keeping the camera beyond automatic LOD selection.
+    component.streamingSelection.maxViewDistance = 1.0;
+    const auto preview = Voxel::VoxelGenerator::GeneratePlanetMesh(component.settings, 16);
+    planet.modelIndex = renderer.acquireMesh("PROCEDURAL", "VoxelPlanet", preview.vertices, preview.indices);
+    if (planet.modelIndex < 0) return 92;
+
+    std::vector<Vertex> vertices(kOutlineTriangle.size());
+    for (size_t i = 0; i < vertices.size(); ++i) {
+        vertices[i].pos = kOutlineTriangle[i];
+        vertices[i].normal = {0.0f, -1.0f, 0.0f};
+    }
+    const PlanetChunkKey key{component.settings.id, PlanetCubeFace::NegativeY};
+    const uint64_t handle = renderer.acquirePlanetChunkMesh(key, 0, vertices, {0, 1, 2});
+    if (!handle) return 93;
+
+    engine.scene.RefreshCaches();
+    presentation.outlinedIndex = planet.index;
+    Camera& camera = *renderer.GetMainCamera();
+    camera.fov = kOutlineFov;
+    camera.SetRotation({0.0f, 90.0f, 0.0f});
+    camera.Position = kOutlineOrigin + glm::dvec3(kOutlineCameraX[0], kOutlineCameraY, 0.0);
+    for (int frame = 0; frame <= kCaptureFrame; ++frame) engine.Render();
+    const bool drewFirst = renderer.GetPlanetRenderStats().submittedTriangles == 1;
+
+    camera.Position.x = kOutlineOrigin.x + kOutlineCameraX[1];
+    engine.Render();
+    const bool drewSecond = renderer.GetPlanetRenderStats().submittedTriangles == 1;
+    renderer.releasePlanetChunkMesh(handle);
+    if (!drewFirst || !drewSecond) {
+        std::cerr << "Expected one solid terrain triangle in each outline capture\n";
+        return 94;
+    }
+    std::cerr << "[planet-preview] outlined one submitted terrain triangle at two camera positions\n";
+    return 0;
+}
+
 int RunChild(const std::string& fixture, int width, int height, int msaa, const std::string& cameraName) {
     const fs::path cachePath = fs::temp_directory_path() /
-        ("crescendo-planet-preview-" + std::to_string(SDL_GetTicks64()));
+        ("crescendo-planet-preview-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     const std::string cache = cachePath.string();
     struct CacheCleanup {
         fs::path path;
@@ -138,9 +271,14 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
     SDL_setenv("XDG_CONFIG_HOME", (cache + "/config").c_str(), 1);
     SDL_setenv("XDG_CACHE_HOME", (cache + "/cache").c_str(), 1);
 
+    auto outline = cameraName == "outline" ? std::make_unique<OutlinePresentation>() : nullptr;
+    auto* outlineView = outline.get();
+    std::unique_ptr<NativePresentation> presentation = std::move(outline);
+    if (!presentation) presentation = std::make_unique<EditorUI>();
+
     Engine engine(nullptr, nullptr);
     if (!engine.Initialize("Planet Preview", width, height, fixture,
-                           std::make_unique<RenderingServer>(std::make_unique<EditorUI>())))
+                           std::make_unique<RenderingServer>(std::move(presentation))))
         return 77;
     auto* renderer = dynamic_cast<RenderingServer*>(engine.renderer.get());
     if (!renderer) return 78;
@@ -167,6 +305,8 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
     planetComponent->settings.seed = kFixtureSeed;
     planetComponent->previewResolution = kFixtureResolution;
     planetComponent->atmosphereIntensity = 6.0f;
+
+    if (outlineView) return RunOutlineChild(engine, *renderer, *outlineView, *planet, *planetComponent);
 
     Camera* camera = renderer->GetMainCamera();
     if (!camera) return 80;
@@ -424,8 +564,9 @@ bool RunScreenshot(const fs::path& exe, const fs::path& fixture, const fs::path&
     std::ostringstream command;
     command << "CRESCENDO_ENGINE_ROOT='" << engineRoot << "' "
             << "VK_INSTANCE_LAYERS=VK_LAYER_LUNARG_screenshot "
-            << "VK_SCREENSHOT_FRAMES=" << kCaptureFrame << " "
-            << "VK_SCREENSHOT_DIR='" << shotDir.string() << "' "
+            << "VK_SCREENSHOT_FRAMES=" << kCaptureFrame;
+    if (cameraName == "outline") command << ',' << kCaptureFrame + 1;
+    command << " VK_SCREENSHOT_DIR='" << shotDir.string() << "' "
             << "'" << fs::absolute(exe).string() << "' "
             << "--child '" << fixture.string() << "' " << width << ' ' << height << ' '
             << msaa << " '" << cameraName << "' > '" << logPath.string() << "' 2>&1";
@@ -455,8 +596,11 @@ int main(int argc, char** argv) {
     }
 
     fs::path outputDir;
-    for (int i = 1; i + 1 < argc; i++) {
-        if (std::string(argv[i]) == "--output") outputDir = fs::weakly_canonical(argv[i + 1]);
+    bool outline = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--outline") outline = true;
+        else if (std::string(argv[i]) == "--output" && i + 1 < argc)
+            outputDir = fs::weakly_canonical(argv[++i]);
     }
 
     const fs::path fixture = fs::weakly_canonical(CRESCENDO_PLANET_PREVIEW_FIXTURE);
@@ -466,15 +610,31 @@ int main(int argc, char** argv) {
     }
     const fs::path exe = fs::absolute(argv[0]);
     const fs::path root = outputDir.empty()
-        ? fs::temp_directory_path() / ("crescendo-planet-preview-parent-" + std::to_string(SDL_GetTicks64()))
+        ? fs::temp_directory_path() / ("crescendo-planet-preview-parent-" +
+              std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()))
         : outputDir;
     fs::create_directories(root);
+
+    constexpr int width = 800;
+    constexpr int height = 450;
+    if (outline) {
+        const fs::path shotDir = root / "outline";
+        if (!RunScreenshot(exe, fixture, shotDir, width, height, 1, "outline")) {
+            std::cerr << "Outline capture failed; child log: " << shotDir / "child.log" << '\n';
+            return 1;
+        }
+        for (size_t i = 0; i < kOutlineCameraX.size(); ++i) {
+            if (!CheckOutlineEdges(shotDir / (std::to_string(kCaptureFrame + i) + ".ppm"), kOutlineCameraX[i]))
+                return 1;
+        }
+        std::cout << "[planet-preview] streamed triangle outline aligned at both camera positions\n";
+        if (outputDir.empty()) fs::remove_all(root);
+        return 0;
+    }
 
     const std::vector<std::string> cameras = {"full", "near-orbit", "horizon", "close",
                                                "hierarchy", "hierarchy-debug", "chunk-render",
                                                "chunk-orbit"};
-    constexpr int width = 800;
-    constexpr int height = 450;
     int failures = 0;
     for (const std::string& cameraName : cameras) {
         const fs::path shotDir = root / cameraName;
