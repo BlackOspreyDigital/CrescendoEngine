@@ -6,6 +6,10 @@
 
 namespace Crescendo {
 
+    // Deprecated: the legacy instanced foliage batch path is frozen for scene
+    // compatibility. New vegetation must use Grove; legacy batches retain
+    // planet-local physical ambient but do not implement the full standard
+    // material lighting/BRDF path.
     struct FoliageInstance {
         glm::vec3 position = glm::vec3(0.0f);
         float yawRadians = 0.0f;

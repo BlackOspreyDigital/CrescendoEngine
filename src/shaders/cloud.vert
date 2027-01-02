@@ -32,7 +32,11 @@ void main() {
     // Sprites are authored in the cloud frame; convert to camera-relative world
     // positions here so the planet-local frame follows terrain and rotation.
     const vec3 centerLocal = centerAndRoll.xyz;
-    const vec3 center = cloudAxisX * centerLocal.x + cloudAxisY * centerLocal.y + cloudAxisZ * centerLocal.z;
+    // Planet cloud sprites are already camera-relative world positions from
+    // planet-anchored cube-sphere cells; flat scenes remain chart-local.
+    const vec3 center = global.cloudUp.w > 1.5 ? centerLocal
+        : cloudAxisX * centerLocal.x + cloudAxisY * centerLocal.y + cloudAxisZ * centerLocal.z;
+    const vec3 centerChart = vec3(dot(center, cloudAxisX), dot(center, cloudAxisY), dot(center, cloudAxisZ));
     const vec3 sunLocal = vec3(dot(-global.sunDirection.xyz, cloudAxisX),
         dot(-global.sunDirection.xyz, cloudAxisY), dot(-global.sunDirection.xyz, cloudAxisZ));
 
@@ -48,8 +52,8 @@ void main() {
 
     float halfDepth = cloudHalfDepth(halfSize);
     // Centers are camera-relative. Weight each plane by its squared normal alignment.
-    vec2 localCenter = transpose(heading) * centerLocal.xy;
-    vec3 alignment = vec3(localCenter.yx, centerLocal.z);
+    vec2 localCenter = transpose(heading) * centerChart.xy;
+    vec3 alignment = vec3(localCenter.yx, centerChart.z);
     vec3 weights = alignment * alignment;
     float minWeight = 0.0025 * (weights.x + weights.y + weights.z);
     weights = max(weights - minWeight, vec3(0.0));

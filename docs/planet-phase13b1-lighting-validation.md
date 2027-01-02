@@ -17,15 +17,21 @@ Date: 2027-01-02. Repository: Crescendo.
   culled and impostor instances.
 - Added explicit `Environment.PrimaryPlanet.Id` selection for time-of-day sun
   placement, shadow cascade orientation, sky up and the local cloud frame.
-- Added planet-local cloud chart frame for cloud cards, cirrus sheets, cloud
-  lighting atlas generation/tracing and cloud/haze up; flat scenes retain
-  world X/Y/Z axes.
+- Added planet-anchored cube-sphere cloud cells so cloud decks are continuous
+  across cube faces, poles and the terminator; cloud cards, cirrus sheets,
+  lighting atlas generation/tracing and cloud/haze up follow the active planet.
+  Flat scenes retain world X/Y/Z axes.
 - Added `SkyCloudControls::height` (**Cloud Height (from floor)**), measured
-  above sampled planet voxel terrain (or world Z = 0 on flat scenes), with
-  `HeightOffset` retained as a fine offset.
+  above a footprint-smoothed sample of planet voxel terrain (or world Z = 0 on
+  flat scenes), with `HeightOffset` retained as a fine offset.
+- Added runtime `IRenderer::setActivePlanet` switching (in addition to the
+  scene primary selector) for time-of-day sun placement, shadow orientation,
+  sky up and the cloud deck in multi-planet scenes.
 - Migrated legacy `foliage.frag` to planet-local physical ambient and shared
   planet-atmosphere ambient sampling; removed its `0.18` ambient constant and
-  world-Z hemisphere assumption.
+  world-Z hemisphere assumption. The legacy `foliageBatches` path is now
+  formally deprecated/frozen for scene compatibility; new vegetation uses
+  Grove.
 
 ## Automated validation
 
@@ -45,14 +51,12 @@ Date: 2027-01-02. Repository: Crescendo.
 ## Remaining limitations
 
 - Time-of-day sun trajectory uses a local solar model rather than an authored
-  orbital ephemeris.
-- Cloud field chart wraps at longitude seams and uses a spherical chart around
-  the planet axis; near poles a fallback axis avoids singularity but cells are
-  not seamless.
-- Cloud atlas/tracing is a bounded planar approximation, not a spherical shell
-  or volumetric cloud simulation.
-- Cloud floor height is sampled at the camera radial direction for the current
-  primary planet; multi-planet cloud decks use one primary frame per scene.
-- Legacy `foliage.frag` still uses its dedicated material/shadow path rather
-  than the full standard material BRDF; only ambient/planet orientation was
-  migrated.
+  orbital ephemeris; one global sun direction still drives all planets.
+- Cloud lighting atlas/tracing uses a bounded camera-local tangent projection of
+  the spherical cells (it is not a full spherical texture lookup), and clouds
+  remain an approximation rather than volumetric simulation.
+- Cloud floor smoothing averages a 3x3 footprint at the active planet; one
+  active cloud deck is rendered at a time, and multi-planet games switch the
+  active planet through the scene selector or `setActivePlanet`.
+- Legacy `foliage.frag` remains deprecated and frozen with its dedicated
+  material/shadow path; only its ambient/planet orientation is kept in sync.

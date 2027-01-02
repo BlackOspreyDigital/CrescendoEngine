@@ -1994,6 +1994,10 @@ namespace Crescendo {
         planetFrameOverrides[id] = {frame, radius};
     }
 
+    void RenderingServer::setActivePlanet(PlanetId planetId) {
+        activePlanetOverride = planetId;
+    }
+
     int RenderingServer::boundBaseColorTexture(const CBaseEntity& material) const {
         if (material.textureID > 0 || material.materialTextureSource) return material.textureID;
         const auto mesh = static_cast<size_t>(material.modelIndex);
@@ -6210,9 +6214,16 @@ namespace Crescendo {
         }
 
         const PlanetFrameInfo* primaryPlanet = nullptr;
-        if (scene->environment.primaryPlanetId != InvalidPlanetId) {
-            const auto explicitPlanet = planetFrames.find(scene->environment.primaryPlanetId);
+        const PlanetId requestedPlanet = activePlanetOverride != InvalidPlanetId
+            ? activePlanetOverride : scene->environment.primaryPlanetId;
+        if (requestedPlanet != InvalidPlanetId) {
+            const auto explicitPlanet = planetFrames.find(requestedPlanet);
             if (explicitPlanet != planetFrames.end()) primaryPlanet = &explicitPlanet->second;
+        }
+        if (!primaryPlanet && activePlanetOverride != InvalidPlanetId &&
+            scene->environment.primaryPlanetId != InvalidPlanetId) {
+            const auto scenePlanet = planetFrames.find(scene->environment.primaryPlanetId);
+            if (scenePlanet != planetFrames.end()) primaryPlanet = &scenePlanet->second;
         }
         if (!primaryPlanet) {
             double primaryPlanetDistanceSq = std::numeric_limits<double>::infinity();
@@ -6230,18 +6241,31 @@ namespace Crescendo {
         if (primaryPlanet && MakePlanetCloudFrame(primaryPlanet->frame, cameraWorldPos,
                 primaryPlanet->baseRadius, cloudFrame)) {
             // cloudFrame.planet is set by MakePlanetCloudFrame.
-            if (primaryPlanet->materialEntity) {
+            if (proceduralClouds && primaryPlanet->materialEntity) {
                 if (const auto* planet = primaryPlanet->materialEntity->GetComponent<Voxel::VoxelPlanetComponent>()) {
-                    SurfaceQuery query;
-                    query.position = cameraWorldPos;
-                    SurfaceSample surface;
-                    if (SamplePlanetSurface(planet->settings, primaryPlanet->frame, query, surface)) {
-                        const double scale = std::max({std::abs(primaryPlanet->frame.scale.x),
-                            std::abs(primaryPlanet->frame.scale.y), std::abs(primaryPlanet->frame.scale.z)});
-                        const double baseWorldRadius = std::max(0.0, static_cast<double>(primaryPlanet->baseRadius)) * scale;
-                        cloudFrame.floorAltitude = glm::length(glm::dvec3(surface.position) - primaryPlanet->frame.origin) -
-                            baseWorldRadius;
+                    const double scale = std::max({std::abs(primaryPlanet->frame.scale.x),
+                        std::abs(primaryPlanet->frame.scale.y), std::abs(primaryPlanet->frame.scale.z)});
+                    const double baseWorldRadius = std::max(0.0, static_cast<double>(primaryPlanet->baseRadius)) * scale;
+                    // Smooth the floor over a local cloud-cell footprint so a single peak
+                    // beneath the camera does not step the whole deck abruptly.
+                    constexpr double footprintMeters = 640.0;
+                    double floorSum = 0.0;
+                    int floorSamples = 0;
+                    for (int gy = -1; gy <= 1; ++gy) {
+                        for (int gx = -1; gx <= 1; ++gx) {
+                            SurfaceQuery query;
+                            query.position = cameraWorldPos +
+                                cloudFrame.tangent * (static_cast<double>(gx) * footprintMeters) +
+                                cloudFrame.bitangent * (static_cast<double>(gy) * footprintMeters);
+                            query.up = glm::vec3(cloudFrame.up);
+                            SurfaceSample surface;
+                            if (!SamplePlanetSurface(planet->settings, primaryPlanet->frame, query, surface)) continue;
+                            floorSum += glm::length(glm::dvec3(surface.position) - primaryPlanet->frame.origin) -
+                                baseWorldRadius;
+                            ++floorSamples;
+                        }
                     }
+                    if (floorSamples > 0) cloudFrame.floorAltitude = floorSum / static_cast<double>(floorSamples);
                 }
             }
         }
@@ -6481,7 +6505,7 @@ namespace Crescendo {
             vkCmdDrawIndexed(commandBuffers[currentFrame], batch.indexCount, 1, batch.indexFirst, 0, 0);
         };
 
-        globalData.cloudUp = glm::vec4(glm::vec3(cloudFrame.up), cloudFrame.planet ? 1.0f : 0.0f);
+        globalData.cloudUp = glm::vec4(glm::vec3(cloudFrame.up), cloudFrame.planet ? 2.0f : 0.0f);
         globalData.cloudTangent = glm::vec4(glm::vec3(cloudFrame.tangent), 0.0f);
         globalData.cloudBitangent = glm::vec4(glm::vec3(cloudFrame.bitangent), 0.0f);
         const uint32_t cloudCount = cloudField.Update(proceduralClouds, environment.skyCloudType,
@@ -9815,6 +9839,7 @@ namespace Crescendo {
         planetChunkStreamers.clear();
         planetChunkResources.clear();
         planetFrameOverrides.clear();
+        activePlanetOverride = InvalidPlanetId;
         planetChunkRetirements.clear();
         planetStats = {};
         cache.meshes.clear();
@@ -10092,6 +10117,7 @@ namespace Crescendo {
             planetChunkStreamers.clear();
             planetChunkResources.clear();
             planetFrameOverrides.clear();
+            activePlanetOverride = InvalidPlanetId;
             planetChunkRetirements.clear();
             planetStats = {};
             meshes.clear();

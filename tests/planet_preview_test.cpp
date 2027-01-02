@@ -585,6 +585,7 @@ int RunLightingCase(Engine& engine, RenderingServer& renderer, bool steep) {
     if (!planetEntity || !planet) return 90;
     auto& environment = engine.scene.environment;
     environment.primaryPlanetId = planet->settings.id;
+    renderer.setActivePlanet(planet->settings.id);
     if (steep) {
         planetEntity->angles = {25.0f, 40.0f, 70.0f};
     } else {

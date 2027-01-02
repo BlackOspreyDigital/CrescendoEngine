@@ -490,6 +490,7 @@ namespace Crescendo {
         void releasePlanetChunkMesh(uint64_t handle) override;
         void setPlanetChunkDrawn(uint64_t handle, bool drawn) override;
         void setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) override;
+        void setActivePlanet(PlanetId planetId) override;
         PlanetRenderStats GetPlanetRenderStats() const override { return planetStats; }
         const std::vector<PlanetChunkKey>& GetSubmittedPlanetChunkKeys() const { return planetSubmittedChunkKeys; }
         PlanetStreamingStats GetPlanetStreamingStats(PlanetId planetId) const override;
@@ -733,6 +734,7 @@ namespace Crescendo {
         };
         std::map<uint64_t, PlanetChunkRenderEntry> planetChunkResources;
         std::map<PlanetId, PlanetFrameOverride> planetFrameOverrides;
+        PlanetId activePlanetOverride = InvalidPlanetId;
         std::map<PlanetId, PlanetChunkStreamRuntime> planetChunkStreamers;
         PlanetChunkResidencyCallback planetResidencyCallback;
         PlanetCollisionSinkFactory planetCollisionSinkFactory;

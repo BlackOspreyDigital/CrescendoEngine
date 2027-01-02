@@ -2,8 +2,12 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <vector>
 
 #include <crescendo/Planet.hpp>
+#include <crescendo/PlanetChunk.hpp>
+#include <glm/gtc/quaternion.hpp>
 #include "scene/Scene.hpp"
 
 namespace Crescendo {
@@ -95,6 +99,22 @@ namespace Crescendo {
             }
             return false;
         }
+
+        glm::dquat AxisAngleQuat(const glm::dvec3& axis, double angle) {
+            return glm::dquat(std::cos(angle * 0.5), std::sin(angle * 0.5) * axis);
+        }
+
+        void PlanetTangentBasis(const glm::dvec3& dir, const glm::dvec3& reference,
+                                glm::dvec3& tangent, glm::dvec3& bitangent) {
+            tangent = reference - dir * glm::dot(reference, dir);
+            if (!std::isfinite(glm::length(tangent)) || glm::length(tangent) <= 1e-8) {
+                const glm::dvec3 fallback = std::abs(dir.z) < 0.9 ? glm::dvec3(0.0, 0.0, 1.0)
+                    : glm::dvec3(1.0, 0.0, 0.0);
+                tangent = fallback - dir * glm::dot(fallback, dir);
+            }
+            tangent = glm::normalize(tangent);
+            bitangent = glm::normalize(glm::cross(dir, tangent));
+        }
     }
 
     AtmosphericCloudFrame MakePlanarCloudFrame(const glm::dvec3& cameraWorld) {
@@ -157,6 +177,9 @@ namespace Crescendo {
         out.up = up;
         out.tangent = tangent;
         out.bitangent = bitangent;
+        out.cameraWorld = cameraWorld;
+        out.baseRadiusWorld = baseWorldRadius;
+        out.planetFrame = frame;
         out.cameraChart = glm::dvec3(lon * chartRadius, -lat * chartRadius,
             glm::length(cameraWorld - frame.origin) - baseWorldRadius);
         return true;
@@ -184,6 +207,162 @@ namespace Crescendo {
         if (controls.coverage == 0.0f || controls.opacity == 0.0f)
             return 0;
         const double cloudAltitudeShift = CloudAltitudeShift(frame, controls);
+
+        if (frame.planet) {
+            // Planet decks use cube-sphere cells anchored to the planet. Only the
+            // bounded lighting atlas uses the camera-local tangent projection.
+            const double baseRadius = std::max(frame.baseRadiusWorld, 1.0);
+            const int level = std::clamp(
+                static_cast<int>(std::llround(std::log2(2.0 * baseRadius / cellMeters))), 0, 20);
+            const int grid = 1 << level;
+            const double cellSize = 2.0 * baseRadius / grid;
+            const double fadeStartSq = (2.65 * cellSize) * (2.65 * cellSize);
+            const double fadeEndSq = (4.25 * cellSize) * (4.25 * cellSize);
+            const glm::dvec3 planetOrigin = frame.planetFrame.origin;
+            const glm::dquat inverseOrientation = glm::normalize(glm::inverse(frame.planetFrame.orientation));
+            const glm::dvec3 cameraLocal = frame.planetFrame.ToLocal(frame.cameraWorld);
+            const double cameraLocalLength = glm::length(cameraLocal);
+            if (!std::isfinite(cameraLocalLength) || cameraLocalLength <= 1e-9) return 0;
+            const glm::dvec3 cameraDirLocal = cameraLocal / cameraLocalLength;
+            const glm::dvec3 cameraDirWorld = glm::normalize(frame.planetFrame.orientation * cameraDirLocal);
+
+            const glm::dvec3 windWorld = frame.tangent * m_windMeters.x + frame.bitangent * m_windMeters.y;
+            const double windMeters = glm::length(windWorld);
+            glm::dquat windRotation(1.0, 0.0, 0.0, 0.0);
+            if (windMeters > 1e-6) {
+                glm::dvec3 windLocal = inverseOrientation * windWorld;
+                windLocal -= cameraDirLocal * glm::dot(windLocal, cameraDirLocal);
+                if (glm::length(windLocal) > 1e-9) {
+                    const glm::dvec3 windAxis = glm::normalize(glm::cross(cameraDirLocal, glm::normalize(windLocal)));
+                    const double windAngle = std::fmod(windMeters / baseRadius, 2.0 * 3.14159265358979323846);
+                    windRotation = AxisAngleQuat(windAxis, windAngle);
+                }
+            }
+            const glm::dvec3 sampleDirLocal = glm::conjugate(windRotation) * cameraDirLocal;
+            PlanetCubeFace cameraFace = PlanetCubeFace::PositiveX;
+            double cameraU = 0.5, cameraV = 0.5;
+            if (!PlanetChunkHierarchy::DirectionToFaceUV(sampleDirLocal, cameraFace, cameraU, cameraV))
+                return 0;
+            const int cameraCellX = std::clamp(static_cast<int>(std::floor(cameraU * grid)), 0, grid - 1);
+            const int cameraCellY = std::clamp(static_cast<int>(std::floor(cameraV * grid)), 0, grid - 1);
+
+            std::vector<std::uint64_t> visited;
+            visited.reserve((2 * gridRadius + 1) * (2 * gridRadius + 1));
+            std::uint32_t count = 0;
+            for (int y = -gridRadius; y <= gridRadius; ++y) {
+                for (int x = -gridRadius; x <= gridRadius; ++x) {
+                    const double s = ((static_cast<double>(cameraCellX + x) + 0.5) / grid) * 2.0 - 1.0;
+                    const double t = ((static_cast<double>(cameraCellY + y) + 0.5) / grid) * 2.0 - 1.0;
+                    const glm::dvec3 sampleCellDir = PlanetChunkHierarchy::FaceToDirection(cameraFace, s, t);
+                    PlanetCubeFace cellFace = cameraFace;
+                    double cellU = 0.5, cellV = 0.5;
+                    if (!PlanetChunkHierarchy::DirectionToFaceUV(sampleCellDir, cellFace, cellU, cellV))
+                        continue;
+                    const int cellX = std::clamp(static_cast<int>(std::floor(cellU * grid)), 0, grid - 1);
+                    const int cellY = std::clamp(static_cast<int>(std::floor(cellV * grid)), 0, grid - 1);
+                    const std::uint64_t cellKey =
+                        (static_cast<std::uint64_t>(cellFace) << 42) |
+                        (static_cast<std::uint64_t>(cellX) << 21) |
+                        static_cast<std::uint64_t>(cellY);
+                    if (std::find(visited.begin(), visited.end(), cellKey) != visited.end()) continue;
+                    visited.push_back(cellKey);
+
+                    const double canonicalS = ((static_cast<double>(cellX) + 0.5) / grid) * 2.0 - 1.0;
+                    const double canonicalT = ((static_cast<double>(cellY) + 0.5) / grid) * 2.0 - 1.0;
+                    const glm::dvec3 patternDirLocal =
+                        PlanetChunkHierarchy::FaceToDirection(cellFace, canonicalS, canonicalT);
+                    const glm::dvec3 cellDirLocal = windRotation * patternDirLocal;
+                    const glm::dvec3 cellDirWorld = glm::normalize(frame.planetFrame.orientation * cellDirLocal);
+                    const double arc = std::acos(std::clamp(glm::dot(cellDirWorld, cameraDirWorld), -1.0, 1.0));
+                    const double distance = arc * baseRadius;
+                    const double distanceSq = distance * distance;
+                    if (distanceSq >= fadeEndSq) continue;
+                    const float edgeFade = 1.0f - glm::smoothstep(
+                        static_cast<float>(fadeStartSq), static_cast<float>(fadeEndSq),
+                        static_cast<float>(distanceSq));
+
+                    std::uint32_t rng = CellSeed(
+                        static_cast<std::int64_t>(cellFace) * grid + cellX, cellY);
+                    const Style& style = CloudStyle(type, RandomUnit(rng));
+                    if (RandomUnit(rng) >= style.coverage * controls.coverage) continue;
+
+                    glm::dvec3 cellTangent, cellBitangent;
+                    PlanetTangentBasis(cellDirWorld, frame.tangent, cellTangent, cellBitangent);
+                    const double jitterX = 80.0 * RandomSigned(rng);
+                    const double jitterY = 80.0 * RandomSigned(rng);
+                    const double clusterAltitude = cloudAltitudeShift + style.altitude +
+                        style.altitudeJitter * RandomSigned(rng);
+                    const double clusterRadius = std::max(1.0, baseRadius + clusterAltitude);
+                    const glm::dvec3 clusterDir = glm::normalize(cellDirWorld +
+                        cellTangent * (jitterX / clusterRadius) +
+                        cellBitangent * (jitterY / clusterRadius));
+                    const float scale = (0.84f + 0.33f * RandomUnit(rng)) * controls.size;
+                    const glm::vec3 spread = style.spread * glm::vec3(RandomUnit(rng) < 0.5f ? -scale : scale, scale, scale);
+                    const float roll = style.roll * RandomSigned(rng);
+                    const bool sheet = &style == &cirrus;
+                    const float opacity = (sheet ? -style.opacity : style.opacity) * edgeFade *
+                        (0.82f + 0.18f * RandomUnit(rng)) * controls.opacity;
+                    const glm::vec3 tint = style.tint * (0.90f + 0.12f * RandomUnit(rng));
+
+                    glm::dvec3 clusterTangent, clusterBitangent;
+                    PlanetTangentBasis(clusterDir, frame.tangent, clusterTangent, clusterBitangent);
+                    const double clusterRadiusSafe = std::max(clusterRadius, 1.0);
+                    m_lightingMask |= 1u << style.lightingLayer;
+                    for (std::size_t i = 0; i < style.lobeCount; ++i) {
+                        const Lobe& lobe = sheet ? cirrusSheet : lobes[i];
+                        const float seed = RandomUnit(rng);
+                        const glm::vec3 lobeOffset = spread * lobe.offset;
+                        const glm::dvec3 lobeDir = glm::normalize(clusterDir +
+                            clusterTangent * (lobeOffset.x / clusterRadiusSafe) +
+                            clusterBitangent * (lobeOffset.y / clusterRadiusSafe));
+                        const double lobeRadius = std::max(1.0, clusterRadius + lobeOffset.z);
+                        const glm::dvec3 centerRelative =
+                            (planetOrigin + lobeDir * lobeRadius) - frame.cameraWorld;
+                        const glm::vec2 halfSize = style.halfSize * lobe.size *
+                            (scale * (0.88f + 0.24f * seed));
+                        const float lobeRoll = roll + style.roll * (seed - 0.5f);
+                        const glm::vec3 lobeTint = tint * lobe.shade;
+                        const glm::vec3 localChart(
+                            glm::dot(centerRelative, frame.tangent),
+                            glm::dot(centerRelative, frame.bitangent),
+                            glm::dot(centerRelative, frame.up));
+                        m_lightingSprites[m_lightingCount++] = {
+                            glm::vec4(localChart, lobeRoll),
+                            glm::vec4(halfSize, seed, static_cast<float>(style.lightingLayer)),
+                            glm::vec4(lobeTint, opacity),
+                        };
+                        if (count >= maxSprites) continue;
+
+                        const float extent = sheet ? halfSize.y :
+                            std::max(halfSize.y, glm::mix(halfSize.x, halfSize.y, 0.25f));
+                        const float radius = glm::length(glm::vec2(halfSize.x, extent));
+                        const glm::vec3 worldCenter{
+                            static_cast<float>(centerRelative.x),
+                            static_cast<float>(centerRelative.y),
+                            static_cast<float>(centerRelative.z)};
+                        const float depth = glm::dot(worldCenter, direction);
+                        if (depth < -radius || OutsideFrustum(worldCenter, radius, planes)) continue;
+                        const float nearFade = glm::smoothstep(32.0f * 32.0f, 120.0f * 120.0f,
+                            glm::dot(worldCenter, worldCenter));
+                        if (nearFade == 0.0f) continue;
+
+                        m_sprites[count++] = {
+                            glm::vec4(worldCenter, lobeRoll),
+                            glm::vec4(halfSize, seed, depth),
+                            glm::vec4(lobeTint, opacity * nearFade),
+                        };
+                    }
+                }
+            }
+
+            std::sort(m_sprites.begin(), m_sprites.begin() + count,
+                      [](const AtmosphericCloudSprite& a, const AtmosphericCloudSprite& b) {
+                          if (a.halfSizeSeedDepth.w != b.halfSizeSeedDepth.w)
+                              return a.halfSizeSeedDepth.w > b.halfSizeSeedDepth.w;
+                          return a.halfSizeSeedDepth.z < b.halfSizeSeedDepth.z;
+                      });
+            return count;
+        }
 
         // Address cells in the moving field's coordinate system, then form sprite positions
         // relative to the camera before narrowing to float for the renderer. Chart z is

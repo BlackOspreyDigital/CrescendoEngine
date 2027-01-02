@@ -6,22 +6,25 @@
 #include <optional>
 
 #include <glm/glm.hpp>
+#include <crescendo/Planet.hpp>
 
 namespace Crescendo {
 
     enum class SkyCloudType;
     struct SkyCloudControls;
-    struct PlanetReferenceFrame;
 
-    // Camera-relative cloud-space frame. Chart x/y are anchored in the local
-    // tangent plane and z is altitude above the reference plane; for planets
-    // the tangent basis follows the spherical chart around the planet axis.
+    // Cloud-space frame. Flat scenes keep world XY/Z; planet scenes generate
+    // cube-sphere cells anchored to the planet and use the camera-local tangent
+    // frame only to project the bounded cloud lighting atlas.
     struct AtmosphericCloudFrame {
         glm::dvec3 cameraChart{0.0};
         glm::dvec3 up{0.0, 0.0, 1.0};
         glm::dvec3 tangent{1.0, 0.0, 0.0};
         glm::dvec3 bitangent{0.0, 1.0, 0.0};
-        double floorAltitude = 0.0; // Local voxel floor altitude in the chart's reference space.
+        glm::dvec3 cameraWorld{0.0};
+        double baseRadiusWorld = 0.0;
+        double floorAltitude = 0.0; // Sampled local voxel floor altitude above the base sphere.
+        PlanetReferenceFrame planetFrame;
         bool planet = false;
     };
 

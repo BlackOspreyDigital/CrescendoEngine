@@ -156,6 +156,9 @@ void CheckCloudFrame() {
     Require(std::abs(cloud.cameraChart.z -
                     (glm::length(camera - frame.origin) - 25000.0)) < 1e-3,
             "planet cloud altitude was not measured above the base sphere");
+    Require(cloud.cameraWorld == camera && std::abs(cloud.baseRadiusWorld - 25000.0) < 1e-6 &&
+            cloud.planetFrame.origin == frame.origin,
+            "planet cloud frame did not retain planet anchoring metadata");
 
     const PlanetReferenceFrame rotated = PlanetReferenceFrame::FromEntity(
         {18000.0, 18000.0, 0.0}, {25.0f, 40.0f, 70.0f}, {1.0f, 1.0f, 1.0f});
@@ -178,6 +181,35 @@ void CheckCloudFrame() {
     controls.heightOffset = 30.0f;
     Require(std::abs(CloudAltitudeShift(floorFrame, controls) - (-35.0)) < 1e-6,
             "cloud altitude shift did not place the base layer above the voxel floor");
+}
+
+void CheckSphericalCloudField() {
+    const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(
+        {18000.0, 18000.0, 0.0}, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f});
+    const glm::dvec3 localSurface = glm::normalize(glm::dvec3(-1.0, -1.0, 0.0)) * 25000.0;
+    const glm::dvec3 camera = frame.ToWorld(localSurface);
+    AtmosphericCloudFrame cloud;
+    Require(MakePlanetCloudFrame(frame, camera, 25000.0, cloud),
+            "planet cloud frame was not created for field validation");
+    cloud.floorAltitude = -120.0;
+    SkyCloudControls controls;
+    controls.height = 245.0f;
+    AtmosphericCloudField field;
+    const std::array<glm::vec4, 6> planes{};
+    const std::uint32_t count = field.Update(true, SkyCloudType::Cumulus, 0.0f, controls,
+        0.0, cloud, glm::vec3(0.0, 0.0, 1.0), planes);
+    Require(count > 0 && field.LightingCount() > 0 &&
+            field.LightingCount() <= AtmosphericCloudField::maxSprites,
+            "planet cloud field did not produce spherical cloud sprites");
+    for (std::uint32_t i = 0; i < count; ++i) {
+        const auto& sprite = field.Data()[i];
+        const glm::dvec3 centerRelative(sprite.centerAndRoll.x, sprite.centerAndRoll.y, sprite.centerAndRoll.z);
+        Require(std::isfinite(centerRelative.x) && std::isfinite(centerRelative.y) &&
+                std::isfinite(centerRelative.z),
+                "spherical cloud sprite position was not finite");
+        const double radius = glm::length((camera + centerRelative) - frame.origin);
+        Require(radius > 25000.0, "spherical cloud sprite was placed below the planet base sphere");
+    }
 }
 
 void CheckCameraDoublePosition() {
@@ -637,6 +669,7 @@ int main() {
         CheckDefinitionValidation();
         CheckReferenceFramePrecision();
         CheckCloudFrame();
+        CheckSphericalCloudField();
         CheckCameraDoublePosition();
         CheckSceneCacheLifecycle();
         CheckSerializationRoundTrip();

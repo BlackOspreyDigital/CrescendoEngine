@@ -98,6 +98,10 @@ namespace Crescendo {
         virtual void setPlanetReferenceFrame(PlanetId id, const PlanetReferenceFrame& frame, float radius) {
             (void)id; (void)frame; (void)radius;
         }
+        // Selects the active planet for time-of-day sun placement, shadow cascade
+        // orientation, sky up and the cloud deck. InvalidPlanetId reverts to the
+        // scene Environment.PrimaryPlanet selection or the nearest planet.
+        virtual void setActivePlanet(PlanetId planetId) { (void)planetId; }
         virtual PlanetRenderStats GetPlanetRenderStats() const { return {}; }
         virtual PlanetStreamingStats GetPlanetStreamingStats(PlanetId planetId) const {
             (void)planetId;
