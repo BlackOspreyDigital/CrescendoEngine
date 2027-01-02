@@ -1755,12 +1755,45 @@ namespace {
                                 ImGui::SliderFloat("Time of Day", &env.timeOfDayHours, 0.0f, 24.0f, "%.2f h");
                                 ImGui::TextDisabled("Sunset near 18 h");
                             }
+                            if (!scene->planets.empty()) {
+                                std::string primaryLabel = "Automatic (Nearest)";
+                                for (auto* planetEntity : scene->planets) {
+                                    if (!planetEntity) continue;
+                                    const auto* planetComponent =
+                                        planetEntity->GetComponent<Crescendo::Voxel::VoxelPlanetComponent>();
+                                    if (planetComponent && planetComponent->settings.id == env.primaryPlanetId) {
+                                        primaryLabel = !planetEntity->targetName.empty()
+                                            ? planetEntity->targetName
+                                            : "Planet " + std::to_string(planetComponent->settings.id);
+                                        break;
+                                    }
+                                }
+                                if (ImGui::BeginCombo("Primary Planet", primaryLabel.c_str())) {
+                                    if (ImGui::Selectable("Automatic (Nearest)", env.primaryPlanetId == 0))
+                                        env.primaryPlanetId = 0;
+                                    for (auto* planetEntity : scene->planets) {
+                                        if (!planetEntity) continue;
+                                        const auto* planetComponent =
+                                            planetEntity->GetComponent<Crescendo::Voxel::VoxelPlanetComponent>();
+                                        if (!planetComponent) continue;
+                                        const std::string label = (!planetEntity->targetName.empty()
+                                            ? planetEntity->targetName
+                                            : "Planet " + std::to_string(planetComponent->settings.id));
+                                        const bool selected = env.primaryPlanetId == planetComponent->settings.id;
+                                        if (ImGui::Selectable(label.c_str(), selected))
+                                            env.primaryPlanetId = planetComponent->settings.id;
+                                        if (selected) ImGui::SetItemDefaultFocus();
+                                    }
+                                    ImGui::EndCombo();
+                                }
+                                ImGui::SetItemTooltip("Planet used for the time-of-day sun path, shadows and local cloud frame. Automatic chooses the nearest planet.");
+                            }
                             ImGui::Checkbox("Star Map", &env.enableStarMap);
                             ImGui::SetItemTooltip("Adds a deterministic procedural star field to the procedural sky.");
                             if (env.enableStarMap)
                                 ImGui::SliderFloat("Star Map Intensity", &env.starMapIntensity, 0.0f, 5.0f, "%.2f");
                             ImGui::Checkbox("Scrolling Clouds", &env.enableSkyClouds);
-                            ImGui::SetItemTooltip("World-space cloud layers for the procedural sky.");
+                            ImGui::SetItemTooltip("Cloud layers follow the local sky frame, including planet-local up when a planet is active.");
                             if (env.enableSkyClouds) {
                                 const char* types[] = {"Mixed", "Cumulus", "Stratus", "Cirrus", "Overcast", "Storm"};
                                 int type = static_cast<int>(env.skyCloudType);

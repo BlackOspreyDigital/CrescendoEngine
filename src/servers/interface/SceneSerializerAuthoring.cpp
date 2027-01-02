@@ -75,6 +75,9 @@ namespace Crescendo {
             {"Enabled", env.enableTimeOfDay},
             {"Hours", env.timeOfDayHours}
         };
+        outData["Environment"]["PrimaryPlanet"] = {
+            {"Id", env.primaryPlanetId}
+        };
         outData["Environment"]["StarMap"] = {
             {"Enabled", env.enableStarMap},
             {"Intensity", env.starMapIntensity}

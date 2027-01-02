@@ -286,6 +286,9 @@ namespace Crescendo {
                     savedEnvironment.enableTimeOfDay = clock->value("Enabled", savedEnvironment.enableTimeOfDay);
                     savedEnvironment.timeOfDayHours = std::clamp(clock->value("Hours", savedEnvironment.timeOfDayHours), 0.0f, 24.0f);
                 }
+                if (const auto primary = env->find("PrimaryPlanet"); primary != env->end() && primary->is_object()) {
+                    savedEnvironment.primaryPlanetId = primary->value("Id", savedEnvironment.primaryPlanetId);
+                }
                 if (const auto stars = env->find("StarMap"); stars != env->end()) {
                     savedEnvironment.enableStarMap = stars->value("Enabled", savedEnvironment.enableStarMap);
                     savedEnvironment.starMapIntensity = std::clamp(
@@ -321,6 +324,7 @@ namespace Crescendo {
         env.rainIntensity = savedEnvironment.rainIntensity;
         env.enableTimeOfDay = savedEnvironment.enableTimeOfDay;
         env.timeOfDayHours = savedEnvironment.timeOfDayHours;
+        env.primaryPlanetId = savedEnvironment.primaryPlanetId;
         env.enableStarMap = savedEnvironment.enableStarMap;
         env.starMapIntensity = savedEnvironment.starMapIntensity;
 

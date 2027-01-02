@@ -45,6 +45,7 @@ namespace Crescendo {
         float rainIntensity = 1.0f;
         bool enableTimeOfDay = false;
         float timeOfDayHours = 12.0f;
+        uint64_t primaryPlanetId = 0; // 0 selects the planet nearest the camera.
         bool enableStarMap = false;
         float starMapIntensity = 1.0f;
         

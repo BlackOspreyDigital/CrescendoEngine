@@ -55,6 +55,9 @@ layout(set = 0, binding = 3) uniform GlobalUniforms {
     vec4 cloudAtlas;      // camera-relative heights (low/mid/high), active layer bitmask
     vec4 cloudAtmosphere; // X wind phase, cloud type (-1 when inactive), twilight, daylight
     vec4 cloudDeck; // Y wind phase, size, amount, relative height
+    vec4 cloudUp; // xyz = local cloud/planet up, w = planet-local frame active
+    vec4 cloudTangent; // xyz = cloud chart x axis
+    vec4 cloudBitangent; // xyz = cloud chart y axis
     uvec4 lightingDiagnostics; // x = lighting debug view, y = auxiliary PSX display effects
     vec4 groveWind; // xy = world wind direction, z = steady bend radians, w = gust bend radians
     vec4 groveWindParams; // x = gust frequency, y = flutter frequency, z = flutter amplitude, w = enabled

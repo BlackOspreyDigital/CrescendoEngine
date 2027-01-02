@@ -340,6 +340,9 @@ namespace Crescendo {
         glm::vec4 cloudAtlas; // Three camera-relative layer heights, active layer mask
         glm::vec4 cloudAtmosphere; // Distant sheet X phase, preset (-1 off), twilight, daylight
         glm::vec4 cloudDeck; // Distant sheet Y phase, size, amount, relative height
+        glm::vec4 cloudUp; // xyz = local cloud/planet up, w = planet-local frame active
+        glm::vec4 cloudTangent; // xyz = cloud chart x axis
+        glm::vec4 cloudBitangent; // xyz = cloud chart y axis
         glm::uvec4 lightingDiagnostics; // x = LightingDebugView
         glm::vec4 groveWind; // xy = world wind direction, z = steady bend radians, w = gust bend radians
         glm::vec4 groveWindParams; // x = gust frequency, y = flutter frequency, z = flutter amplitude, w = enabled
@@ -897,10 +900,15 @@ namespace Crescendo {
             glm::vec4 sunDirection;
             glm::vec3 sunColor;
             glm::vec2 skyLighting;
+            glm::vec3 cloudUp;
+            glm::vec3 cloudTangent;
+            glm::vec3 cloudBitangent;
             bool operator==(const CloudAtlasKey& other) const {
                 return cameraXY == other.cameraXY && windMeters == other.windMeters && preset == other.preset &&
                     cloudShape == other.cloudShape && sunDirection == other.sunDirection &&
-                    sunColor == other.sunColor && skyLighting == other.skyLighting;
+                    sunColor == other.sunColor && skyLighting == other.skyLighting &&
+                    cloudUp == other.cloudUp && cloudTangent == other.cloudTangent &&
+                    cloudBitangent == other.cloudBitangent;
             }
         };
         std::optional<CloudAtlasKey> cachedCloudAtlas;

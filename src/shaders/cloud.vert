@@ -26,23 +26,30 @@ void main() {
     vec2 phase = cloudLobePhase(halfSizeSeedDepth.z);
     mat2 heading = cloudHeading(phase, centerAndRoll.w);
     vec2 halfSize = halfSizeSeedDepth.xy;
-    vec3 center = centerAndRoll.xyz;
-    vec3 sun = -global.sunDirection.xyz;
+    const vec3 cloudAxisX = global.cloudTangent.xyz;
+    const vec3 cloudAxisY = global.cloudBitangent.xyz;
+    const vec3 cloudAxisZ = global.cloudUp.xyz;
+    // Sprites are authored in the cloud frame; convert to camera-relative world
+    // positions here so the planet-local frame follows terrain and rotation.
+    const vec3 centerLocal = centerAndRoll.xyz;
+    const vec3 center = cloudAxisX * centerLocal.x + cloudAxisY * centerLocal.y + cloudAxisZ * centerLocal.z;
+    const vec3 sunLocal = vec3(dot(-global.sunDirection.xyz, cloudAxisX),
+        dot(-global.sunDirection.xyz, cloudAxisY), dot(-global.sunDirection.xyz, cloudAxisZ));
 
     if (sheet) {
-        // Cirrus has one thin, world-aligned footprint, shared with the lighting atlas.
+        // Cirrus has one thin, frame-aligned footprint, shared with the lighting atlas.
         vec2 offset = heading * (cloudLocal * halfSize);
-        position = center + vec3(offset, 0.0);
+        position = center + cloudAxisX * offset.x + cloudAxisY * offset.y;
         gl_Position = global.viewProj * vec4(position, 1.0);
         cloudTint = vec4(tintAndOpacity.rgb, -tintAndOpacity.a);
-        shapeAndLight = vec4(phase, transpose(heading) * sun.xy);
+        shapeAndLight = vec4(phase, transpose(heading) * sunLocal.xy);
         return;
     }
 
     float halfDepth = cloudHalfDepth(halfSize);
     // Centers are camera-relative. Weight each plane by its squared normal alignment.
-    vec2 localCenter = transpose(heading) * center.xy;
-    vec3 alignment = vec3(localCenter.yx, center.z);
+    vec2 localCenter = transpose(heading) * centerLocal.xy;
+    vec3 alignment = vec3(localCenter.yx, centerLocal.z);
     vec3 weights = alignment * alignment;
     float minWeight = 0.0025 * (weights.x + weights.y + weights.z);
     weights = max(weights - minWeight, vec3(0.0));
@@ -59,9 +66,11 @@ void main() {
     vec3 v = plane == 2 ? vec3(heading[1], 0.0) : vec3(0.0, 0.0, 1.0);
     float halfU = plane == 1 ? halfDepth : halfSize.x;
     float halfV = plane == 2 ? halfDepth : halfSize.y;
-    position = center + u * (cloudLocal.x * halfU) + v * (cloudLocal.y * halfV);
+    const vec3 worldU = cloudAxisX * u.x + cloudAxisY * u.y + cloudAxisZ * u.z;
+    const vec3 worldV = cloudAxisX * v.x + cloudAxisY * v.y + cloudAxisZ * v.z;
+    position = center + worldU * (cloudLocal.x * halfU) + worldV * (cloudLocal.y * halfV);
     gl_Position = global.viewProj * vec4(position, 1.0);
 
     cloudTint = vec4(tintAndOpacity.rgb, tintAndOpacity.a * weight / (weights.x + weights.y + weights.z));
-    shapeAndLight = vec4(phase, dot(u, sun), dot(v, sun));
+    shapeAndLight = vec4(phase, dot(u, sunLocal), dot(v, sunLocal));
 }

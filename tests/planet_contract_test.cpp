@@ -6,6 +6,7 @@
 #include <crescendo/VirtualFileSystem.hpp>
 #include "IO/PlanetSceneSerializer.hpp"
 #include "IO/SceneSerializer.hpp"
+#include "modules/atmosphere/AtmosphericClouds.hpp"
 #include "modules/voxel/VoxelPlanetComponent.hpp"
 #include "modules/voxel/VoxelGenerator.hpp"
 #include "scene/components/MeshRendererComponent.hpp"
@@ -138,6 +139,39 @@ void CheckReferenceFramePrecision() {
             "planet center should not have a valid surface frame");
 }
 
+void CheckCloudFrame() {
+    const PlanetReferenceFrame frame = PlanetReferenceFrame::FromEntity(
+        {18000.0, 18000.0, 0.0}, {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f});
+    const glm::dvec3 localSurface = glm::normalize(glm::dvec3(-1.0, -1.0, 0.0)) * 25000.0;
+    const glm::dvec3 camera = frame.ToWorld(localSurface);
+    AtmosphericCloudFrame cloud;
+    Require(MakePlanetCloudFrame(frame, camera, 25000.0, cloud),
+            "planet cloud frame was not created");
+    Require(cloud.planet && glm::length(cloud.up - frame.WorldUpAt(camera)) < 1e-6,
+            "planet cloud up did not follow the surface normal");
+    Require(std::abs(glm::dot(cloud.up, cloud.tangent)) < 1e-6 &&
+            std::abs(glm::dot(cloud.up, cloud.bitangent)) < 1e-6 &&
+            std::abs(glm::dot(cloud.tangent, cloud.bitangent)) < 1e-6,
+            "planet cloud frame axes are not orthonormal");
+    Require(std::abs(cloud.cameraChart.z -
+                    (glm::length(camera - frame.origin) - 25000.0)) < 1e-3,
+            "planet cloud altitude was not measured above the base sphere");
+
+    const PlanetReferenceFrame rotated = PlanetReferenceFrame::FromEntity(
+        {18000.0, 18000.0, 0.0}, {25.0f, 40.0f, 70.0f}, {1.0f, 1.0f, 1.0f});
+    const glm::dvec3 rotatedCamera = rotated.ToWorld(localSurface);
+    Require(MakePlanetCloudFrame(rotated, rotatedCamera, 25000.0, cloud) &&
+            glm::dot(cloud.up, glm::dvec3(0.0, 0.0, 1.0)) < 0.95,
+            "planet cloud frame did not follow the rotated planet");
+
+    const AtmosphericCloudFrame planar = MakePlanarCloudFrame({1.0, 2.0, 3.0});
+    Require(!planar.planet && planar.cameraChart == glm::dvec3(1.0, 2.0, 3.0) &&
+            planar.up == glm::dvec3(0.0, 0.0, 1.0) &&
+            planar.tangent == glm::dvec3(1.0, 0.0, 0.0) &&
+            planar.bitangent == glm::dvec3(0.0, 1.0, 0.0),
+            "planar cloud frame changed the default world axes");
+}
+
 void CheckCameraDoublePosition() {
     Camera camera;
     const glm::dvec3 large(6371000.125, -1234567.75, 987654.5);
@@ -255,6 +289,7 @@ void CheckSerializationRoundTrip() {
     planet->appearance.roughness = 0.88f;
     scene.environment.enableStarMap = true;
     scene.environment.starMapIntensity = 2.25f;
+    scene.environment.primaryPlanetId = expectedId;
     scene.RefreshCaches();
     Require(scene.planets.size() == 1, "planet cache was not populated before serialization");
 
@@ -360,6 +395,8 @@ void CheckSerializationRoundTrip() {
     Require(reloaded.environment.enableStarMap &&
             std::abs(reloaded.environment.starMapIntensity - 2.25f) < 1e-6f,
             "procedural star map settings did not round-trip");
+    Require(reloaded.environment.primaryPlanetId == expectedId,
+            "primary planet selection did not round-trip");
     CBaseEntity* loaded = reloaded.planets.front();
     auto* loadedPlanet = loaded->GetComponent<Voxel::VoxelPlanetComponent>();
     Require(loadedPlanet != nullptr, "deserialized entity has no planet component");
@@ -586,6 +623,7 @@ int main() {
     try {
         CheckDefinitionValidation();
         CheckReferenceFramePrecision();
+        CheckCloudFrame();
         CheckCameraDoublePosition();
         CheckSceneCacheLifecycle();
         CheckSerializationRoundTrip();

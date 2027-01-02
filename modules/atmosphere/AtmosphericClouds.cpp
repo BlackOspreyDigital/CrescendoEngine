@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include <crescendo/Planet.hpp>
 #include "scene/Scene.hpp"
 
 namespace Crescendo {
@@ -96,8 +97,66 @@ namespace Crescendo {
         }
     }
 
+    AtmosphericCloudFrame MakePlanarCloudFrame(const glm::dvec3& cameraWorld) {
+        AtmosphericCloudFrame frame;
+        frame.cameraChart = cameraWorld;
+        return frame;
+    }
+
+    bool MakePlanetCloudFrame(const PlanetReferenceFrame& frame, const glm::dvec3& cameraWorld,
+                              double baseRadius, AtmosphericCloudFrame& out) {
+        const glm::dvec3 local = frame.ToLocal(cameraWorld);
+        const double localRadius = glm::length(local);
+        const double scale = std::max({std::abs(frame.scale.x), std::abs(frame.scale.y), std::abs(frame.scale.z)});
+        if (!std::isfinite(localRadius) || localRadius <= 1e-9 || !std::isfinite(scale) || scale <= 1e-9) {
+            out = MakePlanarCloudFrame(cameraWorld);
+            return false;
+        }
+
+        const glm::dvec3 radial = local / localRadius;
+        glm::dvec3 axis(0.0, 1.0, 0.0);
+        if (std::abs(glm::dot(radial, axis)) > 0.95) {
+            axis = std::abs(radial.x) < std::abs(radial.z) ? glm::dvec3(1.0, 0.0, 0.0) : glm::dvec3(0.0, 0.0, 1.0);
+        }
+        glm::dvec3 eS = std::abs(axis.y) > 0.5 ? glm::dvec3(1.0, 0.0, 0.0) : glm::dvec3(0.0, 1.0, 0.0);
+        eS = glm::normalize(eS - axis * glm::dot(eS, axis));
+        const glm::dvec3 eT = glm::normalize(glm::cross(axis, eS));
+        const double lon = std::atan2(glm::dot(local, eS), glm::dot(local, eT));
+        const double lat = std::asin(std::clamp(glm::dot(local, axis) / localRadius, -1.0, 1.0));
+        const double baseWorldRadius = std::max(0.0, baseRadius) * scale;
+        const double chartRadius = std::max(baseWorldRadius > 0.0 ? baseWorldRadius : localRadius * scale, 1.0);
+
+        glm::dvec3 up = frame.WorldUpAt(cameraWorld);
+        if (!std::isfinite(glm::length(up)) || glm::length(up) <= 1e-9)
+            up = glm::normalize(frame.orientation * radial);
+        up = glm::normalize(up);
+        const glm::dvec3 lonTangentLocal = glm::normalize(std::cos(lon) * eS - std::sin(lon) * eT);
+        glm::dvec3 tangent = frame.orientation * (frame.scale * lonTangentLocal);
+        tangent -= up * glm::dot(tangent, up);
+        if (!std::isfinite(glm::length(tangent)) || glm::length(tangent) <= 1e-9) {
+            out = MakePlanarCloudFrame(cameraWorld);
+            return false;
+        }
+        tangent = glm::normalize(tangent);
+        glm::dvec3 bitangent = glm::cross(up, tangent);
+        if (!std::isfinite(glm::length(bitangent)) || glm::length(bitangent) <= 1e-9) {
+            out = MakePlanarCloudFrame(cameraWorld);
+            return false;
+        }
+        bitangent = glm::normalize(bitangent);
+
+        out.planet = true;
+        out.up = up;
+        out.tangent = tangent;
+        out.bitangent = bitangent;
+        out.cameraChart = glm::dvec3(lon * chartRadius, -lat * chartRadius,
+            glm::length(cameraWorld - frame.origin) - baseWorldRadius);
+        return true;
+    }
+
     std::uint32_t AtmosphericCloudField::Update(bool enabled, SkyCloudType type, float speed, const SkyCloudControls& controls,
-                                                double elapsedSeconds, const glm::dvec3& camera, const glm::vec3& direction,
+                                                double elapsedSeconds, const AtmosphericCloudFrame& frame,
+                                                const glm::vec3& direction,
                                                 const std::array<glm::vec4, 6>& planes) {
         m_lightingCount = 0;
         m_lightingMask = 0;
@@ -118,8 +177,9 @@ namespace Crescendo {
             return 0;
 
         // Address cells in the moving field's coordinate system, then form sprite positions
-        // relative to the camera before narrowing to float for the renderer.
-        const glm::dvec2 windSpace = glm::dvec2(camera) - m_windMeters;
+        // relative to the camera before narrowing to float for the renderer. Chart z is
+        // the camera altitude above the cloud reference plane (planet sea level or world z).
+        const glm::dvec2 windSpace = glm::dvec2(frame.cameraChart) - m_windMeters;
         const auto cellX = static_cast<std::int64_t>(std::floor(windSpace.x / cellMeters));
         const auto cellY = static_cast<std::int64_t>(std::floor(windSpace.y / cellMeters));
         const double withinX = windSpace.x - static_cast<double>(cellX) * cellMeters;
@@ -147,7 +207,8 @@ namespace Crescendo {
                 const glm::vec3 clusterCenter{
                     cellCenter.x + 80.0f * RandomSigned(rng),
                     cellCenter.y + 80.0f * RandomSigned(rng),
-                    static_cast<float>(style.altitude + style.altitudeJitter * RandomSigned(rng) + controls.heightOffset - camera.z),
+                    static_cast<float>(style.altitude + style.altitudeJitter * RandomSigned(rng) +
+                        controls.heightOffset - frame.cameraChart.z),
                 };
                 const float scale = (0.84f + 0.33f * RandomUnit(rng)) * controls.size;
                 const glm::vec3 spread = style.spread * glm::vec3(RandomUnit(rng) < 0.5f ? -scale : scale, scale, scale);
@@ -173,11 +234,17 @@ namespace Crescendo {
                     // Include the deeper horizontal card of a bank; a sheet already stores both XY extents.
                     const float extent = sheet ? halfSize.y : std::max(halfSize.y, glm::mix(halfSize.x, halfSize.y, 0.25f));
                     const float radius = glm::length(glm::vec2(halfSize.x, extent));
-                    const float depth = glm::dot(center, direction);
-                    if (depth < -radius || OutsideFrustum(center, radius, planes))
+                    const glm::dvec3 worldCenterD =
+                        frame.tangent * static_cast<double>(center.x) +
+                        frame.bitangent * static_cast<double>(center.y) +
+                        frame.up * static_cast<double>(center.z);
+                    const glm::vec3 worldCenter{static_cast<float>(worldCenterD.x),
+                        static_cast<float>(worldCenterD.y), static_cast<float>(worldCenterD.z)};
+                    const float depth = glm::dot(worldCenter, direction);
+                    if (depth < -radius || OutsideFrustum(worldCenter, radius, planes))
                         continue;
 
-                    const float nearFade = glm::smoothstep(32.0f * 32.0f, 120.0f * 120.0f, glm::dot(center, center));
+                    const float nearFade = glm::smoothstep(32.0f * 32.0f, 120.0f * 120.0f, glm::dot(worldCenter, worldCenter));
                     if (nearFade == 0.0f)
                         continue;
 

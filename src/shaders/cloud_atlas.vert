@@ -23,6 +23,8 @@ void main() {
     vec2 position = centerAndRoll.xy + rotation * (cloudLocal * vec2(halfSizeSeedDepth.x, halfDepth));
     gl_Position = vec4(cloudAtlasUV(cloudTileUV(position), atlasTile) * 2.0 - 1.0, 0.0, 1.0);
 
+    const vec3 sunLocal = vec3(dot(-global.sunDirection.xyz, global.cloudTangent.xyz),
+        dot(-global.sunDirection.xyz, global.cloudBitangent.xyz), dot(-global.sunDirection.xyz, global.cloudUp.xyz));
     cloudTint = vec4(tintAndOpacity.rgb, abs(tintAndOpacity.a));
-    shapeAndLight = vec4(phase, transpose(rotation) * -global.sunDirection.xy);
+    shapeAndLight = vec4(phase, transpose(rotation) * sunLocal.xy);
 }

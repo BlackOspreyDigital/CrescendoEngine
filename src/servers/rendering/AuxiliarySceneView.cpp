@@ -512,7 +512,12 @@ namespace Crescendo {
         globals.fogOfWarParams = source.fogOfWarParams;
         // Fog-clear sources already store absolute world positions.
         std::copy_n(source.fogClearSources, int(source.fogOfWarParams.x), globals.fogClearSources);
+        globals.cloudAtlas = source.cloudAtlas;
+        globals.cloudAtmosphere = source.cloudAtmosphere;
         globals.cloudDeck = source.cloudDeck;
+        globals.cloudUp = source.cloudUp;
+        globals.cloudTangent = source.cloudTangent;
+        globals.cloudBitangent = source.cloudBitangent;
         const glm::dvec3 cameraDelta = sourceCameraPosition - request.position;
         const auto relative = [&](glm::vec4 position) {
             return glm::vec4(glm::vec3(glm::dvec3(position) + cameraDelta), position.w);

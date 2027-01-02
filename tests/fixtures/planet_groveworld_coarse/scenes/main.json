@@ -24,6 +24,9 @@
     "TimeOfDay": {
       "Enabled": false,
       "Hours": 12.0
+    },
+    "PrimaryPlanet": {
+      "Id": 1001
     }
   },
   "Entities": [

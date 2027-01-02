@@ -6209,15 +6209,26 @@ namespace Crescendo {
         }
 
         const PlanetFrameInfo* primaryPlanet = nullptr;
-        double primaryPlanetDistanceSq = std::numeric_limits<double>::infinity();
-        for (const auto& [id, info] : planetFrames) {
-            (void)id;
-            const glm::dvec3 offset = info.frame.origin - cameraWorldPos;
-            const double distanceSq = glm::dot(offset, offset);
-            if (distanceSq < primaryPlanetDistanceSq) {
-                primaryPlanetDistanceSq = distanceSq;
-                primaryPlanet = &info;
+        if (scene->environment.primaryPlanetId != InvalidPlanetId) {
+            const auto explicitPlanet = planetFrames.find(scene->environment.primaryPlanetId);
+            if (explicitPlanet != planetFrames.end()) primaryPlanet = &explicitPlanet->second;
+        }
+        if (!primaryPlanet) {
+            double primaryPlanetDistanceSq = std::numeric_limits<double>::infinity();
+            for (const auto& [id, info] : planetFrames) {
+                (void)id;
+                const glm::dvec3 offset = info.frame.origin - cameraWorldPos;
+                const double distanceSq = glm::dot(offset, offset);
+                if (distanceSq < primaryPlanetDistanceSq) {
+                    primaryPlanetDistanceSq = distanceSq;
+                    primaryPlanet = &info;
+                }
             }
+        }
+        AtmosphericCloudFrame cloudFrame = MakePlanarCloudFrame(cameraWorldPos);
+        if (primaryPlanet && MakePlanetCloudFrame(primaryPlanet->frame, cameraWorldPos,
+                primaryPlanet->baseRadius, cloudFrame)) {
+            // cloudFrame.planet is set by MakePlanetCloudFrame.
         }
 
         glm::vec3 zenith = scene->environment.skyColor;
@@ -6455,11 +6466,14 @@ namespace Crescendo {
             vkCmdDrawIndexed(commandBuffers[currentFrame], batch.indexCount, 1, batch.indexFirst, 0, 0);
         };
 
+        globalData.cloudUp = glm::vec4(glm::vec3(cloudFrame.up), cloudFrame.planet ? 1.0f : 0.0f);
+        globalData.cloudTangent = glm::vec4(glm::vec3(cloudFrame.tangent), 0.0f);
+        globalData.cloudBitangent = glm::vec4(glm::vec3(cloudFrame.bitangent), 0.0f);
         const uint32_t cloudCount = cloudField.Update(proceduralClouds, environment.skyCloudType,
-            environment.skyCloudSpeed, cloudControls, elapsedSec, cameraWorldPos, camera.Front, frustumPlanes);
+            environment.skyCloudSpeed, cloudControls, elapsedSec, cloudFrame, camera.Front, frustumPlanes);
         const uint32_t layerMask = cloudField.LightingMask();
         const auto& heights = AtmosphericCloudField::lightingLayerHeights;
-        const double cloudHeightOrigin = cameraWorldPos.z - cloudControls.heightOffset;
+        const double cloudHeightOrigin = cloudFrame.cameraChart.z - cloudControls.heightOffset;
         globalData.cloudAtlas = glm::vec4(
             float(heights[0] - cloudHeightOrigin), float(heights[1] - cloudHeightOrigin), float(heights[2] - cloudHeightOrigin),
             static_cast<float>(layerMask));
@@ -6517,9 +6531,10 @@ namespace Crescendo {
 
         // The atlas projects the cloud field in XY. Camera rotation and altitude
         // affect the view and ray origin, not the stored coverage or radiance.
-        const CloudAtlasKey atlasKey{glm::dvec2(cameraWorldPos), wind, environment.skyCloudType,
+        const CloudAtlasKey atlasKey{glm::dvec2(cloudFrame.cameraChart), wind, environment.skyCloudType,
             {cloudControls.coverage, cloudControls.opacity, cloudControls.size},
-            globalData.sunDirection, glm::vec3(globalData.sunColor), {twilight, daylight}};
+            globalData.sunDirection, glm::vec3(globalData.sunColor), {twilight, daylight},
+            glm::vec3(cloudFrame.up), glm::vec3(cloudFrame.tangent), glm::vec3(cloudFrame.bitangent)};
         const bool refreshAtlas = layerMask != 0 && (!cachedCloudAtlas || !(*cachedCloudAtlas == atlasKey));
         const uint32_t lightingCount = refreshAtlas ? cloudField.LightingCount() : 0;
         if (cloudCount > 0 || lightingCount > 0) {

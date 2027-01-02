@@ -11,9 +11,25 @@ namespace Crescendo {
 
     enum class SkyCloudType;
     struct SkyCloudControls;
+    struct PlanetReferenceFrame;
+
+    // Camera-relative cloud-space frame. Chart x/y are anchored in the local
+    // tangent plane and z is altitude above the reference plane; for planets
+    // the tangent basis follows the spherical chart around the planet axis.
+    struct AtmosphericCloudFrame {
+        glm::dvec3 cameraChart{0.0};
+        glm::dvec3 up{0.0, 0.0, 1.0};
+        glm::dvec3 tangent{1.0, 0.0, 0.0};
+        glm::dvec3 bitangent{0.0, 1.0, 0.0};
+        bool planet = false;
+    };
+
+    AtmosphericCloudFrame MakePlanarCloudFrame(const glm::dvec3& cameraWorld);
+    bool MakePlanetCloudFrame(const PlanetReferenceFrame& frame, const glm::dvec3& cameraWorld,
+                              double baseRadius, AtmosphericCloudFrame& out);
 
     struct alignas(16) AtmosphericCloudSprite {
-        glm::vec4 centerAndRoll;     // Camera-relative center (m), roll (rad).
+        glm::vec4 centerAndRoll;     // Cloud-frame center (m), roll (rad).
         glm::vec4 halfSizeSeedDepth; // Cloud card half extent (m), seed [0, 1), view depth (m) or lighting layer index.
         glm::vec4 tintAndOpacity;    // Linear daylight RGB, signed opacity (negative for a cirrus sheet).
     };
@@ -30,7 +46,7 @@ namespace Crescendo {
         // Unit frustum normals face inward in camera-relative space; direction is unit camera forward.
         // Call while disabled too, to pause and resume wind without accumulating a hidden interval.
         std::uint32_t Update(bool enabled, SkyCloudType type, float speed, const SkyCloudControls& controls, double elapsedSeconds,
-                             const glm::dvec3& camera, const glm::vec3& direction,
+                             const AtmosphericCloudFrame& frame, const glm::vec3& direction,
                              const std::array<glm::vec4, 6>& planes);
         const AtmosphericCloudSprite* Data() const { return m_sprites.data(); }
         const AtmosphericCloudSprite* LightingData() const { return m_lightingSprites.data(); }

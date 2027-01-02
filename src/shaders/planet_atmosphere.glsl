@@ -54,6 +54,8 @@ bool planetAtmosphereActive() {
 }
 
 vec3 planetAtmosphereUp() {
+    if (global.cloudUp.w > 0.5 && dot(global.cloudUp.xyz, global.cloudUp.xyz) > 0.25)
+        return normalize(global.cloudUp.xyz);
     const int planetCount = int(global.skyStarMap.z + 0.5);
     if (planetCount > 0) {
         vec3 toOrigin = -global.planetAtmosphereCenter[0].xyz;
