@@ -8,6 +8,7 @@ struct GroveGPUInstance {
     mat4 model;
     vec4 tint;
     vec4 wind;
+    vec4 planet; // xyz camera-relative center, w = base radius
 };
 
 struct GroveResidentInstance {
@@ -15,6 +16,7 @@ struct GroveResidentInstance {
     vec4 tint;
     vec4 wind;
     vec4 anchorHigh;
+    vec4 planet; // xyz planet center relative anchorHigh, w = base radius
 };
 
 struct GroveResidentSelection {
@@ -275,6 +277,7 @@ void main() {
         instance.model[3].xyz = center;
         instance.tint = vec4(source.tint.rgb, fade);
         instance.wind = source.wind;
+        instance.planet = vec4(source.planet.xyz + cameraRelativeAnchor, source.planet.w);
         const uint destination = atomicAdd(commands[pc.commandIndex * 5u + 1u], 1u);
         if (destination < pc.inputCount) {
             const uint slot = atomicAdd(hiZCounter[1], 1u);
@@ -294,6 +297,7 @@ void main() {
         instance.model[3].xyz = source.model[3].xyz + cameraRelativeAnchor;
         instance.tint = vec4(source.tint.rgb, selection.fade);
         instance.wind = source.wind;
+        instance.planet = vec4(source.planet.xyz + cameraRelativeAnchor, source.planet.w);
     } else {
         instance = pc.inputKind == 0u
             ? colorInput[pc.inputOffset + index]

@@ -98,7 +98,7 @@ void main() {
             skyColor += vec3(1.0, 0.95, 0.8) * (sunDisc + sunHalo) * global.sunDirection.w;
         }
         if (push.atmosphere.y >= 4.0)
-            skyColor = overcastSheet(skyColor, viewDir, sunDot, push.atmosphere, global.cloudDeck);
+            skyColor = overcastSheet(skyColor, viewDir, sunDot, push.atmosphere, global.cloudDeck, planetUp);
     }
 
     skyColor = applyPlanetAtmospheres(skyColor, vec3(0.0), viewDir);

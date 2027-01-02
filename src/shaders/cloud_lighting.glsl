@@ -32,10 +32,10 @@ vec4 traceCloudAtlas(vec3 position, vec3 ray, float spread) {
     return result;
 }
 
-vec3 cloudReflection(vec3 sky, vec3 position, vec3 ray, float roughness, float sunFacing) {
+vec3 cloudReflection(vec3 sky, vec3 position, vec3 ray, float roughness, float sunFacing, vec3 up) {
     if (global.cloudAtmosphere.y < 0.0) return sky;
     if (global.cloudAtmosphere.y >= 4.0)
-        sky = overcastSheet(sky, ray, sunFacing, global.cloudAtmosphere, global.cloudDeck);
+        sky = overcastSheet(sky, ray, sunFacing, global.cloudAtmosphere, global.cloudDeck, up);
     float spread = 0.55 * roughness * roughness;
     vec4 cloud = traceCloudAtlas(position, ray, spread);
     return cloud.rgb + (1.0 - cloud.a) * sky;

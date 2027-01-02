@@ -624,7 +624,8 @@ namespace Crescendo {
         return true;
     }
 
-    void RenderingServer::calculateCascades(Camera& camera, float aspectRatio, GlobalUniforms& globalData) {
+    void RenderingServer::calculateCascades(Camera& camera, float aspectRatio, GlobalUniforms& globalData,
+        const glm::vec3& lightViewUp) {
         
 
         // 1. Read the exact distances from our TOML Config
@@ -646,7 +647,8 @@ namespace Crescendo {
         // Pass splits to GPU (for shader selection)
         globalData.cascadeSplits = glm::vec4(cascadeLevels[1], cascadeLevels[2], cascadeLevels[3], cascadeLevels[4]);
 
-        const glm::vec3 lightDir(globalData.sunDirection);
+        const glm::vec3 lightDir = glm::length(glm::vec3(globalData.sunDirection)) > 1e-6f
+            ? glm::normalize(glm::vec3(globalData.sunDirection)) : glm::vec3(0.0f, 0.0f, -1.0f);
 
         for (uint32_t i = 0; i < 4; i++) {
             float nearPlane = cascadeLevels[i];
@@ -672,10 +674,13 @@ namespace Crescendo {
             }
             center /= frustumCorners.size();
 
-            // 1. Provide a safe "Up" vector to prevent gimbal lock
-            glm::vec3 up = glm::vec3(0.0f, 0.0f, 1.0f);
-            if (std::abs(lightDir.z) > 0.999f) {
-                up = glm::vec3(0.0f, 1.0f, 0.0f); 
+            // 1. Orient the shadow frustum around the local planet up when available.
+            glm::vec3 up = lightViewUp;
+            const float upLength = glm::length(up);
+            up = upLength > 1e-6f ? up / upLength : glm::vec3(0.0f, 0.0f, 1.0f);
+            if (std::abs(glm::dot(lightDir, up)) > 0.999f) {
+                up = glm::vec3(0.0f, 1.0f, 0.0f);
+                if (std::abs(glm::dot(lightDir, up)) > 0.999f) up = glm::vec3(1.0f, 0.0f, 0.0f);
             }
 
             // 2. Position the camera ON THE SUNLIT SIDE looking towards the center
@@ -3213,14 +3218,15 @@ namespace Crescendo {
         return {1, sizeof(GroveGPUInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
     }
 
-    std::array<VkVertexInputAttributeDescription, 6> RenderingServer::groveInstanceAttributes() {
+    std::array<VkVertexInputAttributeDescription, 7> RenderingServer::groveInstanceAttributes() {
         return {{
             {8, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, model) + 0},
             {9, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, model) + 16},
             {10, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, model) + 32},
             {11, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, model) + 48},
             {12, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, tint)},
-            {13, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, wind)}
+            {13, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, wind)},
+            {16, 1, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveGPUInstance, planet)}
         }};
     }
 
@@ -3248,7 +3254,7 @@ namespace Crescendo {
 
         const auto vertexAttributes = Vertex::getAttributeDescriptions();
         const auto instanceAttributes = groveInstanceAttributes();
-        std::array<VkVertexInputAttributeDescription, 16> attributes{};
+        std::array<VkVertexInputAttributeDescription, 17> attributes{};
         std::copy(vertexAttributes.begin(), vertexAttributes.end(), attributes.begin());
         std::copy(instanceAttributes.begin(), instanceAttributes.end(),
             attributes.begin() + static_cast<std::ptrdiff_t>(vertexAttributes.size()));
@@ -3353,14 +3359,15 @@ namespace Crescendo {
                 fragShaderModule, "main", nullptr}
         };
         const VkVertexInputBindingDescription binding{0, sizeof(GroveImpostorGPUInstance), VK_VERTEX_INPUT_RATE_INSTANCE};
-        std::array<VkVertexInputAttributeDescription, 7> attributes{{
+        std::array<VkVertexInputAttributeDescription, 8> attributes{{
             {0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, model) + 0},
             {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, model) + 16},
             {2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, model) + 32},
             {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, model) + 48},
             {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, atlas)},
             {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, frame)},
-            {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, tint)}
+            {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, tint)},
+            {7, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(GroveImpostorGPUInstance, planet)}
         }};
         VkPipelineVertexInputStateCreateInfo vertexInputInfo{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         vertexInputInfo.vertexBindingDescriptionCount = 1;
@@ -3531,7 +3538,7 @@ namespace Crescendo {
 
         const auto vertexAttributes = Vertex::getAttributeDescriptions();
         const auto instanceAttributes = groveInstanceAttributes();
-        std::array<VkVertexInputAttributeDescription, 16> attributes{};
+        std::array<VkVertexInputAttributeDescription, 17> attributes{};
         std::copy(vertexAttributes.begin(), vertexAttributes.end(), attributes.begin());
         std::copy(instanceAttributes.begin(), instanceAttributes.end(),
             attributes.begin() + static_cast<std::ptrdiff_t>(vertexAttributes.size()));
@@ -6201,6 +6208,18 @@ namespace Crescendo {
             }
         }
 
+        const PlanetFrameInfo* primaryPlanet = nullptr;
+        double primaryPlanetDistanceSq = std::numeric_limits<double>::infinity();
+        for (const auto& [id, info] : planetFrames) {
+            (void)id;
+            const glm::dvec3 offset = info.frame.origin - cameraWorldPos;
+            const double distanceSq = glm::dot(offset, offset);
+            if (distanceSq < primaryPlanetDistanceSq) {
+                primaryPlanetDistanceSq = distanceSq;
+                primaryPlanet = &info;
+            }
+        }
+
         glm::vec3 zenith = scene->environment.skyColor;
         glm::vec3 horizon = scene->environment.groundColor;
         glm::vec4 fog = scene->environment.fogColor;
@@ -6209,10 +6228,16 @@ namespace Crescendo {
         if (scene->environment.skyType == SkyType::Procedural && scene->environment.enableTimeOfDay) {
             const float hourAngle = glm::radians((scene->environment.timeOfDayHours - 12.0f) * 15.0f);
             const float noonAxis = std::cos(hourAngle);
-            // The sun sets toward -Y. The noon axis is tilted so it clears the zenith.
-            const glm::vec3 toSun(0.436f * noonAxis, -std::sin(hourAngle), 0.9f * noonAxis);
-            sunDirection = -glm::normalize(toSun);
-            const float elevation = -sunDirection.z;
+            // The sun sets toward local -Y. The noon axis is tilted so it clears the local zenith.
+            const glm::vec3 toSunLocal(0.436f * noonAxis, -std::sin(hourAngle), 0.9f * noonAxis);
+            const glm::vec3 normalizedToSunLocal = glm::normalize(toSunLocal);
+            glm::vec3 toSun = normalizedToSunLocal;
+            if (primaryPlanet) {
+                const glm::dquat orientation = glm::normalize(primaryPlanet->frame.orientation);
+                toSun = glm::normalize(glm::mat3_cast(orientation) * normalizedToSunLocal);
+            }
+            sunDirection = -toSun;
+            const float elevation = normalizedToSunLocal.z;
             daylight = glm::smoothstep(-0.19f, 0.18f, elevation);
             twilight = 1.0f - glm::smoothstep(0.02f, 0.43f, std::abs(elevation));
             sunColor = glm::mix(sunColor, glm::vec3(1.0f, 0.43f, 0.17f), twilight);
@@ -6294,7 +6319,9 @@ namespace Crescendo {
             globalData.fogClearSources[i] = glm::vec4(source.position, source.radius);
         }
 
-        calculateCascades(camera, aspectRatio, globalData);
+        glm::vec3 shadowUp(0.0f, 0.0f, 1.0f);
+        if (primaryPlanet) shadowUp = glm::vec3(primaryPlanet->frame.WorldUpAt(cameraWorldPos));
+        calculateCascades(camera, aspectRatio, globalData, shadowUp);
 
         // Camera-relative frustum shared by foliage, clouds and planet chunks (reversed Z).
         const bool hasFoliage = !scene->foliageBatches.empty() && !frameResources.foliageStorageBuffersMapped.empty();
@@ -6806,6 +6833,22 @@ namespace Crescendo {
                     ++groveStats.materialCount;
                 }
 
+                const auto placementPlanet = [&](const Grove::Placement& placement) {
+                    GroveResidentPlanetInfo planet;
+                    if (placement.planetId != 0) {
+                        const auto planetIt = planetFrames.find(placement.planetId);
+                        if (planetIt != planetFrames.end() && planetIt->second.baseRadius > 0.0f) {
+                            planet.center = planetIt->second.frame.origin;
+                            planet.radius = planetIt->second.baseRadius;
+                        }
+                    }
+                    return planet;
+                };
+                const auto planetPayload = [&](const Grove::Placement& placement) {
+                    const GroveResidentPlanetInfo planet = placementPlanet(placement);
+                    if (planet.radius <= 0.0f) return glm::vec4(0.0f);
+                    return glm::vec4(glm::vec3(planet.center - cameraWorldPos), planet.radius);
+                };
                 uint32_t visibleCursor = 0;
                 uint32_t shadowCursor = 0;
                 uint32_t visibleSelectionCursor = 0;
@@ -6975,7 +7018,8 @@ namespace Crescendo {
                         for (size_t i = 0; i < valid.size(); ++i) {
                             const auto* upload = valid[i];
                             if (!groveResident.Acquire(currentFrame, upload->placement, placements[upload->placement],
-                                                       upload->stiffness, slots[i])) {
+                                                       upload->stiffness, slots[i],
+                                                       placementPlanet(placements[upload->placement]))) {
                                 allResident = false;
                                 break;
                             }
@@ -7015,7 +7059,8 @@ namespace Crescendo {
                         glm::vec4 tint = placement.tint;
                         tint.a = upload->fade;
                         legacyTarget[legacyCursor++] = {glm::mat4(local), tint,
-                            glm::vec4(placementPhase(placement), upload->stiffness, 0.0f, 0.0f)};
+                            glm::vec4(placementPhase(placement), upload->stiffness, 0.0f, 0.0f),
+                            planetPayload(placement)};
                     }
                     outCount = static_cast<uint32_t>(valid.size());
                     outputCursor += outCount;
@@ -7072,7 +7117,8 @@ namespace Crescendo {
                             glm::vec4(static_cast<float>(metadata.columns), static_cast<float>(metadata.rows),
                                       static_cast<float>(metadata.azimuthCount), 0.0f),
                             glm::vec4(metadata.frameCenter, metadata.frameSize),
-                            placement.tint};
+                            placement.tint,
+                            planetPayload(placement)};
                     }
                     const uint32_t count = impostorCursor - first;
                     if (count > 0) {

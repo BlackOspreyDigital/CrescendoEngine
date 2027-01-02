@@ -340,7 +340,8 @@ void GroveResidentStorage::RetirePlacement(uint32_t placementIndex, const std::s
     if (found != keyToSlot_.end()) RetireSlot(found->second);
 }
 
-uint64_t GroveResidentStorage::SignatureOf(const Grove::Placement& placement, float windStiffness) {
+uint64_t GroveResidentStorage::SignatureOf(const Grove::Placement& placement, float windStiffness,
+                                           const GroveResidentPlanetInfo& planet) {
     uint64_t hash = 14695981039346656037ULL;
     HashBytes(hash, &placement.position, sizeof(placement.position));
     HashBytes(hash, &placement.yawDegrees, sizeof(placement.yawDegrees));
@@ -351,6 +352,8 @@ uint64_t GroveResidentStorage::SignatureOf(const Grove::Placement& placement, fl
     HashBytes(hash, &placement.planetId, sizeof(placement.planetId));
     HashBytes(hash, &placement.regionId, sizeof(placement.regionId));
     HashBytes(hash, &windStiffness, sizeof(windStiffness));
+    HashBytes(hash, &planet.center, sizeof(planet.center));
+    HashBytes(hash, &planet.radius, sizeof(planet.radius));
     HashBytes(hash, placement.species.data(), placement.species.size());
     HashBytes(hash, &placement.variant, sizeof(placement.variant));
     HashBytes(hash, placement.id.data(), placement.id.size());
@@ -366,7 +369,8 @@ float GroveResidentStorage::PlacementPhase(const Grove::Placement& placement) {
     return placement.windPhase + (static_cast<float>(hash % 10000u) / 10000.0f) * 6.28318530718f;
 }
 
-GroveResidentGPUInstance GroveResidentStorage::BuildRecord(const Grove::Placement& placement, float windStiffness) {
+GroveResidentGPUInstance GroveResidentStorage::BuildRecord(const Grove::Placement& placement, float windStiffness,
+    const GroveResidentPlanetInfo& planet) {
     const glm::dvec3 position = placement.position;
     const glm::dvec3 anchor = glm::floor(position / AnchorGridMeters) * AnchorGridMeters;
     const glm::dvec3 local = position - anchor;
@@ -379,6 +383,10 @@ GroveResidentGPUInstance GroveResidentStorage::BuildRecord(const Grove::Placemen
     record.tint = glm::vec4(placement.tint.r, placement.tint.g, placement.tint.b, 1.0f);
     record.wind = glm::vec4(PlacementPhase(placement), windStiffness, 0.0f, 0.0f);
     record.anchorHigh = glm::vec4(glm::vec3(anchor), 0.0f);
+    if (planet.radius > 0.0f) {
+        const glm::dvec3 planetRelative = planet.center - anchor;
+        record.planet = glm::vec4(glm::vec3(planetRelative), planet.radius);
+    }
     return record;
 }
 
@@ -414,13 +422,14 @@ void GroveResidentStorage::WriteMetadata(uint32_t slot, const Grove::Placement& 
 }
 
 bool GroveResidentStorage::Acquire(uint32_t frameIndex, uint32_t placementIndex, const Grove::Placement& placement,
-                                   float windStiffness, uint32_t& outSlot) {
+                                   float windStiffness, uint32_t& outSlot, const GroveResidentPlanetInfo& planet) {
     GroveResidentMetadataInput empty;
-    return Acquire(frameIndex, placementIndex, placement, windStiffness, empty, outSlot);
+    return Acquire(frameIndex, placementIndex, placement, windStiffness, empty, outSlot, planet);
 }
 
 bool GroveResidentStorage::Acquire(uint32_t frameIndex, uint32_t placementIndex, const Grove::Placement& placement,
-                                   float windStiffness, const GroveResidentMetadataInput& metadata, uint32_t& outSlot) {
+                                   float windStiffness, const GroveResidentMetadataInput& metadata, uint32_t& outSlot,
+                                   const GroveResidentPlanetInfo& planet) {
     outSlot = UINT32_MAX;
     if (!Ready() || capacity_ == 0 || frameIndex >= stagingBuffersMapped_.size() ||
         placementIndex >= placementSlots_.size()) {
@@ -431,7 +440,7 @@ bool GroveResidentStorage::Acquire(uint32_t frameIndex, uint32_t placementIndex,
         ++overflowThisFrame_;
         return false;
     }
-    const uint64_t signature = SignatureOf(placement, windStiffness);
+    const uint64_t signature = SignatureOf(placement, windStiffness, planet);
     const auto useExisting = [&](uint32_t slot) {
         if (slot >= slots_.size()) return false;
         auto& entry = slots_[slot];
@@ -474,7 +483,7 @@ bool GroveResidentStorage::Acquire(uint32_t frameIndex, uint32_t placementIndex,
     AddActiveSlot(slot);
     WriteMetadata(slot, placement, metadata);
 
-    const GroveResidentGPUInstance record = BuildRecord(placement, windStiffness);
+    const GroveResidentGPUInstance record = BuildRecord(placement, windStiffness, planet);
     auto* staging = static_cast<GroveResidentGPUInstance*>(stagingBuffersMapped_[frameIndex]);
     if (!staging) {
         if (placementSlots_[placementIndex] == slot) placementSlots_[placementIndex] = UINT32_MAX;

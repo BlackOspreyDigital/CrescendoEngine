@@ -54,7 +54,7 @@ void TestResidentSettingsValidation() {
             {"GPUResident", {
                 {"Enabled", true},
                 {"MaxResidentInstances", 1024},
-                {"MaxResidentBytes", 1024 * 112},
+                {"MaxResidentBytes", 1024 * 128},
                 {"GPUDrivenSelection", "yes"}
             }}
         }}
@@ -77,14 +77,21 @@ void TestResidentCameraPrecision() {
     placement.yawDegrees = 37.0f;
     placement.scale = 1.25f;
     placement.tint = {0.8f, 0.9f, 0.7f, 1.0f};
-    const auto record = GroveResidentStorage::BuildRecord(placement, 1.0f);
     const double expectedAnchorX = std::floor(placement.position.x / 256.0) * 256.0;
     const double expectedAnchorY = std::floor(placement.position.y / 256.0) * 256.0;
+    const double expectedAnchorZ = std::floor(placement.position.z / 256.0) * 256.0;
+    const GroveResidentPlanetInfo planetInfo{placement.position + glm::dvec3(0.0, 0.0, 100.0), 18000.0f};
+    const auto record = GroveResidentStorage::BuildRecord(placement, 1.0f, planetInfo);
     Expect(record.anchorHigh.x == static_cast<float>(expectedAnchorX) &&
            record.anchorHigh.y == static_cast<float>(expectedAnchorY) &&
            record.model[3].x == static_cast<float>(placement.position.x - expectedAnchorX) &&
            record.model[3].y == static_cast<float>(placement.position.y - expectedAnchorY),
            "resident instance anchor decomposition is not aligned/deterministic");
+    const glm::dvec3 expectedPlanetRelative = planetInfo.center -
+        glm::dvec3(expectedAnchorX, expectedAnchorY, expectedAnchorZ);
+    Expect(record.planet.w == planetInfo.radius &&
+           glm::length(glm::vec3(record.planet) - glm::vec3(expectedPlanetRelative)) < 1e-2f,
+           "resident instance did not preserve exact per-placement planet center/radius");
     const glm::dvec3 camera = placement.position + glm::dvec3(3.0, -4.0, 2.0);
     glm::vec4 high;
     glm::vec4 low;
@@ -277,7 +284,7 @@ int main() {
            "instanced vegetation culling did not select all nine visible/shadow instances");
     Expect(stats.visibleDraws == 6 && stats.shadowDraws == 24,
            "instanced vegetation did not batch the three variants into the expected draw count");
-    Expect(stats.uploadedVisibleBytes == 9 * 96, "visible instance buffer was not uploaded with the expected byte count");
+    Expect(stats.uploadedVisibleBytes == 9 * 112, "visible instance buffer was not uploaded with the expected byte count");
     Expect(stats.culling.visibleLods[0] == 9, "near instances did not select LOD0");
     Expect(stats.windEnabled, "Grove wind settings were not active in the renderer");
     Expect(stats.gpuCulling && !stats.gpuCullFallback && stats.gpuCullDispatches == 15 &&
@@ -300,7 +307,7 @@ int main() {
     // entries, and placement/capacity changes fall back safely when necessary.
     engine.scene.vegetation.settings.gpuResident.enabled = true;
     engine.scene.vegetation.settings.gpuResident.maxResidentInstances = 64;
-    engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 64ULL * 112ULL;
+    engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 64ULL * 128ULL;
     engine.scene.vegetation.settings.gpuResident.gpuDrivenSelection = true;
     engine.scene.vegetation.settings.cull.hiZOcclusion = true;
     {
@@ -312,7 +319,7 @@ int main() {
         Expect(reader.Deserialize(residentRoundTripPath.string()), "resident vegetation scene did not deserialize");
         Expect(roundTrip.vegetation.settings.gpuResident.enabled &&
                roundTrip.vegetation.settings.gpuResident.maxResidentInstances == 64 &&
-               roundTrip.vegetation.settings.gpuResident.maxResidentBytes == 64ULL * 112ULL &&
+               roundTrip.vegetation.settings.gpuResident.maxResidentBytes == 64ULL * 128ULL &&
                roundTrip.vegetation.settings.gpuResident.gpuDrivenSelection &&
                roundTrip.vegetation.settings.cull.hiZOcclusion,
                "GPU-resident settings did not round-trip through scene serialization");
@@ -324,14 +331,14 @@ int main() {
     Expect(stats.gpuResident && !stats.gpuResidentFallback,
            "GPU-resident Grove path was not active for the resident storage test");
     Expect(stats.residentInstances == 9 && stats.residentCapacity == 64 &&
-           stats.residentBytes == 64ULL * 112ULL,
+           stats.residentBytes == 64ULL * 128ULL,
            "GPU-resident storage did not allocate the expected instance records");
     Expect(stats.visibleInstances == 9 && stats.shadowInstances == 9 &&
            stats.visibleDraws == 6 && stats.shadowDraws == 24,
            "GPU-resident rendering changed visible/shadow instance or draw counts");
     Expect(stats.uploadedVisibleBytes == 0 && stats.uploadedShadowBytes == 0,
            "GPU-resident first frame unexpectedly used legacy full-instance uploads");
-    Expect(stats.uploadedResidentBytes == 9u * 112u && stats.uploadedSelectionBytes == 18u * 8u,
+    Expect(stats.uploadedResidentBytes == 9u * 128u && stats.uploadedSelectionBytes == 18u * 8u,
            "GPU-resident first frame did not upload one record per placement plus selections");
     Expect(std::isfinite(stats.lastSelectionMs) && stats.lastSelectionMs >= 0.0 &&
            std::isfinite(stats.lastPreparationMs) && stats.lastPreparationMs >= 0.0 &&
@@ -376,7 +383,7 @@ int main() {
            placementError.empty() ? "could not update resident placement" : placementError.c_str());
     engine.Render();
     stats = renderer->GetGroveStats();
-    Expect(stats.gpuResident && stats.uploadedResidentBytes == 112u && stats.uploadedVisibleBytes == 0 &&
+    Expect(stats.gpuResident && stats.uploadedResidentBytes == 128u && stats.uploadedVisibleBytes == 0 &&
            stats.residentEvictions >= 1 && stats.visibleInstances == 9,
            "modified placement did not perform a dirty resident record upload");
     engine.Render();
@@ -393,7 +400,7 @@ int main() {
     engine.Render();
     stats = renderer->GetGroveStats();
     Expect(stats.gpuResident && !stats.gpuResidentFallback &&
-           stats.uploadedResidentBytes == 112u && stats.residentEvictions >= 1 &&
+           stats.uploadedResidentBytes == 128u && stats.residentEvictions >= 1 &&
            stats.visibleInstances == 9,
            "placement variant change did not dirty-upload its resident record");
     engine.Render();
@@ -405,7 +412,7 @@ int main() {
            placementError.empty() ? "could not restore resident placement variant" : placementError.c_str());
     engine.Render();
     stats = renderer->GetGroveStats();
-    Expect(stats.gpuResident && stats.uploadedResidentBytes == 112u && stats.visibleInstances == 9,
+    Expect(stats.gpuResident && stats.uploadedResidentBytes == 128u && stats.visibleInstances == 9,
            "restored resident placement variant did not dirty-upload its record");
 
     const auto removedPlacement = engine.scene.vegetation.Placements().front();
@@ -420,13 +427,13 @@ int main() {
            placementError.empty() ? "could not restore removed placement" : placementError.c_str());
     engine.Render();
     stats = renderer->GetGroveStats();
-    Expect(stats.gpuResident && stats.visibleInstances == 9 && stats.uploadedResidentBytes == 112u,
+    Expect(stats.gpuResident && stats.visibleInstances == 9 && stats.uploadedResidentBytes == 128u,
            "streamed insertion did not dirty-upload the new resident record");
 
     // Capacity exhaustion must fall back to the legacy path for affected batches
     // without dropping geometry, while restoring the budget recovers residency.
     engine.scene.vegetation.settings.gpuResident.maxResidentInstances = 3;
-    engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 3ULL * 112ULL;
+    engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 3ULL * 128ULL;
     engine.Render();
     stats = renderer->GetGroveStats();
     Expect(stats.gpuResidentFallback && stats.residentOverflow > 0 &&
@@ -434,7 +441,7 @@ int main() {
            stats.visibleDraws == 6 && stats.uploadedVisibleBytes > 0,
            "GPU-resident capacity exhaustion did not fall back cleanly");
     engine.scene.vegetation.settings.gpuResident.maxResidentInstances = 64;
-    engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 64ULL * 112ULL;
+    engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 64ULL * 128ULL;
     engine.Render();
     stats = renderer->GetGroveStats();
     Expect(stats.gpuResident && !stats.gpuResidentFallback && stats.visibleInstances == 9 &&
@@ -480,7 +487,7 @@ int main() {
     engine.Render();
     stats = renderer->GetGroveStats();
     Expect(!stats.gpuResident && stats.gpuResidentFallback && stats.visibleInstances == 9 &&
-           stats.visibleDraws == 6 && stats.uploadedVisibleBytes == 9 * 96,
+           stats.visibleDraws == 6 && stats.uploadedVisibleBytes == 9 * 112,
            "CPU fallback path with resident storage enabled was not preserved");
     engine.scene.vegetation.settings.cull.gpuCulling = true;
     engine.Render();
@@ -562,7 +569,7 @@ int main() {
     engine.Render();
     stats = renderer->GetGroveStats();
     Expect(stats.gpuDrivenSelection && !stats.gpuDrivenFallback &&
-           stats.uploadedResidentBytes == 112u && stats.gpuDrivenCandidates == 9,
+           stats.uploadedResidentBytes == 128u && stats.gpuDrivenCandidates == 9,
            "GPU-driven placement update did not upload its resident record");
     const std::string gpuDrivenRemovedId = gpuDrivenEdit.id;
     Expect(engine.scene.vegetation.RemovePlacement(gpuDrivenRemovedId, &placementError),
@@ -950,7 +957,7 @@ int main() {
     // Removing six placements leaves the three variant-0 placements; adding 60 copies
     // fills a 64-record budget to 63 active records, leaving exactly one free slot.
     engine.scene.vegetation.settings.gpuResident.maxResidentInstances = 64;
-    engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 64ULL * 112ULL;
+    engine.scene.vegetation.settings.gpuResident.maxResidentBytes = 64ULL * 128ULL;
     std::vector<std::string> removeIds;
     for (const auto& placement : engine.scene.vegetation.Placements()) {
         if (placement.variant != 0) removeIds.push_back(placement.id);

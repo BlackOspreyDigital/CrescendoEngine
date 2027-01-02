@@ -19,6 +19,7 @@ layout(location = 11) in vec4 inInstanceModel3;
 layout(location = 12) in vec4 inInstanceTint;
 layout(location = 13) in vec4 inInstanceWind;
 layout(location = 14) in float inWindWeight;
+layout(location = 16) in vec4 inInstancePlanet;
 
 layout(location = 0) out vec3 fragColor;
 layout(location = 1) out vec2 fragTexCoord;
@@ -30,6 +31,7 @@ layout(location = 6) out flat int outEntityIndex;
 layout(location = 7) out vec2 fragTexCoord1;
 layout(location = 8) out float fragAlpha;
 layout(location = 9) out float fragFade;
+layout(location = 12) out vec4 fragPlanet;
 
 layout(push_constant) uniform Constants {
     uint entityIndex;
@@ -48,6 +50,7 @@ void main() {
     fragColor = inColor * inInstanceTint.rgb;
     fragAlpha = inAlpha;
     fragFade = inInstanceTint.a;
+    fragPlanet = inInstancePlanet;
     outEntityIndex = int(PushConsts.entityIndex);
 
     const mat3 normalMatrix = transpose(inverse(mat3(model)));

@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "scene_uniforms.glsl"
 #include "sky_atmosphere.glsl"
+#include "planet_atmosphere.glsl"
 #include "cloud_shape.glsl"
 
 layout(early_fragment_tests) in;
@@ -18,6 +19,6 @@ void main() {
     float forwardLight = pow(max(dot(viewDir, -global.sunDirection.xyz), 0.0), 6.0);
     vec3 sunlight = global.sunColor.rgb * clamp(global.sunDirection.w, 0.0, 1.0);
     vec3 tint = cloudLobeColor(lobe, cloudTint.rgb, shapeAndLight.zw, sunlight, forwardLight, push.atmosphere.zw);
-    tint = mix(tint, global.fogColor.rgb, skylineHaze(viewDir.z));
+    tint = mix(tint, global.fogColor.rgb, skylineHaze(dot(viewDir, planetAtmosphereUp())));
     outColor = vec4(tint, cloudLobeAlpha(lobe, cloudTint.a));
 }

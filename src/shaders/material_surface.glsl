@@ -37,6 +37,7 @@ layout(location = 12) in vec3 fragPlanetLocal;
 #endif
 #ifdef MATERIAL_GROVE
 layout(location = 9) in float fragFade;
+layout(location = 12) in vec4 fragPlanet;
 #include "grove_dither.glsl"
 #endif
 #ifdef MATERIAL_GROVE_IMPOSTOR
@@ -453,13 +454,14 @@ vec3 sampleProceduralEnvironment(vec3 direction, vec3 position, float roughness,
     sky = applyPlanetAtmosphereToSky(sky, position, direction, up);
     return sky;
 #else
-    sky = cloudReflection(sky, position, direction, roughness, sunDot);
+    sky = cloudReflection(sky, position, direction, roughness, sunDot, up);
     return applyPlanetAtmosphereToSky(sky, position, direction, up);
 #endif
 }
 
 vec3 samplePlanetAtmosphereAmbient(vec3 origin, vec3 normal, vec3 up) {
-    vec3 reference = abs(normal.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
+    vec3 reference = abs(dot(normal, up)) < 0.99 ? up
+        : (abs(up.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0));
     vec3 tangent = normalize(cross(reference, normal));
     vec3 bitangent = cross(normal, tangent);
     const int sampleCount = 6;
@@ -781,6 +783,18 @@ void main() {
     float planetLightingRadius = 0.0;
     bool planetLighting = false;
 #ifndef MATERIAL_STUDIO
+#ifdef MATERIAL_GROVE
+    if (fragPlanet.w > 0.0) {
+        planetLightingCenter = fragPlanet.xyz;
+        planetLightingRadius = fragPlanet.w;
+        const vec3 radial = fragPos - planetLightingCenter;
+        const float radialLength = length(radial);
+        if (radialLength > 1e-4) {
+            lightingUp = radial / radialLength;
+            planetLighting = true;
+        }
+    } else
+#endif
     if (ent.sphereBounds.w > 0.0) {
         planetLightingCenter = ent.planetCenter.xyz;
         planetLightingRadius = ent.sphereBounds.w;

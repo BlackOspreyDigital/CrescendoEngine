@@ -212,17 +212,19 @@ namespace Crescendo {
     struct GroveGPUInstance {
         glm::mat4 model{1.0f};
         glm::vec4 tint{1.0f}; // rgb tint, a = signed LOD fade weight (negative = inverted dither phase)
-        glm::vec4 wind{0.0f}; // x = instance wind phase in radians
+        glm::vec4 wind{0.0f}; // x = instance wind phase in radians, y = wind stiffness
+        glm::vec4 planet{0.0f}; // xyz = exact planet center camera-relative, w = base radius (0 = legacy)
     };
-    static_assert(sizeof(GroveGPUInstance) == 96);
+    static_assert(sizeof(GroveGPUInstance) == 112);
 
     struct GroveImpostorGPUInstance {
         glm::mat4 model{1.0f};
         glm::vec4 atlas{1.0f, 1.0f, 1.0f, 0.0f}; // columns, rows, view count
         glm::vec4 frame{0.0f};                    // local frame center xyz, frame size w
         glm::vec4 tint{1.0f};
+        glm::vec4 planet{0.0f};                   // xyz = exact planet center camera-relative, w = base radius
     };
-    static_assert(sizeof(GroveImpostorGPUInstance) == 112);
+    static_assert(sizeof(GroveImpostorGPUInstance) == 128);
 
     struct GroveCullPushConsts {
         glm::vec4 planes[6];
@@ -446,7 +448,8 @@ namespace Crescendo {
         AuxiliaryViewImage GetAuxiliaryViewImage() const override;
         AuxiliaryViewStats GetAuxiliaryViewStats() const override;
         int GetRetroRenderHeight() const override;
-        void calculateCascades(Camera& camera, float aspectRatio, GlobalUniforms& globalData);
+        void calculateCascades(Camera& camera, float aspectRatio, GlobalUniforms& globalData,
+            const glm::vec3& lightViewUp = glm::vec3(0.0f, 0.0f, 1.0f));
         void SetMSAASamples(VkSampleCountFlagBits newSamples);
         void SetVSyncEnabled(bool enabled);
         // Deterministic wind/animation clock for synchronized visual validation. Negative disables.
@@ -768,7 +771,7 @@ namespace Crescendo {
         bool createGroveShadowPipelines();
         bool createGroveCullPipeline();
         bool createGroveHiZPipeline();
-        static std::array<VkVertexInputAttributeDescription, 6> groveInstanceAttributes();
+        static std::array<VkVertexInputAttributeDescription, 7> groveInstanceAttributes();
         static VkVertexInputBindingDescription groveInstanceBinding();
         std::vector<FoliageGPUInstance> m_foliageScratchShadow;
         std::vector<FoliageGPUInstance> m_foliageScratchLOD0;

@@ -24,8 +24,14 @@ struct GroveResidentGPUInstance {
     glm::vec4 tint{1.0f};
     glm::vec4 wind{0.0f};
     glm::vec4 anchorHigh{0.0f};
+    glm::vec4 planet{0.0f}; // xyz = planet center relative anchorHigh, w = base radius
 };
-static_assert(sizeof(GroveResidentGPUInstance) == 112);
+static_assert(sizeof(GroveResidentGPUInstance) == 128);
+
+struct GroveResidentPlanetInfo {
+    glm::dvec3 center{0.0};
+    float radius = 0.0f;
+};
 
 // Per-view cull input. `fade` carries LOD crossfade weight (positive or complementary)
 // without making the persistent instance record view-dependent.
@@ -98,9 +104,10 @@ public:
     void RetirePlacement(uint32_t placementIndex, const std::string& key);
     void InvalidateAll();
     bool Acquire(uint32_t frameIndex, uint32_t placementIndex, const Grove::Placement& placement,
-                 float windStiffness, uint32_t& outSlot);
+                 float windStiffness, uint32_t& outSlot, const GroveResidentPlanetInfo& planet = {});
     bool Acquire(uint32_t frameIndex, uint32_t placementIndex, const Grove::Placement& placement,
-                 float windStiffness, const GroveResidentMetadataInput& metadata, uint32_t& outSlot);
+                 float windStiffness, const GroveResidentMetadataInput& metadata, uint32_t& outSlot,
+                 const GroveResidentPlanetInfo& planet = {});
     uint32_t StagedRecordCount() const { return stagedRecordCount_; }
     void RollbackAcquisitions(uint32_t stagedStart);
     void MarkSelectionFlush(uint32_t frameIndex, uint32_t visibleCount, uint32_t shadowCount);
@@ -132,7 +139,8 @@ public:
 
     // Shared by renderer uploads and tests so camera-relative decomposition has
     // one deterministic definition.
-    static GroveResidentGPUInstance BuildRecord(const Grove::Placement& placement, float windStiffness);
+    static GroveResidentGPUInstance BuildRecord(const Grove::Placement& placement, float windStiffness,
+        const GroveResidentPlanetInfo& planet = {});
     static void SplitCameraOrigin(const glm::dvec3& camera, glm::vec4& high, glm::vec4& low);
     static glm::vec3 ResolveCameraRelativePosition(const GroveResidentGPUInstance& record,
                                                    const glm::vec4& cameraHigh, const glm::vec4& cameraLow);
@@ -157,7 +165,8 @@ private:
         uint32_t placementIndex = 0;
     };
 
-    static uint64_t SignatureOf(const Grove::Placement& placement, float windStiffness);
+    static uint64_t SignatureOf(const Grove::Placement& placement, float windStiffness,
+        const GroveResidentPlanetInfo& planet);
     static float PlacementPhase(const Grove::Placement& placement);
 
     void SetCapacity(uint32_t capacity);

@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "material_entity.glsl"
 #include "scene_uniforms.glsl"
+#include "planet_atmosphere.glsl"
 #include "cloud_lighting.glsl"
 
 layout(location = 0) in vec3 fragColor;
@@ -118,7 +119,8 @@ void main() {
     vec3 V = normalize(fragPos);
     vec3 R = reflect(V, N); 
 
-    float skyBlend = clamp(R.z * 2.0 + 0.2, 0.0, 1.0); 
+    const vec3 planetUp = planetAtmosphereUp();
+    float skyBlend = clamp(dot(R, planetUp) * 2.0 + 0.2, 0.0, 1.0); 
     
     float ambientIntensity = global.params.x;
     vec3 reflection = mix(global.groundColor.rgb, global.skyColor.rgb, skyBlend) * ambientIntensity;
@@ -129,7 +131,8 @@ void main() {
     float sunGlow = pow(sunDot, 256.0) * global.sunDirection.w; 
     reflection += global.sunColor.rgb * sunGlow;
     if (int(global.params.y) == 1) {
-        reflection = cloudReflection(reflection, fragPos, R, clamp(roughness, 0.0, 1.0), max(dot(R, -sunDir), 0.0));
+        reflection = cloudReflection(reflection, fragPos, R, clamp(roughness, 0.0, 1.0),
+            max(dot(R, -sunDir), 0.0), planetUp);
     }
 
     // 3. Fresnel Effect

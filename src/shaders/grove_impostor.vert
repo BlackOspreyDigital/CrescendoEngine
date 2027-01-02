@@ -11,6 +11,7 @@ layout(location = 3) in vec4 inInstanceModel3;
 layout(location = 4) in vec4 inImpostorAtlas;
 layout(location = 5) in vec4 inImpostorFrame;
 layout(location = 6) in vec4 inImpostorTint;
+layout(location = 7) in vec4 inInstancePlanet;
 
 layout(location = 0) out vec3 fragColor;
 layout(location = 1) out vec2 fragTexCoord;
@@ -24,6 +25,7 @@ layout(location = 8) out float fragAlpha;
 layout(location = 9) out float fragFade;
 layout(location = 10) out vec2 fragImpostorTexCoordB;
 layout(location = 11) out float fragImpostorBlend;
+layout(location = 12) out vec4 fragPlanet;
 
 layout(push_constant) uniform Constants {
     uint entityIndex;
@@ -86,6 +88,7 @@ void main() {
     fragTexCoord1 = uvA;
     fragImpostorTexCoordB = uvB;
     fragImpostorBlend = blend;
+    fragPlanet = inInstancePlanet;
     fragNormal = normalize(up + toCam * 0.5);
     fragTangent = right;
     fragBitangent = up;
