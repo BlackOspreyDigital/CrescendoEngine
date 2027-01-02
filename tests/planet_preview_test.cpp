@@ -38,6 +38,7 @@ namespace fs = std::filesystem;
 
 namespace {
 constexpr int kCaptureFrame = 5;
+constexpr int kLightingCaptureFrame = 500;
 constexpr uint64_t kFixtureSeed = 42;
 constexpr int kFixtureResolution = 64;
 constexpr glm::dvec3 kOutlineOrigin{100018017.0, -100018023.0, 100000027.0};
@@ -137,6 +138,47 @@ bool ReadPpmInfo(const fs::path& path, PpmInfo& info, std::vector<unsigned char>
             info.minChannel = std::min(info.minChannel, static_cast<int>(value));
             info.maxChannel = std::max(info.maxChannel, static_cast<int>(value));
         }
+    }
+    return true;
+}
+
+bool CheckLightingCapture(const fs::path& path, const std::string& mode, float minMedianLuma) {
+    PpmInfo info;
+    std::vector<unsigned char> pixels;
+    if (!ReadPpmInfo(path, info, &pixels)) {
+        std::cerr << "[lighting] missing or invalid capture " << path << '\n';
+        return false;
+    }
+    const int x0 = info.width * 34 / 100;
+    const int x1 = info.width * 66 / 100;
+    const int y0 = info.height * 8 / 100;
+    const int y1 = info.height * 88 / 100;
+    std::vector<float> subject;
+    subject.reserve(static_cast<size_t>(x1 - x0) * static_cast<size_t>(y1 - y0));
+    for (int y = y0; y < y1; ++y) {
+        for (int x = x0; x < x1; ++x) {
+            const size_t at = (static_cast<size_t>(y) * static_cast<size_t>(info.width) + static_cast<size_t>(x)) * 3;
+            const float r = pixels[at];
+            const float g = pixels[at + 1];
+            const float b = pixels[at + 2];
+            const float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
+            // Terrain is brighter in the day case; foliage and its shadows stay below this band.
+            if (luma < 105.0f) subject.push_back(luma);
+        }
+    }
+    if (subject.size() < 400) {
+        std::cerr << "[lighting] " << mode << " capture has no visible foliage/terrain subject\n";
+        return false;
+    }
+    std::sort(subject.begin(), subject.end());
+    const float median = subject[subject.size() / 2];
+    const float p90 = subject[subject.size() * 9 / 10];
+    std::cout << "[lighting] " << mode << " subject=" << subject.size()
+              << " medianLuma=" << median << " p90=" << p90 << '\n';
+    if (median < minMedianLuma || p90 < minMedianLuma + 8.0f) {
+        std::cerr << "[lighting] " << mode << " capture is too dark (median " << median
+                  << ", expected at least " << minMedianLuma << ")\n";
+        return false;
     }
     return true;
 }
@@ -529,6 +571,93 @@ int RunGroveWorldScatter(Engine& engine, RenderingServer& renderer) {
     return 99;
 }
 
+int RunLightingCase(Engine& engine, RenderingServer& renderer, bool steep) {
+    int renderedFrames = 0;
+    CBaseEntity* planetEntity = nullptr;
+    Voxel::VoxelPlanetComponent* planet = nullptr;
+    for (auto* entity : engine.scene.entities) {
+        if (auto* candidate = entity->GetComponent<Voxel::VoxelPlanetComponent>()) {
+            planetEntity = entity;
+            planet = candidate;
+            break;
+        }
+    }
+    if (!planetEntity || !planet) return 90;
+    auto& environment = engine.scene.environment;
+    environment.primaryPlanetId = planet->settings.id;
+    if (steep) {
+        planetEntity->angles = {25.0f, 40.0f, 70.0f};
+    } else {
+        environment.enableTimeOfDay = true;
+        environment.timeOfDayHours = 6.0f;
+    }
+
+    const auto settle = [&]() {
+        int quiet = 0;
+        for (int attempt = 0; attempt < 380 && quiet < 8; ++attempt) {
+            engine.Update();
+            engine.Render();
+            ++renderedFrames;
+            const auto streaming = renderer.GetPlanetStreamingStats(planet->settings.id);
+            const bool layerReady = planet->planetScatterLayers.empty() ||
+                (planet->planetScatterLayers.front().providerPlacements > 0 &&
+                 planet->planetScatterStats.pendingJobs == 0);
+            const bool ready = streaming.pendingJobs == 0 && streaming.readyChunks == 0 && layerReady;
+            quiet = ready ? quiet + 1 : 0;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return quiet >= 8;
+    };
+    if (!settle()) {
+        std::cerr << "[lighting] scene did not settle for " << (steep ? "steep" : "terminator") << '\n';
+        return 91;
+    }
+
+    const auto& placements = renderer.GetGroveRenderPlacements();
+    const auto frame = planet->ReferenceFrame();
+    Grove::Placement target;
+    bool found = false;
+    double bestScore = 1e9;
+    const glm::dvec3 toSun = steep ? glm::dvec3(0.0) :
+        glm::normalize(glm::mat3_cast(glm::normalize(frame.orientation)) * glm::dvec3(0.0, 1.0, 0.0));
+    for (const auto& placement : placements) {
+        if (placement.planetId != planet->settings.id) continue;
+        if (steep) {
+            target = placement;
+            found = true;
+            break;
+        }
+        const double score = std::abs(glm::dot(frame.WorldUpAt(placement.position), toSun) - 0.08);
+        if (score < bestScore) {
+            bestScore = score;
+            target = placement;
+            found = true;
+        }
+    }
+    if (!found) {
+        std::cerr << "[lighting] no Grove placement was available\n";
+        return 92;
+    }
+
+    const glm::dvec3 up = frame.WorldUpAt(target.position);
+    glm::dvec3 tangent = glm::cross(glm::dvec3(0.0, 0.0, 1.0), up);
+    if (glm::length(tangent) < 1e-4) tangent = glm::cross(glm::dvec3(1.0, 0.0, 0.0), up);
+    tangent = glm::normalize(tangent);
+    auto& camera = *renderer.GetMainCamera();
+    camera.WorldUp = glm::vec3(up);
+    camera.Position = target.position + up * 3.0 - tangent * 14.0;
+    camera.LookAt(target.position + up * 4.5);
+    while (renderedFrames <= kLightingCaptureFrame) {
+        engine.Update();
+        engine.Render();
+        ++renderedFrames;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    std::cerr << "[planet-preview] lighting capture " << (steep ? "steep" : "terminator")
+              << " placements=" << placements.size() << '\n';
+    return 0;
+}
+
 int RunChild(const std::string& fixture, int width, int height, int msaa, const std::string& cameraName) {
     const fs::path cachePath = fs::temp_directory_path() /
         ("crescendo-planet-preview-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -547,7 +676,8 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
     auto* outlineView = outline.get();
     std::unique_ptr<NativePresentation> presentation = std::move(outline);
     const bool groveWorld = cameraName == "grove-scatter";
-    if (!presentation) presentation = std::make_unique<EditorUI>(cameraName == "handoff" || groveWorld);
+    const bool lighting = cameraName == "lighting-steep" || cameraName == "lighting-terminator";
+    if (!presentation) presentation = std::make_unique<EditorUI>(cameraName == "handoff" || groveWorld || lighting);
 
     Engine engine(nullptr, nullptr);
     if (!engine.Initialize("Planet Preview", width, height, fixture,
@@ -564,10 +694,11 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
     renderer->SetVSyncEnabled(false);
     renderer->SetSimulationTimeOverride(0.0f);
     const bool handoff = cameraName == "handoff";
-    if (!engine.OpenProject((fs::path(fixture) / (handoff || groveWorld ? "scenes/main.json" : "scene.json")).string(), fixture))
+    if (!engine.OpenProject((fs::path(fixture) / (handoff || groveWorld || lighting ? "scenes/main.json" : "scene.json")).string(), fixture))
         return 79;
     if (handoff) return RunHandoffChild(engine, *renderer);
     if (groveWorld) return RunGroveWorldScatter(engine, *renderer);
+    if (lighting) return RunLightingCase(engine, *renderer, cameraName == "lighting-steep");
 
     CBaseEntity* planet = engine.scene.CreateEntity("prop_dynamic");
     planet->targetName = "Voxel Planet Preview";
@@ -832,7 +963,8 @@ int RunChild(const std::string& fixture, int width, int height, int msaa, const 
 }
 
 bool RunScreenshot(const fs::path& exe, const fs::path& fixture, const fs::path& shotDir,
-                   int width, int height, int msaa, const std::string& cameraName) {
+                   int width, int height, int msaa, const std::string& cameraName,
+                   int captureFrame = kCaptureFrame) {
     fs::remove_all(shotDir);
     fs::create_directories(shotDir);
     const fs::path logPath = shotDir / "child.log";
@@ -840,7 +972,7 @@ bool RunScreenshot(const fs::path& exe, const fs::path& fixture, const fs::path&
     std::ostringstream command;
     command << "CRESCENDO_ENGINE_ROOT='" << engineRoot << "' "
             << "VK_INSTANCE_LAYERS=VK_LAYER_LUNARG_screenshot "
-            << "VK_SCREENSHOT_FRAMES=" << kCaptureFrame;
+            << "VK_SCREENSHOT_FRAMES=" << captureFrame;
     if (cameraName == "outline") command << ',' << kCaptureFrame + 1;
     command << " VK_SCREENSHOT_DIR='" << shotDir.string() << "' "
             << "'" << fs::absolute(exe).string() << "' "
@@ -856,7 +988,7 @@ bool RunScreenshot(const fs::path& exe, const fs::path& fixture, const fs::path&
             sawSummary = true;
         }
     }
-    return sawSummary && fs::is_regular_file(shotDir / (std::to_string(kCaptureFrame) + ".ppm"));
+    return sawSummary && fs::is_regular_file(shotDir / (std::to_string(captureFrame) + ".ppm"));
 }
 
 } // namespace
@@ -873,8 +1005,10 @@ int main(int argc, char** argv) {
 
     fs::path outputDir;
     bool outline = false;
+    bool lighting = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--outline") outline = true;
+        else if (std::string(argv[i]) == "--lighting") lighting = true;
         else if (std::string(argv[i]) == "--output" && i + 1 < argc)
             outputDir = fs::weakly_canonical(argv[++i]);
     }
@@ -893,6 +1027,23 @@ int main(int argc, char** argv) {
 
     constexpr int width = 800;
     constexpr int height = 450;
+    if (lighting) {
+        const fs::path lightingFixture = fixture.parent_path() / "planet_groveworld_foliage";
+        bool failed = false;
+        for (const auto& [mode, minMedian] : std::array<std::pair<std::string, float>, 2>{{
+                {"lighting-steep", 45.0f}, {"lighting-terminator", 25.0f}}}) {
+            const fs::path shotDir = root / mode;
+            if (!RunScreenshot(exe, lightingFixture, shotDir, width, height, 1, mode, kLightingCaptureFrame) ||
+                !CheckLightingCapture(shotDir / (std::to_string(kLightingCaptureFrame) + ".ppm"), mode, minMedian)) {
+                std::cerr << "[lighting] capture failed for " << mode << '\n';
+                failed = true;
+            }
+        }
+        if (outputDir.empty()) fs::remove_all(root);
+        if (failed) return 1;
+        std::cout << "planet lighting regression passed\n";
+        return 0;
+    }
     if (outline) {
         const fs::path shotDir = root / "outline";
         if (!RunScreenshot(exe, fixture, shotDir, width, height, 1, "outline")) {

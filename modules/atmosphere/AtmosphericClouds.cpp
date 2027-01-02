@@ -103,6 +103,14 @@ namespace Crescendo {
         return frame;
     }
 
+    double CloudAltitudeShift(const AtmosphericCloudFrame& frame, const SkyCloudControls& controls) {
+        // Style altitudes are authored relative to the default 245m base layer;
+        // height moves that base layer above the local voxel floor.
+        constexpr double referenceBaseHeight = 245.0;
+        return frame.floorAltitude + static_cast<double>(controls.height) -
+            referenceBaseHeight + static_cast<double>(controls.heightOffset);
+    }
+
     bool MakePlanetCloudFrame(const PlanetReferenceFrame& frame, const glm::dvec3& cameraWorld,
                               double baseRadius, AtmosphericCloudFrame& out) {
         const glm::dvec3 local = frame.ToLocal(cameraWorld);
@@ -175,6 +183,7 @@ namespace Crescendo {
         }
         if (controls.coverage == 0.0f || controls.opacity == 0.0f)
             return 0;
+        const double cloudAltitudeShift = CloudAltitudeShift(frame, controls);
 
         // Address cells in the moving field's coordinate system, then form sprite positions
         // relative to the camera before narrowing to float for the renderer. Chart z is
@@ -208,7 +217,7 @@ namespace Crescendo {
                     cellCenter.x + 80.0f * RandomSigned(rng),
                     cellCenter.y + 80.0f * RandomSigned(rng),
                     static_cast<float>(style.altitude + style.altitudeJitter * RandomSigned(rng) +
-                        controls.heightOffset - frame.cameraChart.z),
+                        cloudAltitudeShift - frame.cameraChart.z),
                 };
                 const float scale = (0.84f + 0.33f * RandomUnit(rng)) * controls.size;
                 const glm::vec3 spread = style.spread * glm::vec3(RandomUnit(rng) < 0.5f ? -scale : scale, scale, scale);

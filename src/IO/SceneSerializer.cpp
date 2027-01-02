@@ -276,6 +276,8 @@ namespace Crescendo {
                     controls.coverage = std::clamp(clouds->value("Coverage", controls.coverage), 0.0f, SkyCloudControls::maxCoverage);
                     controls.opacity = std::clamp(clouds->value("Opacity", controls.opacity), 0.0f, 1.0f);
                     controls.size = std::clamp(clouds->value("Size", controls.size), SkyCloudControls::minSize, SkyCloudControls::maxSize);
+                    controls.height = std::clamp(clouds->value("Height", controls.height),
+                        SkyCloudControls::minCloudHeight, SkyCloudControls::maxCloudHeight);
                     controls.heightOffset = std::clamp(clouds->value("HeightOffset", controls.heightOffset),
                         SkyCloudControls::minHeightOffset, SkyCloudControls::maxHeightOffset);
                     controls.windHeading = std::clamp(clouds->value("WindHeading", controls.windHeading), 0.0f, SkyCloudControls::fullTurn);

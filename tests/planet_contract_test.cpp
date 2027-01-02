@@ -170,6 +170,14 @@ void CheckCloudFrame() {
             planar.tangent == glm::dvec3(1.0, 0.0, 0.0) &&
             planar.bitangent == glm::dvec3(0.0, 1.0, 0.0),
             "planar cloud frame changed the default world axes");
+
+    SkyCloudControls controls;
+    AtmosphericCloudFrame floorFrame = planar;
+    floorFrame.floorAltitude = -120.0;
+    controls.height = 300.0f;
+    controls.heightOffset = 30.0f;
+    Require(std::abs(CloudAltitudeShift(floorFrame, controls) - (-35.0)) < 1e-6,
+            "cloud altitude shift did not place the base layer above the voxel floor");
 }
 
 void CheckCameraDoublePosition() {
@@ -290,6 +298,8 @@ void CheckSerializationRoundTrip() {
     scene.environment.enableStarMap = true;
     scene.environment.starMapIntensity = 2.25f;
     scene.environment.primaryPlanetId = expectedId;
+    scene.environment.skyCloudControls.height = 520.0f;
+    scene.environment.skyCloudControls.heightOffset = 40.0f;
     scene.RefreshCaches();
     Require(scene.planets.size() == 1, "planet cache was not populated before serialization");
 
@@ -397,6 +407,9 @@ void CheckSerializationRoundTrip() {
             "procedural star map settings did not round-trip");
     Require(reloaded.environment.primaryPlanetId == expectedId,
             "primary planet selection did not round-trip");
+    Require(std::abs(reloaded.environment.skyCloudControls.height - 520.0f) < 1e-6f &&
+            std::abs(reloaded.environment.skyCloudControls.heightOffset - 40.0f) < 1e-6f,
+            "cloud height settings did not round-trip");
     CBaseEntity* loaded = reloaded.planets.front();
     auto* loadedPlanet = loaded->GetComponent<Voxel::VoxelPlanetComponent>();
     Require(loadedPlanet != nullptr, "deserialized entity has no planet component");

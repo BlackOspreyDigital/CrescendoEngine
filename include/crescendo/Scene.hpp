@@ -20,12 +20,14 @@ namespace Crescendo {
     struct SkyCloudControls {
         static constexpr float maxCoverage = 2.0f;
         static constexpr float minSize = 0.5f, maxSize = 1.5f;
+        static constexpr float minCloudHeight = 20.0f, maxCloudHeight = 2000.0f;
         static constexpr float minHeightOffset = -100.0f, maxHeightOffset = 300.0f;
         static constexpr float fullTurn = 360.0f;
 
         float coverage = 1.0f;
         float opacity = 1.0f;
         float size = 1.0f;
+        float height = 245.0f; // Base cloud layer height above the local voxel floor (m).
         float heightOffset = 0.0f;
         float windHeading = 0.0f; // Degrees toward +Y from +X.
     };

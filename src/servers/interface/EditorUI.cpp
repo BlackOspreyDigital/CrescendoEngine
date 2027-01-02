@@ -1806,6 +1806,9 @@ namespace {
                                 ImGui::SliderFloat("Cloud Opacity", &clouds.opacity, 0.0f, 1.0f, "%.2f", clampSlider);
                                 ImGui::SetItemTooltip("Fades clouds and their shadows and reflections without changing rain intensity.");
                                 ImGui::SliderFloat("Cloud Size", &clouds.size, SkyCloudControls::minSize, SkyCloudControls::maxSize, "%.2fx", clampSlider);
+                                ImGui::SliderFloat("Cloud Height (from floor)", &clouds.height,
+                                    SkyCloudControls::minCloudHeight, SkyCloudControls::maxCloudHeight, "%.0f m", clampSlider);
+                                ImGui::SetItemTooltip("Base cloud layer height above the local voxel floor. Higher layers keep their relative spacing.");
                                 ImGui::SliderFloat("Cloud Height Offset", &clouds.heightOffset,
                                     SkyCloudControls::minHeightOffset, SkyCloudControls::maxHeightOffset, "%.0f m", clampSlider);
                                 ImGui::SliderFloat("Cloud Speed", &env.skyCloudSpeed, 0.0f, 40.0f, "%.1f m/s");

@@ -67,6 +67,7 @@ namespace Crescendo {
             {"Coverage", env.skyCloudControls.coverage},
             {"Opacity", env.skyCloudControls.opacity},
             {"Size", env.skyCloudControls.size},
+            {"Height", env.skyCloudControls.height},
             {"HeightOffset", env.skyCloudControls.heightOffset},
             {"WindHeading", env.skyCloudControls.windHeading},
             {"RainIntensity", env.rainIntensity}

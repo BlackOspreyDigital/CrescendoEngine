@@ -14,6 +14,7 @@
 #include <array>
 #include <chrono>
 #include <crescendo/ProjectSession.hpp>
+#include <crescendo/PlanetSurface.hpp>
 #include <set>
 #include "scene/Scene.hpp"
 #include "scene/components/RoadSplineComponent.hpp"
@@ -6229,6 +6230,20 @@ namespace Crescendo {
         if (primaryPlanet && MakePlanetCloudFrame(primaryPlanet->frame, cameraWorldPos,
                 primaryPlanet->baseRadius, cloudFrame)) {
             // cloudFrame.planet is set by MakePlanetCloudFrame.
+            if (primaryPlanet->materialEntity) {
+                if (const auto* planet = primaryPlanet->materialEntity->GetComponent<Voxel::VoxelPlanetComponent>()) {
+                    SurfaceQuery query;
+                    query.position = cameraWorldPos;
+                    SurfaceSample surface;
+                    if (SamplePlanetSurface(planet->settings, primaryPlanet->frame, query, surface)) {
+                        const double scale = std::max({std::abs(primaryPlanet->frame.scale.x),
+                            std::abs(primaryPlanet->frame.scale.y), std::abs(primaryPlanet->frame.scale.z)});
+                        const double baseWorldRadius = std::max(0.0, static_cast<double>(primaryPlanet->baseRadius)) * scale;
+                        cloudFrame.floorAltitude = glm::length(glm::dvec3(surface.position) - primaryPlanet->frame.origin) -
+                            baseWorldRadius;
+                    }
+                }
+            }
         }
 
         glm::vec3 zenith = scene->environment.skyColor;
@@ -6473,7 +6488,8 @@ namespace Crescendo {
             environment.skyCloudSpeed, cloudControls, elapsedSec, cloudFrame, camera.Front, frustumPlanes);
         const uint32_t layerMask = cloudField.LightingMask();
         const auto& heights = AtmosphericCloudField::lightingLayerHeights;
-        const double cloudHeightOrigin = cloudFrame.cameraChart.z - cloudControls.heightOffset;
+        const double cloudAltitudeShift = CloudAltitudeShift(cloudFrame, cloudControls);
+        const double cloudHeightOrigin = cloudFrame.cameraChart.z - cloudAltitudeShift;
         globalData.cloudAtlas = glm::vec4(
             float(heights[0] - cloudHeightOrigin), float(heights[1] - cloudHeightOrigin), float(heights[2] - cloudHeightOrigin),
             static_cast<float>(layerMask));
@@ -6483,7 +6499,7 @@ namespace Crescendo {
             static_cast<float>(std::fmod(wind.x / cloudCellMeters, 8.0)),
             proceduralClouds ? static_cast<float>(environment.skyCloudType) : -1.0f, twilight, daylight);
         globalData.cloudDeck = glm::vec4(static_cast<float>(std::fmod(wind.y / cloudCellMeters, 32.0)),
-            cloudControls.size, cloudDeckAmount, (heights[0] + cloudControls.heightOffset) / heights[0]);
+            cloudControls.size, cloudDeckAmount, static_cast<float>((heights[0] + cloudAltitudeShift) / heights[0]));
         {
             std::vector<std::pair<double, const PlanetFrameInfo*>> atmospherePlanets;
             atmospherePlanets.reserve(planetFrames.size());

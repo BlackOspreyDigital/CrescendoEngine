@@ -21,12 +21,14 @@ namespace Crescendo {
         glm::dvec3 up{0.0, 0.0, 1.0};
         glm::dvec3 tangent{1.0, 0.0, 0.0};
         glm::dvec3 bitangent{0.0, 1.0, 0.0};
+        double floorAltitude = 0.0; // Local voxel floor altitude in the chart's reference space.
         bool planet = false;
     };
 
     AtmosphericCloudFrame MakePlanarCloudFrame(const glm::dvec3& cameraWorld);
     bool MakePlanetCloudFrame(const PlanetReferenceFrame& frame, const glm::dvec3& cameraWorld,
                               double baseRadius, AtmosphericCloudFrame& out);
+    double CloudAltitudeShift(const AtmosphericCloudFrame& frame, const SkyCloudControls& controls);
 
     struct alignas(16) AtmosphericCloudSprite {
         glm::vec4 centerAndRoll;     // Cloud-frame center (m), roll (rad).

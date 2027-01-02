@@ -2,6 +2,7 @@
 #extension GL_GOOGLE_include_directive : require
 #include "scene_uniforms.glsl"
 #include "cloud_lighting.glsl"
+#include "planet_atmosphere.glsl"
 
 layout(location = 0) in vec3 fragColor;
 layout(location = 1) in vec2 fragTexCoord;
@@ -189,8 +190,12 @@ void main() {
     vec3 H = normalize(V + L);
     vec3 F0 = vec3(0.04);
 
-    float skyWeight = N.z * 0.5 + 0.5;
-    vec3 hemiAmbient = mix(global.groundColor.rgb, global.skyColor.rgb, skyWeight) * albedo * 0.18;
+    const vec3 lightingUp = planetAtmosphereUp();
+    const float skyWeight = dot(N, lightingUp) * 0.5 + 0.5;
+    vec3 ambientIrradiance = mix(global.groundColor.rgb, global.skyColor.rgb, skyWeight);
+    if (planetAtmosphereActive())
+        ambientIrradiance = samplePlanetAtmosphereAmbient(fragPos, N, lightingUp);
+    vec3 hemiAmbient = ambientIrradiance * albedo * global.params.x;
 
     float viewDist = length(fragPos);
     float shadowFactor = CalculateShadow(fragPos, N, viewDist);

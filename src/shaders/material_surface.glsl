@@ -459,29 +459,6 @@ vec3 sampleProceduralEnvironment(vec3 direction, vec3 position, float roughness,
 #endif
 }
 
-vec3 samplePlanetAtmosphereAmbient(vec3 origin, vec3 normal, vec3 up) {
-    vec3 reference = abs(dot(normal, up)) < 0.99 ? up
-        : (abs(up.z) < 0.99 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0));
-    vec3 tangent = normalize(cross(reference, normal));
-    vec3 bitangent = cross(normal, tangent);
-    const int sampleCount = 6;
-    const float goldenAngle = 2.399963229728653;
-    vec3 sum = vec3(0.0);
-    for (int i = 0; i < sampleCount; ++i) {
-        // Cosine-weighted hemisphere quadrature: the average sky radiance is
-        // the diffuse irradiance already divided by PI.
-        float u = (float(i) + 0.5) / float(sampleCount);
-        float radius = sqrt(u);
-        float angle = float(i) * goldenAngle;
-        vec3 direction = normalize(
-            tangent * (radius * cos(angle)) +
-            bitangent * (radius * sin(angle)) +
-            normal * sqrt(max(1.0 - u, 0.0)));
-        vec3 radiance = proceduralSkyBaseColor(direction, up);
-        sum += applyPlanetAtmosphereToSky(radiance, origin, direction, up);
-    }
-    return sum / float(sampleCount);
-}
 #endif
 
 vec3 sampleReflectionEnvironment(vec3 direction, vec3 position, float roughness, vec3 up) {
